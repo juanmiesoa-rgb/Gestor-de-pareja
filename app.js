@@ -74,7 +74,25 @@ const App = (function () {
     const sections = {};
     const modules = {};
 
-    function saveData() { saveStored('finanzas_data', data); }
+    let _quotaWarnShown = false;
+    function saveData() {
+        // saveStored puede estar bloqueado por DataService (candado de lectura inicial).
+        // Si ademásDataService intermedia, este intento directo garantiza el guardado local.
+        try {
+            localStorage.setItem('finanzas_data', JSON.stringify(data));
+        } catch (e) {
+            // Superficie del fallo: antes era silencioso y se perdían datos sin avisar
+            console.error('[App] No se pudo guardar finanz_data en localStorage:', e);
+            if (!_quotaWarnShown && e && (e.name === 'QuotaExceededError' || e.code === 22)) {
+                _quotaWarnShown = true;
+                showToast('Almacenamiento local lleno: algunos cambios no se han guardado. Libera espacio o exporta los datos.', 'error');
+            }
+        }
+        // Sincronización remota (debounce) si DataService está disponible
+        if (window.DataService && typeof DataService.saveStored === 'function') {
+            DataService.saveStored('finanzas_data', data);
+        }
+    }
 
     function resetData() {
         data = clone(DEFAULT_DATA);
@@ -489,20 +507,51 @@ const App = (function () {
             return (mod && typeof mod.getSharedContributionRules === 'function')
                 ? mod.getSharedContributionRules() : null;
         },
+        /* Resumen del presupuesto común para otros módulos (ingresos-personales…).
+           Contrato esperado: { period, fixed, variable, total, budgetTotal }.
+           - Si el módulo está montado → usa su getPcSummary y normaliza el resultado.
+           - Si no → fallback calculando desde los datos crudos de Dinero (localStorage),
+             porque pcCategories ya no es la fuente de verdad en v26. */
         pcSummary: (period) => {
+            const round2 = n => Math.round((Number(n) || 0) * 100) / 100;
+            const normalize = s => {
+                if (!s) return null;
+                const fixed = Number(s.fixed) || 0;
+                const variable = Number(s.variable) || 0;
+                const total = Number(s.total) || round2(fixed + variable);
+                return Object.assign({}, s, { fixed, variable, total, budgetTotal: Number(s.budgetTotal) || total });
+            };
+
             const mod = modules['presupuesto-comun'];
             if (mod && typeof mod.getPcSummary === 'function') {
-                try { return mod.getPcSummary(period); } catch (e) { return null; }
+                try {
+                    const raw = mod.getPcSummary(period);
+                    if (raw && typeof raw === 'object') {
+                        if (raw.fixed === undefined && raw.variable === undefined && raw.total !== undefined) {
+                            // BudgetApp v26 devuelve { period, total, spent } sin desglose:
+                            // todo se considera necesidad compartida (fixed) para el reparto.
+                            return normalize({ period: raw.period, fixed: raw.total, variable: 0, total: raw.total });
+                        }
+                        return normalize(raw);
+                    }
+                } catch (e) { /* cae al fallback */ }
             }
             try {
-                const cats = data.pcCategories || [];
+                const d = this.getDineroData ? this.getDineroData() : null;
+                if (!d) return null;
+                const mk = period || null;
+                const effBudget = item => {
+                    if (mk && item.versions && item.versions[mk]) return Number(item.versions[mk].budgetAmount || 0);
+                    if (mk && item.versions) {
+                        const past = Object.keys(item.versions).filter(m => m < mk).sort().reverse();
+                        if (past.length) return Number(item.versions[past[0]].budgetAmount || 0);
+                    }
+                    return Number(item.budgetAmount || item.budget || 0);
+                };
                 let fixed = 0, variable = 0;
-                const FIXED_IDS = ['pc-rent', 'pc-utilities', 'pc-loans'];
-                cats.forEach(c => {
-                    if (c.budget === null || c.budget === undefined) return;
-                    if (FIXED_IDS.includes(c.id)) fixed += Number(c.budget); else variable += Number(c.budget);
-                });
-                return { period: null, fixed, variable, total: fixed + variable, planned: 0, budgetTotal: fixed + variable };
+                [].concat(d.recurring || [], d.loans || []).forEach(x => { fixed += effBudget(x); });
+                [].concat(d.wallets || [], d.goals || [], (d.debts || []).filter(x => x.includeInBudget)).forEach(x => { variable += effBudget(x); });
+                return { period: mk, fixed: round2(fixed), variable: round2(variable), total: round2(fixed + variable), budgetTotal: round2(fixed + variable) };
             } catch (e) { return null; }
         },
         getSalary: (pid, mk) => {
@@ -800,7 +849,7 @@ async function bootstrapApp() {
             if (typeof App.reloadFromStorage === 'function') App.reloadFromStorage();
             if (window.DineroApp && typeof DineroApp.reloadFromStorage === 'function') DineroApp.reloadFromStorage();
             if (window.IngresosModulo && typeof IngresosModulo.reloadFromStorage === 'function') IngresosModulo.reloadFromStorage();
-            
+
             console.log('[app.js] Datos recargados en memoria.');
         } else {
             App.showToast('⚠️ No se pudo leer Google Sheets. La app está en modo solo lectura para proteger tus datos.', 'error');
