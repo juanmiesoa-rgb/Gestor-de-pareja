@@ -1,28 +1,25 @@
 /* =============================================================================
-   VIAJES.JS · v2 — Módulo de Planificación de Viajes conectado al puente App
+   VIAJES.JS · v2.1 — Módulo de Planificación de Viajes conectado al puente App
    -----------------------------------------------------------------------------
-   Cambios clave respecto a la v1:
-     · savedTotal() → App.getTripSavings() (fuente única: dinero.js g-trip-fund)
-     · _render_ahorro() y _privateFundHTML() leen del bridge
-     · openContributionModal() → App.addTripSavingsContribution()
-     · _submitPayment() → App.registerTripPayment() + syncTripCommitments()
-     · _submitEditTrip() → syncTripGoal() + syncTripCommitments()
-     · mountApp() hace un sync inicial de todos los viajes al puente
-     · getState() expuesto para el puente
-     · Listener app:module-changed → re-render automático
+   Mejoras y correcciones:
+     · Sincronización segura con App.loadStored / App.saveStored (Google Sheets)
+     · Cálculo exacto del presupuesto planificado (sin duplicar el gasto diario)
+     · Botón para añadir y eliminar conceptos/reservas dentro de cada categoría
+     · Opción de eliminar un viaje con confirmación
+     · Conserva los gastos diarios al modificar las fechas de un viaje
+     · Guardado automático al editar importes diarios o marcar actividades
+     · Nombres de perfiles y cuentas bancarias reales desde la configuración
    ============================================================================= */
 (function () {
     'use strict';
 
     /* =========================================================================
-       1. DATOS FICTICIOS (mockData)
-       NOTA: savings se conserva por compatibilidad visual pero ya NO se usa
-       como fuente. La fuente real es dinero.loans[goal g-trip-fund].
+       1. DATOS BASE (mockData)
+       NOTA: savings se conserva por compatibilidad estructural, pero la fuente
+       real del ahorro es el objetivo g-trip-fund de dinero.js.
        ========================================================================= */
     const mockData = {
         savings: {
-            /* Fuente real: dinero.goals[g-trip-fund]. Este bloque se mantiene
-               vacío por compatibilidad estructural con la clase TripManager. */
             goalTotal: 0,
             contributions: []
         },
@@ -122,8 +119,8 @@
         .tm-subcat-info { flex: 1; min-width: 0; }
         .tm-subcat-name { font-size: 13.5px; font-weight: 600; }
         .tm-subcat-detail { font-size: 12px; color: var(--tm-text-muted); margin-top: 2px; }
-        .tm-subcat-total { font-size: 14px; font-weight: 700; white-space: nowrap; }
         .tm-subcat-paid { font-size: 11.5px; color: var(--tm-success); white-space: nowrap; }
+        .tm-subcat-total { font-size: 14px; font-weight: 700; white-space: nowrap; }
         .tm-pay-arrow { width: 34px; height: 34px; border-radius: 50%; border: 1px solid var(--tm-border); background: var(--tm-bg-card); color: var(--tm-primary); font-size: 15px; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; transition: all .15s; flex-shrink: 0; }
         .tm-pay-arrow:hover { background: var(--tm-primary); color: #fff; transform: scale(1.08); }
         .tm-days-grid { display: flex; flex-direction: column; gap: 14px; max-width: 860px; }
@@ -313,7 +310,7 @@
                 } catch (e) {}
             };
 
-            // Listener de cambios externos y refresco de nube
+            // Listener de cambios externos y refresco desde la nube
             this._onModuleChange = (e) => {
                 const src = e && e.detail && e.detail.source;
                 if (src === 'viajes') return;
@@ -331,7 +328,7 @@
             document.addEventListener('app:module-changed', this._onModuleChange);
             document.addEventListener('app:data-refreshed', this._onDataRefreshed);
 
-            // Persistencia inicial
+            // Carga inicial desde almacenamiento unificado
             this._reloadFromStorage();
 
             this._persistTimer = null;
@@ -349,6 +346,28 @@
             window.addEventListener('beforeunload', () => this._persist());
 
             this.mounted = false;
+        }
+
+        /* --------------------- Helpers de perfiles y cuentas --------------------- */
+        _getProfiles() {
+            try {
+                const d = window.App && typeof App.getData === 'function' ? App.getData() : null;
+                if (d && d.profiles) {
+                    const names = Object.values(d.profiles).map(p => p && p.name).filter(Boolean);
+                    if (names.length) return names;
+                }
+            } catch (e) {}
+            return ['Nena', 'Bombón'];
+        }
+
+        _getAccounts() {
+            try {
+                const st = window.DineroApp && typeof DineroApp.getState === 'function' ? DineroApp.getState() : null;
+                if (st && Array.isArray(st.accounts) && st.accounts.length) {
+                    return st.accounts.map(a => a.name).filter(Boolean);
+                }
+            } catch (e) {}
+            return ['Cuenta Común', 'Trade Republic'];
         }
 
         /* --------------------- Utilidades --------------------- */
@@ -410,6 +429,62 @@
             return trip.categories;
         }
 
+        _openAddCatItemModal(trip, catId) {
+            const cat = (trip.categories || []).find(c => c.id === catId);
+            if (!cat) return;
+            this.openModal(
+                `${cat.icon} Nuevo concepto en ${TripManager.esc(cat.name)}`,
+                TripManager.esc(trip.name),
+                `<form id="tm-add-cat-item-form" autocomplete="off">
+                    <div class="tm-form-grid">
+                        <div class="tm-field full"><label for="ci-subcat">Concepto / Reserva *</label>
+                            <input class="tm-input" id="ci-subcat" required placeholder="Ej. Vuelos ida y vuelta, Hotel 4 noches, Seguro..."></div>
+                        <div class="tm-field"><label for="ci-provider">Proveedor / Compañía</label>
+                            <input class="tm-input" id="ci-provider" placeholder="Ej. Iberia, Booking, IATI..."></div>
+                        <div class="tm-field"><label for="ci-city">Ciudad / Lugar</label>
+                            <input class="tm-input" id="ci-city" placeholder="Ej. Tokio"></div>
+                        <div class="tm-field"><label for="ci-total">Importe total (€) *</label>
+                            <input class="tm-input" id="ci-total" type="number" min="0" step="0.01" required placeholder="0.00"></div>
+                        <div class="tm-field"><label for="ci-due">Fecha límite de pago (opcional)</label>
+                            <input class="tm-input" id="ci-due" type="date" value="${trip.startDate || ''}"></div>
+                    </div>
+                    <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:14px;">
+                        <button type="button" class="tm-btn tm-btn-ghost" data-action="close-modal">Cancelar</button>
+                        <button type="submit" class="tm-btn tm-btn-primary">✔ Añadir concepto</button>
+                    </div>
+                </form>`
+            );
+            this.mount.querySelector('#tm-add-cat-item-form')
+                .addEventListener('submit', (e) => {
+                    e.preventDefault();
+                    const f = e.target;
+                    const subcategory = f.elements['ci-subcat'].value.trim();
+                    const provider = f.elements['ci-provider'].value.trim() || 'Sin proveedor';
+                    const city = f.elements['ci-city'].value.trim() || trip.destination || '';
+                    const total = Math.max(parseFloat(f.elements['ci-total'].value) || 0, 0);
+                    const dueDate = f.elements['ci-due'].value || '';
+                    if (!subcategory) {
+                        this._toast('Indica el nombre del concepto', 'error');
+                        return;
+                    }
+                    cat.items.push({
+                        id: TripManager.uid('item'),
+                        subcategory,
+                        provider,
+                        city,
+                        total,
+                        dueDate,
+                        payments: []
+                    });
+                    this.state.openCategories[trip.id + '|' + cat.id] = true;
+                    this._syncTripToBridge(trip);
+                    this._schedulePersist();
+                    this.closeModal();
+                    this._render_detail();
+                    this._toast(`«${subcategory}» añadido a ${cat.name}`);
+                });
+        }
+
         _openAddLineModal(trip, dayIdx) {
             const cats = this._splitCategories(trip);
             const opts = cats.map(c =>
@@ -454,31 +529,29 @@
                 let cat = catSel.value;
                 if (cat === '__custom__') cat = form.querySelector('#al-custom').value.trim();
                 if (!cat) { this._toast('Indica una categoría', 'error'); return; }
-                
+
                 const desc = form.querySelector('#al-desc').value.trim();
                 const budgeted = Math.max(parseFloat(form.querySelector('#al-budgeted').value) || 0, 0);
                 const real = Math.max(parseFloat(form.querySelector('#al-real').value) || 0, 0);
-                
+
                 trip.days[dayIdx].items.push({ category: cat, description: desc, budgeted, real });
+                this._syncTripToBridge(trip);
+                this._schedulePersist();
                 this.closeModal();
                 this._render_detail();
                 this._toast('Línea añadida: ' + (desc ? desc : cat));
             });
-            this._schedulePersist();
         }
 
         _ensureDays(trip) {
             if (!trip || !trip.startDate || !trip.endDate) return;
             if (Array.isArray(trip.days) && trip.days.length > 0) return;
 
-            // Regenerar días faltantes para viajes antiguos o mal creados
             trip.days = this._generateDaysForTrip(trip.startDate, trip.endDate);
 
-            // Si ya hay actividades con day asignado, intentar re-vincularlas
             const validDates = new Set(trip.days.map(d => d.date));
             (trip.activities || []).forEach(a => {
                 if (a.day && !validDates.has(a.day)) {
-                    // Ajustar a la fecha más cercana dentro del rango del viaje
                     if (a.day < trip.startDate) a.day = trip.startDate;
                     else if (a.day > trip.endDate) a.day = trip.endDate;
                 }
@@ -561,7 +634,7 @@
             return Object.entries(totals).map(([name, value]) => ({ name, value })).filter(c => c.value > 0);
         }
 
-        /** FASE 4 · Delegado al puente */
+        /** Delegado al puente */
         savedTotal() {
             if (window.App && typeof App.getTripSavings === 'function') {
                 const ts = App.getTripSavings();
@@ -626,7 +699,6 @@
             this.mounted = true;
             this.render();
 
-            // FASE 4 · Sync inicial al puente
             this.trips.forEach(t => this._syncTripToBridge(t));
 
             return this;
@@ -638,17 +710,19 @@
                 document.removeEventListener('app:module-changed', this._onModuleChange);
                 this._onModuleChange = null;
             }
+            if (this._onDataRefreshed) {
+                document.removeEventListener('app:data-refreshed', this._onDataRefreshed);
+                this._onDataRefreshed = null;
+            }
             if (this.mount) this.mount.innerHTML = '';
             this.mounted = false;
-            document.removeEventListener('app:data-refreshed', this._onDataRefreshed);
         }
 
         /* =========================================================
-           FASE 4 · Sincronización con el puente
+           Sincronización con el puente
            ========================================================= */
         _syncTripToBridge(trip) {
             if (!window.App) return;
-            // 1 · Goal del viaje
             if (typeof App.syncTripGoal === 'function') {
                 try {
                     App.syncTripGoal({
@@ -658,9 +732,8 @@
                         spent: this.plannedOf(trip),
                         paid: this.paidOf(trip)
                     });
-                } catch (err) { /* noop */ }
+                } catch (err) {}
             }
-            // 2 · Compromisos pendientes con fecha
             if (typeof App.syncTripCommitments === 'function') {
                 const pendings = [];
                 trip.categories.forEach(cat => cat.items.forEach(item => {
@@ -677,7 +750,7 @@
                         });
                     }
                 }));
-                try { App.syncTripCommitments(trip.id, pendings); } catch (err) { /* noop */ }
+                try { App.syncTripCommitments(trip.id, pendings); } catch (err) {}
             }
         }
 
@@ -773,7 +846,6 @@
             if (pieTrip) this._drawPie(pieTrip);
         }
 
-        /* FASE NUEVA · Empty state enriquecido */
         _emptyTripsState() {
             return `
             <div class="tm-empty" style="padding:48px 24px;text-align:center;grid-column:1/-1">
@@ -1014,8 +1086,6 @@
             const st = this.statusOf(trip);
             const days = this.daysUntil(trip);
             const totalDays = TripManager.daysBetween(trip.startDate, trip.endDate) + 1;
-            const planned = this.spentPlannedOf(trip);
-            const paid = this.paidOf(trip);
             const cats = this._splitCategories(trip);
             const dt = this.state.detailTab || 'config';
 
@@ -1069,6 +1139,7 @@
                         ${this._calHTML(trip)}
                         <div class="tm-detail-actions">
                             <button type="button" class="tm-btn tm-btn-primary tm-btn-sm" data-action="edit-trip">✏️ Editar datos generales</button>
+                            <button type="button" class="tm-btn tm-btn-ghost tm-btn-sm" data-action="delete-trip" style="color:var(--tm-danger)">🗑️ Eliminar viaje</button>
                         </div>
                     </div>
                 </div>
@@ -1082,17 +1153,15 @@
 
                 ${sectionHTML}`;
 
-            this._applyScroll('day'); this._applyScroll('act');
-            
+            this._applyScroll('day');
+            this._applyScroll('act');
         }
 
         _catAccordionHTML(trip) {
             return trip.categories.map(cat => {
-                // Sumamos los items de la categoría
                 const catTotal = cat.items.reduce((s, i) => s + (i.total || 0), 0);
                 const catPaid = cat.items.reduce((s, i) => s + i.payments.reduce((x, p) => x + p.amount, 0), 0);
-                
-                // Buscamos y sumamos las líneas del presupuesto diario de esta categoría
+
                 const dailyItems = [];
                 trip.days.forEach(d => {
                     d.items.filter(i => i.category === cat.name).forEach(i => dailyItems.push(i));
@@ -1105,8 +1174,7 @@
 
                 const key = trip.id + '|' + cat.id;
                 const open = !!this.state.openCategories[key];
-                
-                // Renderizamos los items normales
+
                 let rows = cat.items.map(item => {
                     const itemPaid = item.payments.reduce((s, p) => s + p.amount, 0);
                     const fullyPaid = itemPaid >= (item.total || 0) - 0.005;
@@ -1122,10 +1190,11 @@
                         <span class="tm-subcat-total">${TripManager.fmt(item.total)}</span>
                         <button type="button" class="tm-pay-arrow" title="Ver / registrar pagos parciales"
                                 data-action="payments-modal" data-trip="${trip.id}" data-item="${item.id}">➔</button>
+                        <button type="button" class="tm-del" title="Eliminar concepto"
+                                data-action="del-cat-item" data-cat="${cat.id}" data-item="${item.id}">✕</button>
                     </div>`;
                 }).join('');
 
-                // Renderizamos las líneas del presupuesto diario
                 if (dailyItems.length > 0) {
                     rows += dailyItems.map(item => `
                         <div class="tm-subcat-row" style="background: rgba(148,163,184,0.03); border-top: 1px dashed var(--tm-border);">
@@ -1136,7 +1205,7 @@
                             </div>
                             <span class="tm-badge tm-badge-${item.real >= item.budgeted && item.real > 0 ? 'pagado' : 'pendiente'}">${item.real >= item.budgeted && item.real > 0 ? 'Pagado' : 'Pendiente'}</span>
                             <span class="tm-subcat-total">${TripManager.fmt(item.budgeted)}</span>
-                            <span style="width:34px"></span> <!-- Espacio para alinear con el botón de la derecha -->
+                            <span style="width:34px"></span>
                         </div>
                     `).join('');
                 }
@@ -1156,7 +1225,6 @@
                         </div>
                     </div>
                 </div>`;
-
             }).join('');
         }
 
@@ -1173,14 +1241,13 @@
             return trip.days.map((day, di) => {
                 const b = day.items.reduce((s, i) => s + (i.budgeted || 0), 0);
                 const r = day.items.reduce((s, i) => s + (i.real || 0), 0);
-                
+
                 const rows = day.items.map((it, ii) => {
                     const over = (it.real || 0) > (it.budgeted || 0) && (it.real || 0) > 0;
                     const catColor = (cats.find(c => c.name === it.category) || {}).color || 'var(--tm-primary)';
-                    
-                    // Renderizamos la descripción si existe
-                    const descHtml = it.description 
-                        ? `<span style="font-size:10px; color:var(--tm-text-muted); font-weight:400; line-height:1.1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; margin-top:2px;">${TripManager.esc(it.description)}</span>` 
+
+                    const descHtml = it.description
+                        ? `<span style="font-size:10px; color:var(--tm-text-muted); font-weight:400; line-height:1.1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; margin-top:2px;">${TripManager.esc(it.description)}</span>`
                         : '';
 
                     return `
@@ -1196,7 +1263,7 @@
                         <button type="button" class="tm-del" data-action="del-expense" data-day="${di}" data-item="${ii}" title="Eliminar">✕</button>
                     </div>`;
                 }).join('');
-                
+
                 return `
                 <div class="tm-day-card tm-day-card-h">
                     <div class="tm-day-head">
@@ -1255,7 +1322,6 @@
             track.scrollTo({ left: this.state[kind + 'Scroll'], behavior: 'smooth' });
         }
 
-        /* FASE 4 · Financiación privada del viaje (lee del bridge) */
         _privateFundHTML(trip) {
             const ts = (window.App && typeof App.getTripSavings === 'function')
                 ? App.getTripSavings()
@@ -1336,7 +1402,7 @@
         _rulesSectionHTML(trip, st) {
             const today = TripManager.iso(new Date());
             const statuses = this._ruleStatusForTrip(trip);
-            const rows = statuses.map(({ def, rule, pending }) => {
+            const rows = statuses.map(({ def, rule }) => {
                 const dayOpts = [7, 14, 30, 45, 60, 90].map(d =>
                     `<option value="${d}" ${d === rule.days ? 'selected' : ''}>${d} días antes</option>`).join('');
                 return `
@@ -1379,7 +1445,7 @@
         }
 
         /* =========================================================
-           TAB 3 · AHORRO Y FINANCIACIÓN (global · lee del bridge)
+           TAB 3 · AHORRO Y FINANCIACIÓN
            ========================================================= */
         _render_ahorro() {
             const view = this.mount.querySelector('#tm-view-ahorro');
@@ -1478,7 +1544,9 @@
                 : '<li><span class="muted">Aún no hay pagos registrados para este concepto.</span></li>';
 
             const methods = ['Tarjeta de crédito', 'Tarjeta de débito', 'Bizum', 'Transferencia', 'Efectivo', 'PayPal'];
-            const payers = [...new Set(trip.travelers.concat(['Ambos']))];
+            const basePeople = (trip.travelers && trip.travelers.length) ? trip.travelers : this._getProfiles();
+            const payers = [...new Set(basePeople.concat(['Ambos']))];
+            const accounts = this._getAccounts();
 
             this.openModal(
                 '💳 Pagos parciales',
@@ -1502,9 +1570,11 @@
                         <div class="tm-field"><label for="np-date">Fecha</label>
                             <input class="tm-input" id="np-date" type="date" required value="${this.today}"></div>
                         <div class="tm-field"><label for="np-payer">Pagador/a</label>
-                            <select class="tm-input" id="np-payer">${payers.map(p => `<option>${p}</option>`).join('')}</select></div>
+                            <select class="tm-input" id="np-payer">${payers.map(p => `<option>${TripManager.esc(p)}</option>`).join('')}</select></div>
                         <div class="tm-field"><label for="np-method">Método</label>
-                            <select class="tm-input" id="np-method">${methods.map(m => `<option>${m}</option>`).join('')}</select></div>
+                            <select class="tm-input" id="np-method">${methods.map(m => `<option>${TripManager.esc(m)}</option>`).join('')}</select></div>
+                        <div class="tm-field full"><label for="np-account">Cuenta bancaria</label>
+                            <select class="tm-input" id="np-account">${accounts.map(a => `<option>${TripManager.esc(a)}</option>`).join('')}</select></div>
                     </div>
                     <input type="hidden" name="trip" value="${tripId}">
                     <input type="hidden" name="item" value="${itemId}">
@@ -1525,16 +1595,15 @@
             const date = form.elements['np-date'].value;
             const payer = form.elements['np-payer'].value;
             const method = form.elements['np-method'].value;
+            const account = form.elements['np-account'] ? form.elements['np-account'].value : (this._getAccounts()[0] || 'Cuenta Común');
             if (!(amount > 0) || !date) return;
 
             const found = this.findItem(tripId, itemId);
             if (!found) return;
 
-            // Registrar en el modelo local
             const paymentId = TripManager.uid('pay');
             found.item.payments.push({ id: paymentId, amount, date, payer, method });
 
-            // FASE 4 · Registrar movimiento en dinero + gasto en pc-trips
             if (window.App && typeof App.registerTripPayment === 'function') {
                 try {
                     App.registerTripPayment({
@@ -1544,19 +1613,18 @@
                         concept: `${found.item.subcategory} · ${found.trip.name}`,
                         amount,
                         date,
-                        account: 'Trade Republic'
+                        account
                     });
-                } catch (err) { /* noop */ }
+                } catch (err) {}
             }
 
-            // FASE 4 · Re-sincronizar compromisos pendientes del viaje
             this._syncTripToBridge(found.trip);
+            this._schedulePersist();
 
             this.closeModal();
             this.render();
             this._toast(`Pago de ${TripManager.fmt(amount)} registrado en «${found.item.subcategory}»`);
             if (this.onChange) this.onChange(found.trip);
-            this._schedulePersist();
         }
 
         openActivityModal(tripId, actId) {
@@ -1586,14 +1654,14 @@
                 </div>`);
         }
 
-        
         _openActivityFormModal(trip, dayIso, activityId) {
             const existing = activityId ? (trip.activities || []).find(a => a.id === activityId) : null;
             const isEdit = !!existing;
             const travelers = trip.travelers || [];
-            const profiles = (window.App && App.getData && App.getData().profiles)
-                ? Object.values(App.getData().profiles).map(p => p.name)
-                : ['Nena', 'Bombón'];
+            const people = travelers.length ? travelers : this._getProfiles();
+            const payerOpts = people.map(t =>
+                `<option ${existing && existing.payer === t ? 'selected' : ''}>${TripManager.esc(t)}</option>`
+            ).join('');
             this.openModal(
                 isEdit ? '✏️ Editar actividad' : '➕ Nueva actividad',
                 TripManager.cap(TripManager.longDate(dayIso)),
@@ -1615,7 +1683,7 @@
                             <input class="tm-input" id="ac-cost" type="number" min="0" step="0.01"
                                    value="${existing ? (existing.cost || 0) : 0}"></div>
                         <div class="tm-field"><label>Pagador/a</label>
-                            <select class="tm-input" id="ac-payer">${profiles.map(p => `<option ${existing && existing.payer === p ? 'selected' : ''}>${TripManager.esc(p)}</option>`).join('')}</select></div>
+                            <select class="tm-input" id="ac-payer">${payerOpts}</select></div>
                         <div class="tm-field full"><label>Notas</label>
                             <textarea class="tm-input" id="ac-notes" rows="2">${existing ? TripManager.esc(existing.notes || '') : ''}</textarea></div>
                         <div class="tm-field full">
@@ -1720,20 +1788,37 @@
             trip.image = form.elements['et-img'].value.trim() || trip.image;
             trip.notes = form.elements['et-notes'].value;
 
-            // FASE 4 · Sincronizar con el puente
             this._syncTripToBridge(trip);
+            this._schedulePersist();
 
             this.closeModal();
             this.render();
             this._toast('Viaje actualizado correctamente');
             if (this.onChange) this.onChange(trip);
-            this._schedulePersist();
         }
 
-        /* ============================================================
-        NUEVO · Crear viaje desde cero
-        ============================================================ */
+        _deleteCurrentTrip() {
+            const trip = this.selectedTrip;
+            if (!trip) return;
+            const doDelete = () => {
+                const idx = this.data.trips.findIndex(t => t.id === trip.id);
+                if (idx >= 0) this.data.trips.splice(idx, 1);
+                if (window.App && typeof App.syncTripCommitments === 'function') {
+                    try { App.syncTripCommitments(trip.id, []); } catch (e) {}
+                }
+                this._schedulePersist();
+                this.closeTripDetail();
+                this._toast(`Viaje «${trip.name}» eliminado`);
+            };
+            if (window.App && typeof App.showConfirm === 'function') {
+                App.showConfirm('Eliminar viaje', `¿Seguro que quieres eliminar «${trip.name}» y todos sus datos?`, doDelete);
+            } else {
+                doDelete();
+            }
+        }
+
         openNewTripModal() {
+            const defaultTravelers = this._getProfiles().join(', ');
             this.openModal(
                 '✈️ Nuevo viaje',
                 'Podrás añadir categorías, pagos y actividades desde su configuración',
@@ -1751,7 +1836,7 @@
                         <div class="tm-field"><label for="nt-budget">Presupuesto límite (€)</label>
                             <input class="tm-input" id="nt-budget" type="number" min="0" step="10" placeholder="0"></div>
                         <div class="tm-field"><label for="nt-travelers">Viajeros (separados por coma)</label>
-                            <input class="tm-input" id="nt-travelers" placeholder="Ej. Ana, Luis"></div>
+                            <input class="tm-input" id="nt-travelers" value="${TripManager.esc(defaultTravelers)}" placeholder="Ej. ${TripManager.esc(defaultTravelers)}"></div>
                         <div class="tm-field full"><label for="nt-img">URL imagen (opcional)</label>
                             <input class="tm-input" id="nt-img" type="url" placeholder="https://images.unsplash.com/..."></div>
                         <div class="tm-field full"><label for="nt-notes">Notas</label>
@@ -1799,20 +1884,17 @@
 
             this.data.trips.push(newTrip);
 
-            // Sincronizar con el puente App (crea el goal + compromisos vacíos)
             this._syncTripToBridge(newTrip);
+            this._schedulePersist();
 
             this.closeModal();
             this.render();
             this._toast(`Viaje «${name}» creado correctamente`);
             if (this.onChange) this.onChange(newTrip);
-            this._schedulePersist();
         }
 
         openContributionModal() {
-            const profiles = (window.App && App.getData && App.getData().profiles)
-                ? Object.values(App.getData().profiles).map(p => p.name)
-                : ['Nena', 'Bombón'];
+            const payers = [...new Set(this._getProfiles().concat(['Ambos']))];
             this.openModal('💶 Nueva aportación al fondo', 'Fondo de ahorro conjunto de viajes', `
                 <form id="tm-contribution-form" autocomplete="off">
                     <div class="tm-form-grid">
@@ -1821,7 +1903,7 @@
                         <div class="tm-field"><label for="nc-date">Fecha</label>
                             <input class="tm-input" id="nc-date" type="date" required value="${this.today}"></div>
                         <div class="tm-field"><label for="nc-payer">Quién aporta</label>
-                            <select class="tm-input" id="nc-payer">${profiles.map(p => `<option>${p}</option>`).join('')}</select></div>
+                            <select class="tm-input" id="nc-payer">${payers.map(p => `<option>${TripManager.esc(p)}</option>`).join('')}</select></div>
                         <div class="tm-field"><label for="nc-note">Concepto</label>
                             <input class="tm-input" id="nc-note" placeholder="Aportación mensual" required></div>
                     </div>
@@ -1837,7 +1919,6 @@
                     const amount = parseFloat(f.elements['nc-amount'].value);
                     if (!(amount > 0)) return;
 
-                    // FASE 4 · Delegar al puente
                     if (window.App && typeof App.addTripSavingsContribution === 'function') {
                         App.addTripSavingsContribution({
                             amount,
@@ -1887,6 +1968,29 @@
                 case 'edit-trip':
                     this.openEditTripModal();
                     break;
+                case 'delete-trip':
+                    this._deleteCurrentTrip();
+                    break;
+                case 'add-cat-item': {
+                    const trip = this.selectedTrip;
+                    if (trip) this._openAddCatItemModal(trip, el.dataset.cat);
+                    break;
+                }
+                case 'del-cat-item': {
+                    const trip = this.selectedTrip;
+                    if (!trip) break;
+                    const cat = (trip.categories || []).find(c => c.id === el.dataset.cat);
+                    if (!cat) break;
+                    const idx = cat.items.findIndex(i => i.id === el.dataset.item);
+                    if (idx >= 0) {
+                        cat.items.splice(idx, 1);
+                        this._syncTripToBridge(trip);
+                        this._schedulePersist();
+                        this._render_detail();
+                        this._toast('Concepto eliminado');
+                    }
+                    break;
+                }
                 case 'toggle-acc': {
                     const key = el.dataset.key;
                     this.state.openCategories[key] = !this.state.openCategories[key];
@@ -1926,6 +2030,7 @@
                     const act = trip && trip.activities.find(a => a.id === el.dataset.activity);
                     if (act) {
                         act.paid = !act.paid;
+                        this._schedulePersist();
                         this.closeModal();
                         this.render();
                         this._toast(`«${act.title}» marcada como ${act.paid ? 'pagada' : 'pendiente'}`);
@@ -1947,10 +2052,11 @@
                     const trip = this.selectedTrip;
                     if (trip) {
                         trip.days[+el.dataset.day].items.splice(+el.dataset.item, 1);
+                        this._syncTripToBridge(trip);
+                        this._schedulePersist();
                         this._render_detail();
                     }
                     break;
-                    this._schedulePersist();
                 }
                 case 'new-trip':
                     this.openNewTripModal();
@@ -2002,7 +2108,7 @@
             if (el.dataset && el.dataset.action === 'rule-days') {
                 this._ensureRules();
                 const r = this.data.rules.find(x => x.id === el.dataset.rule);
-                if (r) { r.days = parseInt(el.value, 10) || 0; this._notifyChange(); }
+                if (r) { r.days = parseInt(el.value, 10) || 0; this._schedulePersist(); this._notifyChange(); }
                 return;
             }
             if (el.dataset && el.dataset.action === 'rule-toggle') {
@@ -2010,6 +2116,7 @@
                 const r = this.data.rules.find(x => x.id === el.dataset.rule);
                 if (r) {
                     r.enabled = !!el.checked;
+                    this._schedulePersist();
                     this._notifyChange();
                     if (this.state.activeTab === 'detail' && this.state.detailTab === 'config') this._render_detail();
                 }
@@ -2022,6 +2129,7 @@
                 const item = day && day.items[+el.dataset.item];
                 if (item) {
                     item.category = el.value;
+                    this._schedulePersist();
                     const line = el.closest('.tm-dline');
                     const catEl = line && line.querySelector('.tm-dline-cat');
                     if (catEl) {
