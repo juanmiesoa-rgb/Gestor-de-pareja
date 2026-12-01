@@ -304,24 +304,35 @@
 
             this._onKeydown = (e) => { if (e.key === 'Escape') this.closeModal(); };
 
-            // Listener de cambios externos
+            this._reloadFromStorage = () => {
+                try {
+                    const parsed = (window.App && typeof App.loadStored === 'function')
+                        ? App.loadStored('finanzas_viajes_v2', null)
+                        : JSON.parse(localStorage.getItem('finanzas_viajes_v2') || 'null');
+                    if (parsed && Array.isArray(parsed.trips)) this.data = parsed;
+                } catch (e) {}
+            };
+
+            // Listener de cambios externos y refresco de nube
             this._onModuleChange = (e) => {
                 const src = e && e.detail && e.detail.source;
-                if (!src || src === 'viajes') return;
+                if (src === 'viajes') return;
+                this._reloadFromStorage();
+                if (this.mounted && this.mount && this.mount.isConnected) {
+                    try { this.render(); } catch (err) {}
+                }
+            };
+            this._onDataRefreshed = () => {
+                this._reloadFromStorage();
                 if (this.mounted && this.mount && this.mount.isConnected) {
                     try { this.render(); } catch (err) {}
                 }
             };
             document.addEventListener('app:module-changed', this._onModuleChange);
+            document.addEventListener('app:data-refreshed', this._onDataRefreshed);
 
-            // Persistencia
-            try {
-                const persisted = localStorage.getItem('finanzas_viajes_v2');
-                if (persisted) {
-                    const parsed = JSON.parse(persisted);
-                    if (parsed && Array.isArray(parsed.trips)) this.data = parsed;
-                }
-            } catch (e) {}
+            // Persistencia inicial
+            this._reloadFromStorage();
 
             this._persistTimer = null;
             this._persist = () => {
@@ -453,6 +464,7 @@
                 this._render_detail();
                 this._toast('Línea añadida: ' + (desc ? desc : cat));
             });
+            this._schedulePersist();
         }
 
         _ensureDays(trip) {
@@ -534,7 +546,7 @@
         pendingOf(trip) { return Math.max(this.plannedOf(trip) - this.paidOf(trip), 0); }
         dailyBudgetedOf(trip) { return trip.days.reduce((s, d) => s + d.items.reduce((x, i) => x + (i.budgeted || 0), 0), 0); }
         dailyRealOf(trip) { return trip.days.reduce((s, d) => s + d.items.reduce((x, i) => x + (i.real || 0), 0), 0); }
-        spentPlannedOf(trip) { return this.plannedOf(trip) + this.dailyBudgetedOf(trip); }
+        spentPlannedOf(trip) { return this.plannedOf(trip); }
 
         categoryTotals(trip) {
             const totals = {};
@@ -628,6 +640,7 @@
             }
             if (this.mount) this.mount.innerHTML = '';
             this.mounted = false;
+            document.removeEventListener('app:data-refreshed', this._onDataRefreshed);
         }
 
         /* =========================================================
@@ -684,7 +697,6 @@
             this._renderHeader();
             this._renderTabs();
             this['_render_' + this.state.activeTab]();
-            this._schedulePersist();
         }
 
         _renderHeader() {
@@ -896,12 +908,23 @@
             }
 
             const colMap = new Map();
-            trips.forEach(t => t.categories.forEach(c => {
-                if (!colMap.has(c.name)) colMap.set(c.name, { name: c.name, icon: c.icon });
-            }));
+            trips.forEach(t => {
+                t.categories.forEach(c => {
+                    if (!colMap.has(c.name)) colMap.set(c.name, { name: c.name, icon: c.icon });
+                });
+                (t.days || []).forEach(d => (d.items || []).forEach(i => {
+                    if (i.category && !colMap.has(i.category)) colMap.set(i.category, { name: i.category, icon: '📌' });
+                }));
+            });
             const cols = [...colMap.values()];
-            const cellValue = (trip, catName) => trip.categories.filter(c => c.name === catName)
-                .reduce((s, c) => s + c.items.reduce((x, i) => x + (i.total || 0), 0), 0);
+            const cellValue = (trip, catName) => {
+                const catSum = trip.categories.filter(c => c.name === catName)
+                    .reduce((s, c) => s + c.items.reduce((x, i) => x + (i.total || 0), 0), 0);
+                const daySum = (trip.days || []).reduce((s, d) => s + (d.items || [])
+                    .filter(i => i.category === catName)
+                    .reduce((x, i) => x + (i.budgeted || 0), 0), 0);
+                return catSum + daySum;
+            };
             const head = `<tr><th>VIAJE</th>${cols.map(c => `<th class="tm-th-num">${c.icon} ${TripManager.esc(c.name)}</th>`).join('')}<th class="tm-th-num">TOTAL</th></tr>`;
             const rows = trips.map(t => {
                 const total = this.plannedOf(t);
@@ -1060,7 +1083,7 @@
                 ${sectionHTML}`;
 
             this._applyScroll('day'); this._applyScroll('act');
-            this._schedulePersist();
+            
         }
 
         _catAccordionHTML(trip) {
@@ -1126,8 +1149,14 @@
                         <span class="tm-acc-sum">${TripManager.fmt(paidGeneral)} / ${TripManager.fmt(totalGeneral)}</span>
                         <span class="tm-acc-chev">▶</span>
                     </button>
-                    <div class="tm-acc-body">${rows}</div>
+                    <div class="tm-acc-body">
+                        ${rows || '<div class="tm-empty" style="padding:12px;">Sin conceptos presupuestados en esta categoría.</div>'}
+                        <div style="padding-top:10px;">
+                            <button type="button" class="tm-btn tm-btn-ghost tm-btn-sm" data-action="add-cat-item" data-cat="${cat.id}">＋ Añadir concepto / reserva</button>
+                        </div>
+                    </div>
                 </div>`;
+
             }).join('');
         }
 
@@ -1527,6 +1556,7 @@
             this.render();
             this._toast(`Pago de ${TripManager.fmt(amount)} registrado en «${found.item.subcategory}»`);
             if (this.onChange) this.onChange(found.trip);
+            this._schedulePersist();
         }
 
         openActivityModal(tripId, actId) {
@@ -1561,9 +1591,9 @@
             const existing = activityId ? (trip.activities || []).find(a => a.id === activityId) : null;
             const isEdit = !!existing;
             const travelers = trip.travelers || [];
-            const payerOpts = (travelers.length ? travelers : ['Ana', 'Luis']).map(t =>
-                `<option ${existing && existing.payer === t ? 'selected' : ''}>${TripManager.esc(t)}</option>`
-            ).join('');
+            const profiles = (window.App && App.getData && App.getData().profiles)
+                ? Object.values(App.getData().profiles).map(p => p.name)
+                : ['Nena', 'Bombón'];
             this.openModal(
                 isEdit ? '✏️ Editar actividad' : '➕ Nueva actividad',
                 TripManager.cap(TripManager.longDate(dayIso)),
@@ -1585,7 +1615,7 @@
                             <input class="tm-input" id="ac-cost" type="number" min="0" step="0.01"
                                    value="${existing ? (existing.cost || 0) : 0}"></div>
                         <div class="tm-field"><label>Pagador/a</label>
-                            <select class="tm-input" id="ac-payer">${payerOpts}</select></div>
+                            <select class="tm-input" id="ac-payer">${profiles.map(p => `<option ${existing && existing.payer === p ? 'selected' : ''}>${TripManager.esc(p)}</option>`).join('')}</select></div>
                         <div class="tm-field full"><label>Notas</label>
                             <textarea class="tm-input" id="ac-notes" rows="2">${existing ? TripManager.esc(existing.notes || '') : ''}</textarea></div>
                         <div class="tm-field full">
@@ -1680,7 +1710,11 @@
             trip.startDate = start;
             trip.endDate = end;
             if (start !== oldStart || end !== oldEnd) {
-                trip.days = this._generateDaysForTrip(start, end);
+                const prevByDate = new Map((trip.days || []).map(d => [d.date, d.items || []]));
+                trip.days = this._generateDaysForTrip(start, end).map(d => ({
+                    date: d.date,
+                    items: prevByDate.get(d.date) || []
+                }));
             }
             trip.budgetLimit = Math.max(parseFloat(form.elements['et-budget'].value) || 0, 0);
             trip.image = form.elements['et-img'].value.trim() || trip.image;
@@ -1693,6 +1727,7 @@
             this.render();
             this._toast('Viaje actualizado correctamente');
             if (this.onChange) this.onChange(trip);
+            this._schedulePersist();
         }
 
         /* ============================================================
@@ -1771,10 +1806,13 @@
             this.render();
             this._toast(`Viaje «${name}» creado correctamente`);
             if (this.onChange) this.onChange(newTrip);
+            this._schedulePersist();
         }
 
         openContributionModal() {
-            const payers = ['Ana', 'Luis', 'Ambos'];
+            const profiles = (window.App && App.getData && App.getData().profiles)
+                ? Object.values(App.getData().profiles).map(p => p.name)
+                : ['Nena', 'Bombón'];
             this.openModal('💶 Nueva aportación al fondo', 'Fondo de ahorro conjunto de viajes', `
                 <form id="tm-contribution-form" autocomplete="off">
                     <div class="tm-form-grid">
@@ -1783,7 +1821,7 @@
                         <div class="tm-field"><label for="nc-date">Fecha</label>
                             <input class="tm-input" id="nc-date" type="date" required value="${this.today}"></div>
                         <div class="tm-field"><label for="nc-payer">Quién aporta</label>
-                            <select class="tm-input" id="nc-payer">${payers.map(p => `<option>${p}</option>`).join('')}</select></div>
+                            <select class="tm-input" id="nc-payer">${profiles.map(p => `<option>${p}</option>`).join('')}</select></div>
                         <div class="tm-field"><label for="nc-note">Concepto</label>
                             <input class="tm-input" id="nc-note" placeholder="Aportación mensual" required></div>
                     </div>
@@ -1912,6 +1950,7 @@
                         this._render_detail();
                     }
                     break;
+                    this._schedulePersist();
                 }
                 case 'new-trip':
                     this.openNewTripModal();
@@ -1949,6 +1988,8 @@
                     el.classList.toggle('neg', (item.real || 0) > (item.budgeted || 0));
                 }
             }
+            this._syncTripToBridge(trip);
+            this._schedulePersist();
         }
 
         _onChange(e) {
