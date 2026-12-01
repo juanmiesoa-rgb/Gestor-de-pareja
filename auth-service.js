@@ -1,193 +1,152 @@
 /* =============================================================================
-   AUTH-SERVICE.JS · Google Sign-In (Identity Services) · v5
+   AUTH-SERVICE.JS · Firebase Authentication (Google Sign-In)
    ============================================================================= */
 const AuthService = (function () {
     'use strict';
 
-    const CONFIG = {
-        // ⚠️ PON AQUÍ TU CLIENT ID
-        clientId: '183798659982-8ul1bm5sq2lohn4cac9j4udtp7jv65uc.apps.googleusercontent.com' 
+    // ⚠️ PEGA AQUÍ TUS 6 LÍNEAS DE firebaseConfig (Paso 1)
+    const FIREBASE_CONFIG = {
+        apiKey: "AIzaSyAYc4CUeST8C4Ier1FBW3IjJ82YCIZU1KY",
+  	authDomain: "finanzasplus-224ba.firebaseapp.com",
+ 	projectId: "finanzasplus-224ba",
+ 	storageBucket: "finanzasplus-224ba.firebasestorage.app",
+	messagingSenderId: "2772702209",
+ 	appId: "1:2772702209:web:ab482404c43d861f3a1c00"
     };
 
-   // ⚠️ AÑADE AQUÍ LOS EMAILS PERMITIDOS (en minúsculas)
     const ALLOWED_EMAILS = [
         'juanmi.sexto.a@gmail.com',
         'amcarranza216@gmail.com'
     ];
 
-    const STORAGE_USER_KEY = 'finanzas_auth_user';
-    const STORAGE_TOKEN_KEY = 'finanzas_auth_id_token';
-
     let currentUser = null;
     let currentIdToken = null;
-    let tokenExpiresAt = 0;
     let initialized = false;
     const listeners = [];
 
-   function isEmailAllowed(email) {
+    function isEmailAllowed(email) {
         if (!email) return false;
         return ALLOWED_EMAILS.includes(String(email).toLowerCase().trim());
     }
 
-    function loadScript() {
-        return new Promise((resolve, reject) => {
-            if (window.google && window.google.accounts && window.google.accounts.id) return resolve();
-            const s = document.createElement('script');
-            s.src = 'https://accounts.google.com/gsi/client';
-            s.async = true;
-            s.defer = true;
-            s.onload = resolve;
-            s.onerror = reject;
-            document.head.appendChild(s);
-        });
-    }
-
-    function parseJwt(token) {
-        try {
-            const base64Url = token.split('.')[1];
-            const base64 = base64Url.replace(/-/g, '+').replace(/_/g, '/');
-            const json = decodeURIComponent(atob(base64).split('').map(c =>
-                '%' + ('00' + c.charCodeAt(0).toString(16)).slice(-2)
-            ).join(''));
-            return JSON.parse(json);
-        } catch (e) { return null; }
-    }
-
-    function handleCredentialResponse(response) {
-        console.log('[AuthService] Callback disparado por Google:', response);
-        
-        if (!response || !response.credential) {
-            showError('No se recibió credencial de Google.');
-            return;
+    function ensureFirebaseApp() {
+        if (!window.firebase) {
+            throw new Error('SDK de Firebase no cargado en index.html');
         }
-        const claims = parseJwt(response.credential);
-        if (!claims || !claims.email) {
-            showError('Token de Google inválido.');
-            return;
+        if (!firebase.apps.length) {
+            firebase.initializeApp(FIREBASE_CONFIG);
         }
-
-        // 🔒 VALIDACIÓN DE EMAIL PERMITIDO
-        if (!isEmailAllowed(claims.email)) {
-            console.warn('[AuthService] Email no autorizado:', claims.email);
-            currentUser = null;
-            currentIdToken = null;
-            tokenExpiresAt = 0;
-            try { localStorage.removeItem(STORAGE_USER_KEY); localStorage.removeItem(STORAGE_TOKEN_KEY); } catch (e) {}
-            showError('La cuenta ' + claims.email + ' no está autorizada. Contacta con el administrador.');
-            showLogin();
-            return;
-        }
-
-        currentIdToken = response.credential;
-        tokenExpiresAt = (Number(claims.exp) || 0) * 1000;
-        currentUser = {
-            email: claims.email,
-            name: claims.name || claims.email,
-            picture: claims.picture || ''
-        };
-        
-        try { localStorage.setItem(STORAGE_USER_KEY, JSON.stringify(currentUser)); } catch (e) {}
-        try { localStorage.setItem(STORAGE_TOKEN_KEY, JSON.stringify({ credential: currentIdToken, expiresAt: tokenExpiresAt })); } catch (e) {}
-        
-        hideLogin();
-        showError(''); // Limpiar errores previos
-        emit();
     }
 
-    async function init() {
-        if (initialized) return;
-        await loadScript();
-        initialized = true;
-
-        // Restaurar sesión si existe (validando email)
-        try {
-            const raw = localStorage.getItem(STORAGE_TOKEN_KEY);
-            if (raw) {
-                const p = JSON.parse(raw);
-                if (p.credential && p.expiresAt > Date.now()) {
-                    const claims = parseJwt(p.credential);
-                    if (claims && claims.email && isEmailAllowed(claims.email)) {
-                        currentIdToken = p.credential;
-                        tokenExpiresAt = p.expiresAt;
-                        currentUser = JSON.parse(localStorage.getItem(STORAGE_USER_KEY));
-                    } else {
-                        // Token guardado pero email no permitido o inválido
-                        localStorage.removeItem(STORAGE_USER_KEY);
-                        localStorage.removeItem(STORAGE_TOKEN_KEY);
-                    }
-                }
-            }
-        } catch (e) {}
-
-        google.accounts.id.initialize({
-            client_id: CONFIG.clientId,
-            callback: handleCredentialResponse,
-            ux_mode: 'popup',
-            auto_select: false,
-            cancel_on_tap_outside: true
-        });
-
-        const btn = document.getElementById('gsiButton');
-        if (btn) {
-            google.accounts.id.renderButton(btn, {
-                type: 'standard',
-                theme: 'outline',
-                size: 'large',
-                text: 'signin_with',
-                shape: 'pill',
-                logo_alignment: 'left',
-                width: 280
-            });
-        }
-
-        emit();
-    }
-
-    function signIn() { init(); }
-
-    function signOut() {
-        currentUser = null;
-        currentIdToken = null;
-        tokenExpiresAt = 0;
-        try { localStorage.removeItem(STORAGE_USER_KEY); localStorage.removeItem(STORAGE_TOKEN_KEY); } catch (e) {}
-        if (window.google && google.accounts && google.accounts.id) {
-            try { google.accounts.id.disableAutoSelect(); } catch (e) {}
-        }
-        showLogin();
-        emit();
-    }
-
-    function requestReauth() {
-        console.warn('[AuthService] Servidor rechazó el token. Cerrando sesión forzosamente.');
-        tokenExpiresAt = 0;
-        try { 
-            localStorage.removeItem(STORAGE_USER_KEY); 
-            localStorage.removeItem(STORAGE_TOKEN_KEY); 
-        } catch (e) {}
-        showError('Sesión inválida o expirada. Por favor, vuelve a iniciar sesión.');
-        initialized = false;
-        showLogin();
-        emit();
-    }
-
-    function getIdToken() {
-        // Enviamos el token tal cual. El servidor ya comprobará si ha expirado.
-        return currentIdToken || null;
-    }
-
-    function getUser() { return currentUser; }
-    function isSignedIn() { return !!getIdToken(); }
-    function onChange(fn) { if (typeof fn === 'function') listeners.push(fn); }
     function emit() {
         const payload = { user: currentUser, signedIn: isSignedIn() };
         listeners.forEach(fn => { try { fn(payload); } catch (e) {} });
         if (window.App && typeof App.updateAuthUI === 'function') App.updateAuthUI(payload);
     }
+
+    function renderButton() {
+        const btnContainer = document.getElementById('gsiButton');
+        if (!btnContainer || btnContainer.dataset.rendered === '1') return;
+        btnContainer.dataset.rendered = '1';
+        btnContainer.innerHTML = `
+            <button type="button" id="firebaseGoogleBtn" style="
+                display:inline-flex;align-items:center;gap:12px;
+                background:#fff;color:#1f2937;border:1px solid #d1d5db;
+                border-radius:999px;padding:10px 22px;font-size:14px;font-weight:600;
+                cursor:pointer;box-shadow:0 1px 3px rgba(0,0,0,.08);">
+                <img src="https://www.gstatic.com/firebasejs/ui/2.0.0/images/auth/google.svg" width="18" height="18" alt="Google">
+                <span>Continuar con Google</span>
+            </button>
+        `;
+        document.getElementById('firebaseGoogleBtn').addEventListener('click', signIn);
+    }
+
+    function init() {
+        return new Promise((resolve, reject) => {
+            try {
+                ensureFirebaseApp();
+                renderButton();
+
+                if (initialized) return resolve();
+                initialized = true;
+
+                let firstResolveDone = false;
+                firebase.auth().onAuthStateChanged(async (user) => {
+                    if (user && user.email) {
+                        if (!isEmailAllowed(user.email)) {
+                            await firebase.auth().signOut();
+                            currentUser = null;
+                            currentIdToken = null;
+                            showError('La cuenta ' + user.email + ' no está autorizada.');
+                            showLogin();
+                            emit();
+                        } else {
+                            currentIdToken = await user.getIdToken();
+                            currentUser = {
+                                uid: user.uid,
+                                email: user.email,
+                                name: user.displayName || user.email,
+                                picture: user.photoURL || ''
+                            };
+                            hideLogin();
+                            showError('');
+                            emit();
+                        }
+                    } else {
+                        currentUser = null;
+                        currentIdToken = null;
+                        emit();
+                    }
+
+                    if (!firstResolveDone) {
+                        firstResolveDone = true;
+                        resolve();
+                    }
+                });
+            } catch (e) {
+                reject(e);
+            }
+        });
+    }
+
+    async function signIn() {
+        try {
+            ensureFirebaseApp();
+            const provider = new firebase.auth.GoogleAuthProvider();
+            provider.setCustomParameters({ prompt: 'select_account' });
+            await firebase.auth().signInWithPopup(provider);
+        } catch (e) {
+            console.error('[AuthService] Error en login con Google:', e);
+            showError('No se pudo iniciar sesión: ' + (e.message || 'error desconocido'));
+        }
+    }
+
+    async function signOut() {
+        currentUser = null;
+        currentIdToken = null;
+        try { await firebase.auth().signOut(); } catch (e) {}
+        showLogin();
+        emit();
+    }
+
+    function requestReauth() {
+        signOut();
+        showError('Sesión expirada. Por favor, vuelve a iniciar sesión.');
+    }
+
+    function getIdToken() { return currentIdToken || null; }
+    function getUser() { return currentUser; }
+    function isSignedIn() { return !!currentUser; }
+    function onChange(fn) { if (typeof fn === 'function') listeners.push(fn); }
     function showLogin() { const el = document.getElementById('authOverlay'); if (el) el.classList.add('active'); }
     function hideLogin() { const el = document.getElementById('authOverlay'); if (el) el.classList.remove('active'); }
     function showError(msg) { const el = document.getElementById('authError'); if (el) el.textContent = msg || ''; }
 
-    return { init, signIn, signOut, requestReauth, getIdToken, getUser, isSignedIn, onChange, showLogin, hideLogin, showError, isEmailAllowed, config: CONFIG };
+    return {
+        init, signIn, signOut, requestReauth, getIdToken, getUser,
+        isSignedIn, onChange, showLogin, hideLogin, showError,
+        isEmailAllowed, config: FIREBASE_CONFIG
+    };
 })();
 
 window.AuthService = AuthService;

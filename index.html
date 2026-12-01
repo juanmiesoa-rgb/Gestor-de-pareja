@@ -492,11 +492,11 @@
             </nav>
 
             <div class="sidebar-footer">
-                <div class="sync-status state-connecting" id="syncStatusBox" title="Estado de conexión con Google Sheets">
+                <div class="sync-status state-connecting" id="syncStatusBox" title="Estado de conexión con Firebase Firestore">
                     <span class="sync-dot" id="syncDot"></span>
                     <div class="sync-info">
                         <span class="sync-label" id="syncLabel">Iniciando…</span>
-                        <span class="sync-detail" id="syncDetail">Google Sheets</span>
+                        <span class="sync-detail" id="syncDetail">Firebase Firestore</span>
                     </div>
                 </div>
             </div>
@@ -553,6 +553,9 @@
     <!-- Orden de carga: 1º app.js (shell App + arranque), 2º los módulos, que se
          autorregistran al existir ya window.App. viajes.js exporta window.TripManager
          y lo monta el propio app.js en #trip-manager-app. -->
+    <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
     <script src="auth-service.js"></script>
     <script src="data-service.js"></script>
     <script src="app.js"></script>
