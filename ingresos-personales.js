@@ -1,25 +1,26 @@
 /* =============================================================================
-   INGRESOS-PERSONALES.JS · v13 — Bucle Cerrado Solo Cuentas Comunes + Firestore
+   INGRESOS-PERSONALES.JS · v14 — Vigencia Mensual, Fecha Pago Nómina y Firestore
    -----------------------------------------------------------------------------
-   Cambios clave respecto a v12:
-     · getPcNeeds(mk) conectado directamente a BudgetApp.getPcSummary(mk) con
-       desglose real por cuentas comunes del mes seleccionado.
-     · Confirmar nómina (tick ✔ o importe Real) → traspaso automático e
-       idempotente a las cuentas comunes (según equidad) + abono proporcional
-       a cada Wallet presupuestado del mes (Groceries, Utilities, Others y
-       cualquier otro wallet con presupuesto).
-     · Pagas extras: sin cuentas personales; abona directamente la parte común
-       de Ahorro (cuenta inversión/ahorro) y Viajes (fondo viajes).
-     · Sustituidos todos los confirm() nativos por modal propio.
-     · Conectado a DataService (Cloud Firestore) manteniendo todas las funciones.
-     · Selector visual de meses (01 Ene - 12 Dic) en configuración de pagas extra
-       validado según el número de pagas anuales.
+   Cambios clave respecto a v13:
+     · Vigencia por meses en Base de Nómina: permite editar la nómina en el mes
+       actual o definir un mes concreto a partir del cual se aplica la nueva base
+       completa de nómina (propagándose a los meses siguientes).
+     · Fecha de pago propia del salario ordinario dentro de la tarjeta principal
+       de nómina, con cálculo de días hábiles (penúltimo/último día hábil del mes
+       anterior asignado al presupuesto del mes siguiente, 1º/2º día hábil, etc.).
+     · Gráfica de Pagas Extras estabilizada: seleccionar una barra actualiza el
+       panel de detalle sin desplazar ni mover el gráfico.
+     · Porcentajes de Ahorro y Viajes en Pagas Extras guardados por mes y
+       propagados automáticamente hacia los meses siguientes.
+     · Sin memoria local (localStorage eliminado); persistencia directa en Cloud
+       Firestore vía DataService y corte limpio desde noviembre de 2026 (2026-11).
    ============================================================================= */
 const IngresosModulo = (function () {
     'use strict';
 
     const STORAGE_KEY = 'finanzas_ingresos_v11';
     const MODULE = 'ingresos-personales';
+    const MIN_MONTH = '2026-11';
 
     /* ========================== UTILIDADES ========================== */
     const num = (v, d = 0) => {
@@ -34,10 +35,12 @@ const IngresosModulo = (function () {
     const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
     const todayISO = () => new Date().toISOString().slice(0, 10);
     const monthKey = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+    const clampMinMonth = mk => (!mk || String(mk) < MIN_MONTH) ? MIN_MONTH : String(mk);
     const fmtEur = n => num(n, 0).toLocaleString('es-ES', { style: 'currency', currency: 'EUR' });
     const fmtPct = n => `${round2(num(n, 0))}%`;
     const MONTHS = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic'];
     const MONTHS_FULL = ['Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio', 'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'];
+    const WEEKDAYS_ES = ['Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado'];
 
     function monthLabel(mk, short = false) {
         const [y, m] = String(mk).split('-').map(Number);
@@ -54,6 +57,122 @@ const IngresosModulo = (function () {
         if (window.App && typeof App.showToast === 'function') {
             App.showToast(msg, type || 'info');
         }
+    }
+
+    /* ========================== CÁLCULO DE DÍAS HÁBILES Y FECHA DE PAGO ========================== */
+    const FIXED_HOLIDAYS_MD = new Set([
+        '01-01', '01-06', '05-01', '08-15', '10-12', '11-01', '12-06', '12-08', '12-25'
+    ]);
+
+    function isBusinessDay(dateObj) {
+        const dow = dateObj.getDay();
+        if (dow === 0 || dow === 6) return false;
+        const mm = String(dateObj.getMonth() + 1).padStart(2, '0');
+        const dd = String(dateObj.getDate()).padStart(2, '0');
+        return !FIXED_HOLIDAYS_MD.has(`${mm}-${dd}`);
+    }
+
+    function getBusinessDaysOfMonth(year, month1to12) {
+        const daysInMonth = new Date(year, month1to12, 0).getDate();
+        const out = [];
+        for (let d = 1; d <= daysInMonth; d++) {
+            const dt = new Date(year, month1to12 - 1, d);
+            if (isBusinessDay(dt)) out.push(dt);
+        }
+        return out;
+    }
+
+    function defaultSalaryPayRule() {
+        return {
+            mode: 'prev_penultimate_bd',
+            offsetDays: 2,
+            fixedDay: 1
+        };
+    }
+
+    function formatSalaryPayRuleLabel(rule) {
+        const r = Object.assign(defaultSalaryPayRule(), rule || {});
+        switch (r.mode) {
+            case 'prev_penultimate_bd': return 'Penúltimo día hábil mes ant.';
+            case 'prev_last_bd': return 'Último día hábil mes ant.';
+            case 'prev_offset_bd': {
+                const n = clamp(int(r.offsetDays, 2), 1, 15);
+                return n === 1 ? '1 día hábil antes fin mes ant.' : `${n} días hábiles antes fin mes ant.`;
+            }
+            case 'curr_first_bd': return '1er día hábil del mes';
+            case 'curr_second_bd': return '2º día hábil del mes';
+            case 'curr_offset_bd': {
+                const n = clamp(int(r.offsetDays, 1), 1, 20);
+                return `${n}º día hábil del mes`;
+            }
+            case 'fixed_prev_day': return `Día ${clamp(int(r.fixedDay, 28), 1, 31)} del mes anterior`;
+            case 'fixed_curr_day': return `Día ${clamp(int(r.fixedDay, 1), 1, 31)} del mes`;
+            default: return 'Penúltimo día hábil mes ant.';
+        }
+    }
+
+    /** Calcula la fecha exacta de cobro de la nómina ordinaria imputable al presupuesto del mes budgetMk */
+    function computeSalaryPayDate(profile, budgetMk) {
+        const mk = clampMinMonth(budgetMk || ui.month);
+        const [cy, cm] = mk.split('-').map(Number);
+        const rule = Object.assign(defaultSalaryPayRule(), (profile && profile.salaryPayRule) || {});
+        let targetDate = null;
+
+        if (rule.mode === 'prev_penultimate_bd' || rule.mode === 'prev_last_bd' || rule.mode === 'prev_offset_bd') {
+            const prevMk = addMonths(mk, -1);
+            const [py, pm] = prevMk.split('-').map(Number);
+            const bdays = getBusinessDaysOfMonth(py, pm);
+            if (bdays.length) {
+                if (rule.mode === 'prev_last_bd') {
+                    targetDate = bdays[bdays.length - 1];
+                } else if (rule.mode === 'prev_penultimate_bd') {
+                    targetDate = bdays[Math.max(0, bdays.length - 2)];
+                } else {
+                    const offset = clamp(int(rule.offsetDays, 2), 1, 15);
+                    targetDate = bdays[Math.max(0, bdays.length - 1 - offset)];
+                }
+            } else {
+                targetDate = new Date(py, pm, 0);
+            }
+        } else if (rule.mode === 'curr_first_bd' || rule.mode === 'curr_second_bd' || rule.mode === 'curr_offset_bd') {
+            const bdays = getBusinessDaysOfMonth(cy, cm);
+            if (bdays.length) {
+                if (rule.mode === 'curr_first_bd') {
+                    targetDate = bdays[0];
+                } else if (rule.mode === 'curr_second_bd') {
+                    targetDate = bdays[Math.min(1, bdays.length - 1)];
+                } else {
+                    const nth = clamp(int(rule.offsetDays, 1), 1, 20);
+                    targetDate = bdays[Math.min(nth - 1, bdays.length - 1)];
+                }
+            } else {
+                targetDate = new Date(cy, cm - 1, 1);
+            }
+        } else if (rule.mode === 'fixed_prev_day') {
+            const prevMk = addMonths(mk, -1);
+            const [py, pm] = prevMk.split('-').map(Number);
+            const maxD = new Date(py, pm, 0).getDate();
+            const d = clamp(int(rule.fixedDay, 28), 1, maxD);
+            targetDate = new Date(py, pm - 1, d);
+        } else {
+            const maxD = new Date(cy, cm, 0).getDate();
+            const d = clamp(int(rule.fixedDay, 1), 1, maxD);
+            targetDate = new Date(cy, cm - 1, d);
+        }
+
+        const yyyy = targetDate.getFullYear();
+        const mm = String(targetDate.getMonth() + 1).padStart(2, '0');
+        const dd = String(targetDate.getDate()).padStart(2, '0');
+        const iso = `${yyyy}-${mm}-${dd}`;
+        const display = `${dd}/${mm}/${yyyy}`;
+        const weekday = WEEKDAYS_ES[targetDate.getDay()];
+        return {
+            iso,
+            display,
+            weekday,
+            shortLabel: formatSalaryPayRuleLabel(rule),
+            budgetMonth: mk
+        };
     }
 
     function ensurePickerStyles() {
@@ -158,6 +277,24 @@ const IngresosModulo = (function () {
             .ip-month-error.visible {
                 display: block;
             }
+            .ip-pay-preview-box {
+                margin-top: 10px;
+                padding: 10px 12px;
+                border-radius: 10px;
+                background: var(--bg);
+                border: 1px solid var(--border);
+                font-size: 12px;
+            }
+            .ip-pay-preview-row {
+                display: flex;
+                justify-content: space-between;
+                align-items: center;
+                padding: 4px 0;
+                border-bottom: 1px dashed var(--border);
+            }
+            .ip-pay-preview-row:last-child {
+                border-bottom: none;
+            }
         `;
         if (window.App && typeof App.injectStylesheet === 'function') {
             App.injectStylesheet(styleId, css);
@@ -193,32 +330,97 @@ const IngresosModulo = (function () {
         return (accounts[0] || {}).id || null;
     }
 
-    /* ========================== ESTADO Y PERSISTENCIA ========================== */
+    /* ========================== ESTADO Y PERSISTENCIA (SIN LOCALSTORAGE) ========================== */
     function defaultProfile() {
         return {
-            grossAnnual: 0, paysPerYear: 12, accrualPeriod: 'annual', joinDate: '2020-01-01',
-            extraDates: [], bonuses: [], socialSecurityPct: 6.5, irpfMode: 'auto', irpfPercent: 15, deductions: [],
-            extraPayDay: 15
+            grossAnnual: 0,
+            paysPerYear: 12,
+            accrualPeriod: 'annual',
+            joinDate: '2020-01-01',
+            extraDates: [],
+            bonuses: [],
+            socialSecurityPct: 6.5,
+            irpfMode: 'auto',
+            irpfPercent: 15,
+            deductions: [],
+            extraPayDay: 15,
+            salaryPayRule: defaultSalaryPayRule()
         };
     }
     function defaultState() {
-        const profiles = {}, distribution = {};
+        const profiles = {}, profileVersions = {}, distribution = {};
         people().forEach(id => {
             profiles[id] = defaultProfile();
+            profileVersions[id] = { [MIN_MONTH]: defaultProfile() };
             distribution[id] = { savingsPct: 20 };
         });
         return {
             version: 11,
+            minMonth: MIN_MONTH,
             updatedAt: null,
             profiles,
+            profileVersions,
             distribution,
             monthlyDistribution: {},
             extraDistribution: { savings: 50, trips: 20 },
+            extraDistributionByMonth: { [MIN_MONTH]: { savings: 50, trips: 20 } },
             monthlyControl: {},
             individualExpenses: {},
             extraPayments: {},
             drafts: []
         };
+    }
+
+    function normalizeSingleProfile(rawP) {
+        const baseP = defaultProfile();
+        const curP = (rawP && typeof rawP === 'object') ? rawP : {};
+        const p = Object.assign({}, baseP, curP);
+        p.extraDates = Array.isArray(curP.extraDates)
+            ? curP.extraDates.map(d => String(d).trim().slice(0, 2).padStart(2, '0')).filter(d => /^(0[1-9]|1[0-2])$/.test(d))
+            : [];
+        p.bonuses = Array.isArray(curP.bonuses)
+            ? curP.bonuses.filter(b => b && (!b.date || String(b.date) >= `${MIN_MONTH}-01`)).map(b => Object.assign({}, b))
+            : [];
+        p.deductions = Array.isArray(curP.deductions) ? curP.deductions.map(d => Object.assign({}, d)) : [];
+        p.salaryPayRule = Object.assign(defaultSalaryPayRule(), (curP.salaryPayRule && typeof curP.salaryPayRule === 'object') ? curP.salaryPayRule : {});
+        return p;
+    }
+
+    /** Elimina todos los meses anteriores a noviembre de 2026 (MIN_MONTH) */
+    function pruneBeforeMinMonth(st) {
+        const monthlyMaps = [
+            'monthlyControl',
+            'individualExpenses',
+            'extraPayments',
+            'monthlyDistribution',
+            'extraDistributionByMonth'
+        ];
+        monthlyMaps.forEach(mapKey => {
+            if (!st[mapKey] || typeof st[mapKey] !== 'object') {
+                st[mapKey] = {};
+                return;
+            }
+            Object.keys(st[mapKey]).forEach(k => {
+                if (k < MIN_MONTH) {
+                    delete st[mapKey][k];
+                }
+            });
+        });
+
+        if (st.profileVersions && typeof st.profileVersions === 'object') {
+            Object.keys(st.profileVersions).forEach(pid => {
+                const vMap = st.profileVersions[pid];
+                if (!vMap || typeof vMap !== 'object') return;
+                const oldKeys = Object.keys(vMap).filter(k => k < MIN_MONTH).sort();
+                if (oldKeys.length > 0) {
+                    const latestOld = oldKeys[oldKeys.length - 1];
+                    if (!vMap[MIN_MONTH]) {
+                        vMap[MIN_MONTH] = normalizeSingleProfile(vMap[latestOld]);
+                    }
+                    oldKeys.forEach(k => delete vMap[k]);
+                }
+            });
+        }
     }
 
     /** Limpia valores undefined/NaN antes de enviar a Firestore (Firestore rechaza undefined) */
@@ -237,33 +439,56 @@ const IngresosModulo = (function () {
         return out;
     }
 
-    /** Normaliza cualquier estado cargado desde Firestore o localStorage sin perder datos */
+    /** Normaliza cualquier estado cargado desde Firestore sin perder datos */
     function normalizeState(raw) {
         const def = defaultState();
         if (!raw || typeof raw !== 'object') return def;
 
         const merged = Object.assign({}, def, raw);
         merged.version = 11;
+        merged.minMonth = MIN_MONTH;
         merged.profiles = Object.assign({}, def.profiles, (raw.profiles && typeof raw.profiles === 'object') ? raw.profiles : {});
+        merged.profileVersions = (raw.profileVersions && typeof raw.profileVersions === 'object') ? raw.profileVersions : {};
         merged.distribution = Object.assign({}, def.distribution, (raw.distribution && typeof raw.distribution === 'object') ? raw.distribution : {});
         merged.monthlyDistribution = (raw.monthlyDistribution && typeof raw.monthlyDistribution === 'object') ? raw.monthlyDistribution : {};
         merged.extraDistribution = Object.assign({ savings: 50, trips: 20 }, (raw.extraDistribution && typeof raw.extraDistribution === 'object') ? raw.extraDistribution : {});
+        merged.extraDistributionByMonth = (raw.extraDistributionByMonth && typeof raw.extraDistributionByMonth === 'object') ? raw.extraDistributionByMonth : {};
         merged.monthlyControl = (raw.monthlyControl && typeof raw.monthlyControl === 'object') ? raw.monthlyControl : {};
         merged.individualExpenses = (raw.individualExpenses && typeof raw.individualExpenses === 'object') ? raw.individualExpenses : {};
         merged.extraPayments = (raw.extraPayments && typeof raw.extraPayments === 'object') ? raw.extraPayments : {};
         merged.drafts = Array.isArray(raw.drafts) ? raw.drafts : [];
 
-        /* Garantiza que cada persona activa tenga su perfil y distribución completos */
-        const allIds = new Set([...people(), ...Object.keys(merged.profiles)]);
+        /* Purga todos los meses anteriores a noviembre de 2026 */
+        pruneBeforeMinMonth(merged);
+
+        if (!merged.extraDistributionByMonth[MIN_MONTH]) {
+            const futureKeys = Object.keys(merged.extraDistributionByMonth).sort();
+            if (!futureKeys.length) {
+                merged.extraDistributionByMonth[MIN_MONTH] = {
+                    savings: clamp(merged.extraDistribution.savings, 0, 100),
+                    trips: clamp(merged.extraDistribution.trips, 0, 100)
+                };
+            }
+        }
+
+        /* Garantiza que cada persona activa tenga su perfil, versiones y distribución completos */
+        const allIds = new Set([...people(), ...Object.keys(merged.profiles), ...Object.keys(merged.profileVersions)]);
         allIds.forEach(pid => {
-            const baseP = defaultProfile();
-            const curP = (merged.profiles[pid] && typeof merged.profiles[pid] === 'object') ? merged.profiles[pid] : {};
-            merged.profiles[pid] = Object.assign({}, baseP, curP);
-            merged.profiles[pid].extraDates = Array.isArray(curP.extraDates)
-                ? curP.extraDates.map(d => String(d).trim().slice(0, 2).padStart(2, '0')).filter(d => /^(0[1-9]|1[0-2])$/.test(d))
-                : [];
-            merged.profiles[pid].bonuses = Array.isArray(curP.bonuses) ? curP.bonuses : [];
-            merged.profiles[pid].deductions = Array.isArray(curP.deductions) ? curP.deductions : [];
+            merged.profiles[pid] = normalizeSingleProfile(merged.profiles[pid]);
+
+            if (!merged.profileVersions[pid] || typeof merged.profileVersions[pid] !== 'object') {
+                merged.profileVersions[pid] = {};
+            }
+            const vKeys = Object.keys(merged.profileVersions[pid]).filter(k => k >= MIN_MONTH).sort();
+            if (vKeys.length === 0) {
+                merged.profileVersions[pid][MIN_MONTH] = normalizeSingleProfile(merged.profiles[pid]);
+            } else {
+                vKeys.forEach(vk => {
+                    merged.profileVersions[pid][vk] = normalizeSingleProfile(merged.profileVersions[pid][vk]);
+                });
+                const latestVk = vKeys[vKeys.length - 1];
+                merged.profiles[pid] = normalizeSingleProfile(merged.profileVersions[pid][latestVk]);
+            }
 
             const curD = (merged.distribution[pid] && typeof merged.distribution[pid] === 'object') ? merged.distribution[pid] : {};
             merged.distribution[pid] = Object.assign({ savingsPct: 20 }, curD);
@@ -275,11 +500,14 @@ const IngresosModulo = (function () {
     function ensurePersonState(pid) {
         ensureState();
         if (!state.profiles[pid]) state.profiles[pid] = defaultProfile();
-        if (!Array.isArray(state.profiles[pid].extraDates)) state.profiles[pid].extraDates = [];
-        if (!Array.isArray(state.profiles[pid].bonuses)) state.profiles[pid].bonuses = [];
-        if (!Array.isArray(state.profiles[pid].deductions)) state.profiles[pid].deductions = [];
+        state.profiles[pid] = normalizeSingleProfile(state.profiles[pid]);
+        if (!state.profileVersions) state.profileVersions = {};
+        if (!state.profileVersions[pid] || typeof state.profileVersions[pid] !== 'object') {
+            state.profileVersions[pid] = { [MIN_MONTH]: normalizeSingleProfile(state.profiles[pid]) };
+        }
         if (!state.distribution[pid]) state.distribution[pid] = { savingsPct: 20 };
         if (!state.monthlyDistribution) state.monthlyDistribution = {};
+        if (!state.extraDistributionByMonth) state.extraDistributionByMonth = {};
         if (!Array.isArray(state.drafts)) state.drafts = [];
     }
 
@@ -302,22 +530,17 @@ const IngresosModulo = (function () {
             if (!raw && window.App && typeof App.loadStored === 'function') {
                 raw = parseRawCandidate(App.loadStored(STORAGE_KEY, null));
             }
-            if (!raw) {
-                raw = parseRawCandidate(localStorage.getItem(STORAGE_KEY));
-            }
             if (!raw || typeof raw !== 'object') return defaultState();
             return normalizeState(raw);
         } catch (e) { return defaultState(); }
     }
     function save() {
         ensureState();
+        pruneBeforeMinMonth(state);
         state.version = 11;
+        state.minMonth = MIN_MONTH;
         state.updatedAt = new Date().toISOString();
         const clean = sanitizeForFirestore(state);
-
-        try {
-            localStorage.setItem(STORAGE_KEY, JSON.stringify(clean));
-        } catch (e) { /* noop */ }
 
         if (window.DataService && typeof DataService.saveStored === 'function') {
             try {
@@ -328,8 +551,7 @@ const IngresosModulo = (function () {
             } catch (e) {
                 console.warn('[IngresosModulo] Error al llamar a DataService.saveStored:', e);
             }
-        }
-        if (window.App && typeof App.saveStored === 'function' && (!window.DataService || App.saveStored !== DataService.saveStored)) {
+        } else if (window.App && typeof App.saveStored === 'function') {
             try {
                 App.saveStored(STORAGE_KEY, clean);
             } catch (e) { /* noop */ }
@@ -339,6 +561,50 @@ const IngresosModulo = (function () {
         save();
         if (window.App && typeof App.notifyModuleChange === 'function') App.notifyModuleChange(MODULE, detail || {});
         else document.dispatchEvent(new CustomEvent('app:module-changed', { detail: Object.assign({ source: MODULE }, detail || {}) }));
+    }
+
+    /* ========================== VIGENCIA DE NÓMINA POR MES ========================== */
+    function getProfileInfoForMonth(pid, mk) {
+        ensurePersonState(pid);
+        const targetMk = clampMinMonth(mk || ui.baseMonth || ui.month);
+        const vMap = state.profileVersions[pid] || {};
+        const keys = Object.keys(vMap).filter(k => k >= MIN_MONTH && k <= targetMk).sort().reverse();
+        if (keys.length > 0) {
+            return {
+                profile: normalizeSingleProfile(vMap[keys[0]]),
+                effectiveFrom: keys[0],
+                isExactMonth: keys[0] === targetMk
+            };
+        }
+        const allFuture = Object.keys(vMap).filter(k => k >= MIN_MONTH).sort();
+        if (allFuture.length > 0) {
+            return {
+                profile: normalizeSingleProfile(vMap[allFuture[0]]),
+                effectiveFrom: allFuture[0],
+                isExactMonth: allFuture[0] === targetMk
+            };
+        }
+        return {
+            profile: normalizeSingleProfile(state.profiles[pid]),
+            effectiveFrom: MIN_MONTH,
+            isExactMonth: targetMk === MIN_MONTH
+        };
+    }
+
+    function getProfileForMonth(pid, mk) {
+        return getProfileInfoForMonth(pid, mk).profile;
+    }
+
+    /** Guarda la base completa de nómina de una persona a partir de effectiveMk (propagándose a los meses siguientes) */
+    function saveProfileForMonth(pid, effectiveMk, updatedProfile) {
+        ensurePersonState(pid);
+        const mk = clampMinMonth(effectiveMk || ui.baseMonth || MIN_MONTH);
+        const cleanProf = normalizeSingleProfile(updatedProfile);
+        state.profileVersions[pid][mk] = cleanProf;
+
+        /* Actualiza state.profiles[pid] con la vigencia activa en el mes actual (o la última definida) */
+        const currentMk = clampMinMonth(monthKey(new Date()));
+        state.profiles[pid] = getProfileForMonth(pid, currentMk);
     }
 
     /* ========================== CÁLCULOS NÓMINA ========================== */
@@ -360,12 +626,16 @@ const IngresosModulo = (function () {
         }
         return round2(tax);
     }
-    function getMaxPays() {
-        const vals = people().map(id => int(state.profiles[id] && state.profiles[id].paysPerYear, 0)).filter(v => v > 0);
+    function getMaxPays(mk) {
+        const targetMk = clampMinMonth(mk || ui.month);
+        const vals = people().map(id => {
+            const prof = getProfileForMonth(id, targetMk);
+            return int(prof && prof.paysPerYear, 0);
+        }).filter(v => v > 0);
         return Math.max(12, ...vals);
     }
 
-    function computeSalary(profile) {
+    function computeSalary(profile, mk) {
         profile = profile || defaultProfile();
         const grossAnnual = Math.max(0, num(profile.grossAnnual, 0));
         const pays = Math.max(12, int(profile.paysPerYear, 12));
@@ -397,7 +667,7 @@ const IngresosModulo = (function () {
         const compPerPay = round2(div0(compAnnual, pays));
         const monthlyNet = round2(grossPerPay - ssPerPay - irpfPerPay - dedPerPay + compPerPay);
 
-        const refPays = getMaxPays();
+        const refPays = getMaxPays(mk);
         const normalizedMonthly = round2(div0(netAnnual, refPays));
         const proratedExtra = pays < refPays ? round2(Math.max(0, netPerPay - normalizedMonthly)) : 0;
 
@@ -413,15 +683,23 @@ const IngresosModulo = (function () {
         };
     }
 
-    function getExtraDistribution() {
-        const d = state.extraDistribution || { savings: 50, trips: 20 };
+    /** Devuelve los porcentajes de Ahorro, Viajes y Personal vigentes en el mes mk (heredando hacia meses siguientes) */
+    function getExtraDistribution(mk) {
+        ensureState();
+        const targetMk = clampMinMonth(mk || ui.month);
+        const byMonth = state.extraDistributionByMonth || {};
+        const keys = Object.keys(byMonth).filter(k => k >= MIN_MONTH && k <= targetMk).sort().reverse();
+        const d = keys.length > 0
+            ? byMonth[keys[0]]
+            : (state.extraDistribution || { savings: 50, trips: 20 });
         const s = clamp(d.savings, 0, 100), t = clamp(d.trips, 0, 100);
         return { savings: s, trips: t, personal: round2(Math.max(0, 100 - s - t)) };
     }
 
     function getMonthExtras(pid, mk) {
-        const p = state.profiles[pid] || defaultProfile();
-        const bd = computeSalary(p);
+        mk = clampMinMonth(mk || ui.month);
+        const p = getProfileForMonth(pid, mk);
+        const bd = computeSalary(p, mk);
         const list = [];
 
         if (bd.proratedExtra > 0) {
@@ -467,8 +745,8 @@ const IngresosModulo = (function () {
     /** Obtiene los gastos individuales de una persona en un mes concreto (heredando el último mes configurado <= mk sin mutarlo) */
     function getIndividualExpenses(pid, mk) {
         ensureState();
-        mk = mk || ui.month;
-        const allMonths = Object.keys(state.individualExpenses || {}).filter(k => k <= mk).sort().reverse();
+        mk = clampMinMonth(mk || ui.month);
+        const allMonths = Object.keys(state.individualExpenses || {}).filter(k => k >= MIN_MONTH && k <= mk).sort().reverse();
         for (const k of allMonths) {
             const monthObj = state.individualExpenses[k];
             if (monthObj && Array.isArray(monthObj[pid])) {
@@ -481,7 +759,7 @@ const IngresosModulo = (function () {
     /** Garantiza una lista propia para (mk, pid) clonando la heredada si aún no existe en ese mes */
     function ensureMonthExpensesList(pid, mk) {
         ensureState();
-        mk = mk || ui.month;
+        mk = clampMinMonth(mk || ui.month);
         if (!state.individualExpenses[mk] || typeof state.individualExpenses[mk] !== 'object') {
             state.individualExpenses[mk] = {};
         }
@@ -498,10 +776,10 @@ const IngresosModulo = (function () {
     /** Obtiene el % de ahorro personal configurado para un mes concreto (o el valor base por defecto) */
     function getMonthSavingsPct(pid, mk) {
         ensurePersonState(pid);
-        mk = mk || ui.month;
+        mk = clampMinMonth(mk || ui.month);
         const mDist = state.monthlyDistribution && state.monthlyDistribution[mk] && state.monthlyDistribution[mk][pid];
         if (mDist && mDist.savingsPct != null) return clamp(mDist.savingsPct, 0, 100);
-        const prevKeys = Object.keys(state.monthlyDistribution || {}).filter(k => k < mk).sort().reverse();
+        const prevKeys = Object.keys(state.monthlyDistribution || {}).filter(k => k >= MIN_MONTH && k < mk).sort().reverse();
         for (const k of prevKeys) {
             const prev = state.monthlyDistribution[k] && state.monthlyDistribution[k][pid];
             if (prev && prev.savingsPct != null) return clamp(prev.savingsPct, 0, 100);
@@ -510,23 +788,24 @@ const IngresosModulo = (function () {
     }
 
     function monthlyIncome(pid, mk) {
-        mk = mk || ui.month;
+        mk = clampMinMonth(mk || ui.month);
         const c = state.monthlyControl[mk];
         if (c && c.real && c.real[pid] != null) return round2(num(c.real[pid], 0));
-        const keys = Object.keys(state.monthlyControl || {}).filter(k => k < mk).sort().reverse();
+        const keys = Object.keys(state.monthlyControl || {}).filter(k => k >= MIN_MONTH && k < mk).sort().reverse();
         for (const k of keys) {
             const cc = state.monthlyControl[k];
             if (cc && cc.real && cc.real[pid] != null) return round2(num(cc.real[pid], 0));
         }
-        return computeSalary(state.profiles[pid] || defaultProfile()).normalizedMonthly;
+        return computeSalary(getProfileForMonth(pid, mk), mk).normalizedMonthly;
     }
     function theoreticalMonthly(pid, mk) {
-        return computeSalary(state.profiles[pid] || defaultProfile()).normalizedMonthly;
+        mk = clampMinMonth(mk || ui.month);
+        return computeSalary(getProfileForMonth(pid, mk), mk).normalizedMonthly;
     }
 
     /* ========================== CONEXIÓN CON PRESUPUESTO COMÚN ========================== */
     function getPcNeeds(mk) {
-        mk = mk || ui.month;
+        mk = clampMinMonth(mk || ui.month);
         try {
             let pc = null;
             if (window.BudgetApp && typeof window.BudgetApp.getPcSummary === 'function') {
@@ -547,7 +826,7 @@ const IngresosModulo = (function () {
     }
 
     function getEquity(mk) {
-        mk = mk || ui.month;
+        mk = clampMinMonth(mk || ui.month);
         const ids = people(), rem = {};
         ids.forEach(id => { rem[id] = round2(monthlyIncome(id, mk) - individualExpensesTotal(id, mk)); });
         const positive = ids.reduce((s, id) => s + Math.max(0, rem[id]), 0);
@@ -563,7 +842,7 @@ const IngresosModulo = (function () {
     }
 
     function getDistributionAmounts(pid, mk) {
-        mk = mk || ui.month;
+        mk = clampMinMonth(mk || ui.month);
         const remaining = round2(monthlyIncome(pid, mk) - individualExpensesTotal(pid, mk));
         const eq = getEquity(mk);
         const share = eq.shares[pid] ? eq.shares[pid].pct : 50;
@@ -600,7 +879,7 @@ const IngresosModulo = (function () {
     function executeSharedContributionTransfer(pid, mk, opts) {
         opts = opts || {};
         ensureState();
-        mk = mk || ui.month;
+        mk = clampMinMonth(mk || ui.month);
 
         if (!state.monthlyControl[mk]) state.monthlyControl[mk] = { theoretical: {}, real: {}, confirmed: {}, transferred: {} };
         if (!state.monthlyControl[mk].transferred) state.monthlyControl[mk].transferred = {};
@@ -611,9 +890,9 @@ const IngresosModulo = (function () {
         }
 
         const person = getPerson(pid);
-        const profile = state.profiles[pid] || defaultProfile();
-        const day = String(profile.extraPayDay || 15).padStart(2, '0');
-        const date = `${mk}-${day}`;
+        const profile = getProfileForMonth(pid, mk);
+        const payInfo = computeSalaryPayDate(profile, mk);
+        const date = payInfo.iso;
         const pc = getPcNeeds(mk);
         const dist = getDistributionAmounts(pid, mk);
         const shareFactor = dist.share / 100;
@@ -692,11 +971,11 @@ const IngresosModulo = (function () {
     }
 
     function getSharedContributionRules(mk) {
-        mk = mk || ui.month;
+        mk = clampMinMonth(mk || ui.month);
         const eq = getEquity(mk), out = {};
         people().forEach(id => {
             const a = getDistributionAmounts(id, mk);
-            const bd = computeSalary(state.profiles[id] || defaultProfile());
+            const bd = computeSalary(getProfileForMonth(id, mk), mk);
             out[id] = {
                 pct: eq.shares[id] ? eq.shares[id].pct : 50,
                 amount: a.shared,
@@ -712,9 +991,9 @@ const IngresosModulo = (function () {
 
     /* ========================== API DEL PUENTE ========================== */
     function getSalary(pid, mk) {
-        mk = mk || ui.month;
-        const profile = state.profiles[pid] || defaultProfile();
-        const bd = computeSalary(profile);
+        mk = clampMinMonth(mk || ui.month);
+        const profile = getProfileForMonth(pid, mk);
+        const bd = computeSalary(profile, mk);
         const ctrl = state.monthlyControl[mk];
         const real = ctrl && ctrl.real && ctrl.real[pid] != null ? round2(num(ctrl.real[pid], 0)) : null;
         return {
@@ -727,12 +1006,13 @@ const IngresosModulo = (function () {
             ssPerPay: bd.ssPerPay,
             irpfPerPay: bd.irpfPerPay,
             pays: bd.pays,
-            refPays: bd.refPays
+            refPays: bd.refPays,
+            payDate: computeSalaryPayDate(profile, mk).iso
         };
     }
 
     function getIncomeForMonth(mk) {
-        mk = mk || ui.month;
+        mk = clampMinMonth(mk || ui.month);
         let total = 0;
         people().forEach(pid => {
             const sal = getSalary(pid, mk);
@@ -741,25 +1021,37 @@ const IngresosModulo = (function () {
         return round2(total);
     }
 
-    /* ========================== HISTÓRICO ========================== */
+    /* ========================== HISTÓRICO (DESDE NOVIEMBRE 2026) ========================== */
     function getHistoryYears() {
-        const now = new Date();
-        return [now.getFullYear(), now.getFullYear() - 1, now.getFullYear() - 2];
+        const nowYear = Math.max(2026, new Date().getFullYear());
+        const years = [];
+        for (let y = nowYear; y >= 2026; y--) {
+            years.push(y);
+        }
+        return years;
     }
 
     function generateHistoryData() {
         ensureState();
-        const now = new Date();
+        const nowMk = clampMinMonth(monthKey(new Date()));
         const historyData = {};
         people().forEach(pid => { historyData[pid] = []; });
 
-        for (let i = 23; i >= 0; i--) {
-            const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
-            const mk = monthKey(d);
-            const ex = getExtraDistribution();
+        const monthsList = [];
+        let cursor = MIN_MONTH;
+        let safety = 0;
+        while (cursor <= nowMk && safety < 120) {
+            monthsList.push(cursor);
+            cursor = addMonths(cursor, 1);
+            safety++;
+        }
+        if (!monthsList.length) monthsList.push(MIN_MONTH);
+
+        monthsList.forEach(mk => {
+            const ex = getExtraDistribution(mk);
 
             people().forEach(pid => {
-                const p = state.profiles[pid] || defaultProfile();
+                const p = getProfileForMonth(pid, mk);
                 const items = getMonthExtras(pid, mk);
                 const overrides = state.extraPayments[mk]?.[pid]?.realItems || {};
 
@@ -773,7 +1065,7 @@ const IngresosModulo = (function () {
 
                 const total = round2(equiparacion + extraordinaria + bonus);
                 const realMonthIncome = state.monthlyControl[mk]?.real?.[pid];
-                const monthly = realMonthIncome != null ? num(realMonthIncome, 0) : computeSalary(p).netPerPay;
+                const monthly = realMonthIncome != null ? num(realMonthIncome, 0) : computeSalary(p, mk).netPerPay;
 
                 historyData[pid].push({
                     mk,
@@ -786,20 +1078,24 @@ const IngresosModulo = (function () {
                     monthly: round2(monthly)
                 });
             });
-        }
+        });
+
         return historyData;
     }
 
     /* ========================== UI STATE ========================== */
+    const initialMk = clampMinMonth(monthKey(new Date()));
     const ui = {
         tab: 'base',
-        month: monthKey(new Date()),
+        month: initialMk,
+        baseMonth: initialMk,
         expCol: 'extra',
         showExtraExpanded: false,
         expandedRows: new Set(),
         histFilterPerson: 'both',
         histFilterYear: 'all',
-        selectedChartMonth: null
+        selectedChartMonth: null,
+        chartScrolledOnce: false
     };
 
     /* ========================== HELPERS UI ========================== */
@@ -834,17 +1130,35 @@ const IngresosModulo = (function () {
 
     /* ========================== TAB 1 · BASE ========================== */
     function renderBase() {
-        return `<div class="ip-duo">${people().map(renderBasePerson).join('')}</div>
+        ui.baseMonth = clampMinMonth(ui.baseMonth);
+        const isAtMin = ui.baseMonth <= MIN_MONTH;
+        return `
+        <div class="ip-period-bar" style="justify-content:space-between;gap:12px;flex-wrap:wrap;">
+            <div style="display:flex;align-items:center;gap:8px;">
+                <button class="ip-nav-btn" data-action="prev-base-month" ${isAtMin ? 'disabled style="opacity:0.35;cursor:not-allowed;"' : ''}>‹</button>
+                <div class="ip-period-label">${monthLabel(ui.baseMonth)}</div>
+                <button class="ip-nav-btn" data-action="next-base-month">›</button>
+            </div>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                <span style="font-size:11.5px;color:var(--text-muted);">
+                    Vigencia editada: <strong>${monthLabel(ui.baseMonth)}</strong> en adelante
+                </span>
+                <button class="ip-add-btn" data-action="define-base-month">📅 Definir mes de cambio</button>
+            </div>
+        </div>
+        <div class="ip-duo">${people().map(renderBasePerson).join('')}</div>
         <div class="ip-duo" style="margin-top:16px">
             ${people().map(renderExtraInfoCard).join('')}
         </div>`;
     }
 
     function renderBasePerson(pid) {
-        const p = state.profiles[pid] || defaultProfile();
-        const bd = computeSalary(p);
+        const info = getProfileInfoForMonth(pid, ui.baseMonth);
+        const p = info.profile;
+        const bd = computeSalary(p, ui.baseMonth);
         const person = getPerson(pid);
         const color = person.color || '#2563eb';
+        const payInfo = computeSalaryPayDate(p, ui.baseMonth);
 
         const kpis = `<div class="ip-kpis">
             <div class="ip-kpi ip-kpi-main" style="--pc:${color}">
@@ -859,8 +1173,18 @@ const IngresosModulo = (function () {
             </div>
         </div>`;
 
+        const payDateField = `
+            <div class="ip-numeric" data-action="edit-salary-pay-date" data-person="${pid}" tabindex="0" role="button" style="margin-top:8px;">
+                <span class="ip-numeric-label">Fecha de pago (Nómina) ${infoBtn('Fecha de cobro de la nómina ordinaria imputada al presupuesto del mes seleccionado. Si cobras a final del mes anterior, se imputa al presupuesto del mes siguiente.')}</span>
+                <span class="ip-numeric-value" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;justify-content:flex-end;">
+                    <span style="font-size:11px;font-weight:600;color:var(--text-muted);">${esc(payInfo.shortLabel)}</span>
+                    <span>${payInfo.display}</span>
+                </span>
+            </div>`;
+
         const inputs = `
             ${numericField('Salario Bruto Anual', p.grossAnnual, { field: 'grossAnnual', person: pid })}
+            ${payDateField}
             <div class="ip-fields-grid">
                 <div class="ip-field"><label>Nº de Pagas</label>
                     <select data-action="change-field" data-field="paysPerYear" data-person="${pid}">
@@ -897,10 +1221,16 @@ const IngresosModulo = (function () {
                 </div>
             </div>`).join('');
 
+        const versionBadge = info.isExactMonth && ui.baseMonth > MIN_MONTH
+            ? `<span class="ip-equity-badge" style="margin-left:auto;">Cambio en ${monthLabel(info.effectiveFrom)}</span>
+               <button class="ip-btn ghost" style="padding:2px 6px;font-size:11px;" data-action="remove-base-version" data-person="${pid}" title="Eliminar cambio específico de este mes y heredar el anterior">↩</button>`
+            : `<span class="ip-equity-badge" style="margin-left:auto;">Desde ${monthLabel(info.effectiveFrom)}</span>`;
+
         return `<section class="ip-person" style="--pc:${color}">
             <header class="ip-person-head">
                 <span class="ip-avatar" style="background:${color}">${esc(person.initial || '?')}</span>
                 <span class="ip-person-name">${esc(person.name)}</span>
+                ${versionBadge}
             </header>
             <div class="ip-person-body">
                 ${kpis} ${inputs}
@@ -916,34 +1246,41 @@ const IngresosModulo = (function () {
     }
 
     function renderExtraInfoCard(pid) {
-        const p = state.profiles[pid] || defaultProfile();
+        const p = getProfileForMonth(pid, ui.baseMonth);
         const person = getPerson(pid);
-        const bd = computeSalary(p);
+        const bd = computeSalary(p, ui.baseMonth);
 
         const grossPerPay = round2(bd.grossAnnual / bd.pays);
         const irpf = round2(grossPerPay * (bd.irpfEffPct / 100));
         const nominaBase = round2(grossPerPay - irpf);
 
-        const today = new Date();
+        const [startY, startM] = ui.baseMonth.split('-').map(Number);
         const upcoming = [];
 
         for (let i = 0; i < 12; i++) {
-            const d = new Date(today.getFullYear(), today.getMonth() + i, 1);
+            const d = new Date(startY, startM - 1 + i, 1);
             const mk = monthKey(d);
-            const isExtraMonth = (p.extraDates || []).some(ed => mk.endsWith(ed.slice(0, 2)));
+            if (mk < MIN_MONTH) continue;
+            const profForMk = getProfileForMonth(pid, mk);
+            const isExtraMonth = (profForMk.extraDates || []).some(ed => mk.endsWith(ed.slice(0, 2)));
 
             if (isExtraMonth) {
+                const bdMk = computeSalary(profForMk, mk);
+                const grossMk = round2(bdMk.grossAnnual / bdMk.pays);
+                const irpfMk = round2(grossMk * (bdMk.irpfEffPct / 100));
+                const baseMk = round2(grossMk - irpfMk);
+
                 const [cy, cm] = mk.split('-').map(Number);
-                const day = String(p.extraPayDay || 15).padStart(2, '0');
-                const joinDate = new Date((p.joinDate || '2020-01-01') + 'T00:00:00');
+                const day = String(profForMk.extraPayDay || 15).padStart(2, '0');
+                const joinDate = new Date((profForMk.joinDate || '2020-01-01') + 'T00:00:00');
                 const payDate = new Date(cy, cm - 1, 1);
 
                 const diffTime = payDate.getTime() - joinDate.getTime();
                 const diasTrabajados = Math.max(0, Math.floor(diffTime / 86400000));
-                const diasDevengo = p.accrualPeriod === 'semiannual' ? 182 : 365;
+                const diasDevengo = profForMk.accrualPeriod === 'semiannual' ? 182 : 365;
 
                 const factor = Math.min(1, diasTrabajados / diasDevengo);
-                const netExtraFinal = round2(nominaBase * factor);
+                const netExtraFinal = round2(baseMk * factor);
 
                 if (netExtraFinal > 0) {
                     upcoming.push({ date: `${mk}-${day}`, label: 'Extraordinaria', amount: netExtraFinal, icon: '💶' });
@@ -991,10 +1328,12 @@ const IngresosModulo = (function () {
 
     /* ========================== TAB 2 · DISTRIBUCIÓN ========================== */
     function renderDist() {
+        ui.month = clampMinMonth(ui.month);
         const eq = getEquity(ui.month);
         const rules = getSharedContributionRules(ui.month);
         const pc = getPcNeeds(ui.month);
         const aportePct = eq.totalRemaining > 0 ? round2((rules.total / eq.totalRemaining) * 100) : 0;
+        const isAtMin = ui.month <= MIN_MONTH;
 
         /* Desglose exacto por cuentas comunes para el mes ui.month */
         const byAccountList = pc && pc.byAccount ? Object.values(pc.byAccount).filter(g => g.total > 0) : [];
@@ -1004,7 +1343,7 @@ const IngresosModulo = (function () {
 
         return `
         <div class="ip-period-bar">
-            <button class="ip-nav-btn" data-action="prev-month">‹</button>
+            <button class="ip-nav-btn" data-action="prev-month" ${isAtMin ? 'disabled style="opacity:0.35;cursor:not-allowed;"' : ''}>‹</button>
             <div class="ip-period-label">${monthLabel(ui.month)}</div>
             <button class="ip-nav-btn" data-action="next-month">›</button>
         </div>
@@ -1047,17 +1386,22 @@ const IngresosModulo = (function () {
             <div class="ip-control-grid-2">
                 ${ids.map(pid => {
                     const person = getPerson(pid);
+                    const prof = getProfileForMonth(pid, ui.month);
+                    const payInfo = computeSalaryPayDate(prof, ui.month);
                     const theo = ctrl.theoretical && ctrl.theoretical[pid] != null ? ctrl.theoretical[pid] : theoreticalMonthly(pid, ui.month);
                     const realVal = ctrl.real && ctrl.real[pid] != null ? ctrl.real[pid] : null;
                     const confirmed = !!(ctrl.confirmed && ctrl.confirmed[pid]);
                     const transferred = ctrl.transferred && ctrl.transferred[pid];
                     const tickTitle = confirmed
                         ? `Cobro confirmado (${transferred ? 'Traspasado: ' + fmtEur(transferred.amount) : 'Traspasado'})`
-                        : 'Confirmar cobro y traspasar aporte común a cuentas y wallets';
+                        : `Confirmar cobro (${payInfo.display}) y traspasar aporte común a cuentas y wallets`;
                     return `<div class="ip-control-row" style="--pc:${person.color}">
                         <div class="ip-control-name">
                             <span class="ip-avatar sm" style="background:${person.color}">${esc(person.initial || '?')}</span>
-                            ${esc(person.name)}
+                            <div>
+                                <div>${esc(person.name)}</div>
+                                <div style="font-size:10px;color:var(--text-muted);font-weight:500;">Cobro: ${payInfo.display}</div>
+                            </div>
                         </div>
                         <div class="ip-control-theo">
                             <div class="ip-kpi-label">Teórica</div>
@@ -1152,21 +1496,26 @@ const IngresosModulo = (function () {
 
     /* ========================== TAB 3 · EXTRAS ========================== */
     function renderExtras() {
-        const ex = getExtraDistribution();
+        ui.month = clampMinMonth(ui.month);
+        const ex = getExtraDistribution(ui.month);
         const ids = people();
+        const isAtMin = ui.month <= MIN_MONTH;
 
         const monthExtras = ids.map(pid => ({ pid, items: getMonthExtras(pid, ui.month) }));
         const hasAnyExtraThisMonth = monthExtras.some(me => me.items.length > 0);
 
         return `
         <div class="ip-period-bar">
-            <button class="ip-nav-btn" data-action="prev-month">‹</button>
+            <button class="ip-nav-btn" data-action="prev-month" ${isAtMin ? 'disabled style="opacity:0.35;cursor:not-allowed;"' : ''}>‹</button>
             <div class="ip-period-label">${monthLabel(ui.month)}</div>
             <button class="ip-nav-btn" data-action="next-month">›</button>
         </div>
 
         <div class="ip-card">
-            <div class="ip-ded-head"><strong>Reparto Global de Extras</strong></div>
+            <div class="ip-ded-head">
+                <strong>Reparto de Extras (${monthLabel(ui.month)} y siguientes)</strong>
+                <span style="font-size:11px;color:var(--text-muted);font-weight:500;">Se aplica desde ${monthLabel(ui.month)} en adelante</span>
+            </div>
             <div class="ip-extra-dist">
                 <div class="ip-extra-item"><span>% Ahorro</span><button class="ip-pct-btn" data-action="edit-number" data-field="extraSavings" data-value="${ex.savings}" data-suffix="%">${fmtPct(ex.savings)}</button></div>
                 <div class="ip-extra-item"><span>% Viajes</span><button class="ip-pct-btn" data-action="edit-number" data-field="extraTrips" data-value="${ex.trips}" data-suffix="%">${fmtPct(ex.trips)}</button></div>
@@ -1226,7 +1575,7 @@ const IngresosModulo = (function () {
                 <strong>Proyección Anual</strong>
                 ${(ui.showExtraExpanded || ui.expCol !== 'extra') ? `<button class="ip-btn ghost" data-action="reset-col">← Volver a vista general</button>` : ''}
             </div>
-            ${renderTable(ids, ex)}
+            ${renderTable(ids)}
         </div>
 
         <div class="ip-card">
@@ -1247,7 +1596,7 @@ const IngresosModulo = (function () {
         </div>`;
     }
 
-    function renderTable(ids, ex) {
+    function renderTable(ids) {
         const isExpanded = ui.expCol !== 'extra';
         const isExtraExpanded = ui.showExtraExpanded;
 
@@ -1255,11 +1604,13 @@ const IngresosModulo = (function () {
         if (isExpanded) expName = { savings: 'Ahorro', trips: 'Viajes', personal: 'Personal' }[ui.expCol];
         if (isExtraExpanded) expName = 'Paga Extra';
 
-        const now = new Date();
+        const baseStartMk = clampMinMonth(monthKey(new Date()));
         const monthsData = [];
         for (let i = 0; i < 12; i++) {
-            const mk = addMonths(monthKey(now), i);
-            const rowData = { month: mk, theoretical: {}, real: {}, savings: {}, trips: {}, personal: {}, breakdown: {} };
+            const mk = addMonths(baseStartMk, i);
+            if (mk < MIN_MONTH) continue;
+            const exMonth = getExtraDistribution(mk);
+            const rowData = { month: mk, exMonth, theoretical: {}, real: {}, savings: {}, trips: {}, personal: {}, breakdown: {} };
             let hasAny = false;
 
             ids.forEach(pid => {
@@ -1276,9 +1627,9 @@ const IngresosModulo = (function () {
 
                 rowData.theoretical[pid] = totalTeorico;
                 rowData.real[pid] = realVal;
-                rowData.savings[pid] = round2(valFinal * ex.savings / 100);
-                rowData.trips[pid] = round2(valFinal * ex.trips / 100);
-                rowData.personal[pid] = round2(valFinal * ex.personal / 100);
+                rowData.savings[pid] = round2(valFinal * exMonth.savings / 100);
+                rowData.trips[pid] = round2(valFinal * exMonth.trips / 100);
+                rowData.personal[pid] = round2(valFinal * exMonth.personal / 100);
                 rowData.breakdown[pid] = items.map(e => Object.assign({}, e, {
                     effectiveAmount: realItems[e.id] != null ? num(realItems[e.id], 0) : e.amount
                 }));
@@ -1368,9 +1719,9 @@ const IngresosModulo = (function () {
                                     });
                                     html += `
                                         <td>${fmtEur(totalVal)}</td>
-                                        <td>${fmtEur(totalVal * ex.savings / 100)}</td>
-                                        <td>${fmtEur(totalVal * ex.trips / 100)}</td>
-                                        <td>${fmtEur(totalVal * ex.personal / 100)}</td>
+                                        <td>${fmtEur(totalVal * row.exMonth.savings / 100)}</td>
+                                        <td>${fmtEur(totalVal * row.exMonth.trips / 100)}</td>
+                                        <td>${fmtEur(totalVal * row.exMonth.personal / 100)}</td>
                                     `;
                                 } else {
                                     let totalVal = 0;
@@ -1382,7 +1733,7 @@ const IngresosModulo = (function () {
                                         if (b) {
                                             const rawVal = b.effectiveAmount != null ? b.effectiveAmount : b.amount;
                                             if (colKey === 'extra') val = rawVal;
-                                            else val = round2(rawVal * ex[colKey] / 100);
+                                            else val = round2(rawVal * row.exMonth[colKey] / 100);
                                         }
                                         html += `<td>${val > 0 ? fmtEur(val) : '—'}</td>`;
                                         totalVal += val;
@@ -1416,13 +1767,14 @@ const IngresosModulo = (function () {
         </div>`;
     }
 
-    function renderChart() {
+    function getFilteredChartData() {
         const hist = generateHistoryData();
         const ids = ui.histFilterPerson === 'both' ? people() : [ui.histFilterPerson];
         const targetYear = ui.histFilterYear;
 
-        const chartData = hist[people()[0]].map((_, i) => {
+        return hist[people()[0]].map((_, i) => {
             const mk = hist[people()[0]][i].mk;
+            if (mk < MIN_MONTH) return null;
             if (targetYear !== 'all' && !mk.startsWith(targetYear)) return null;
 
             const row = { mk, savings: 0, trips: 0, personal: 0, monthly: 0, totalExtra: 0, eq: 0, ex: 0, bo: 0 };
@@ -1438,7 +1790,52 @@ const IngresosModulo = (function () {
             row.totalExtra = row.eq + row.ex + row.bo;
             return row;
         }).filter(Boolean);
+    }
 
+    function renderChartPanelHtml(selectedData, mk) {
+        return `
+            <div class="ip-ded-head" style="margin-bottom:12px; font-size:14px; font-weight:800; color:var(--primary);">
+                ${monthLabel(mk)}
+            </div>
+            <div class="ip-panel-row"><span>Nómina mensual</span><b>${fmtEur(selectedData.monthly)}</b></div>
+            <div class="ip-panel-row" style="margin-top:8px; border-top:1px dashed var(--border); padding-top:8px;">
+                <span>Total Paga Extra</span><b>${fmtEur(selectedData.totalExtra)}</b>
+            </div>
+            <div class="ip-panel-sub">
+                <div><span>Equiparación:</span><b>${fmtEur(selectedData.eq)}</b></div>
+                <div><span>Extraordinaria:</span><b>${fmtEur(selectedData.ex)}</b></div>
+                <div><span>Bonus:</span><b>${fmtEur(selectedData.bo)}</b></div>
+            </div>
+            <div class="ip-panel-row" style="margin-top:8px; border-top:1px dashed var(--border); padding-top:8px;">
+                <span>Ahorro</span><b style="color:var(--success)">${fmtEur(selectedData.savings)}</b>
+            </div>
+            <div class="ip-panel-row">
+                <span>Viajes</span><b style="color:var(--info)">${fmtEur(selectedData.trips)}</b>
+            </div>
+            <div class="ip-panel-row">
+                <span>Personal</span><b style="color:var(--warning)">${fmtEur(selectedData.personal)}</b>
+            </div>`;
+    }
+
+    /** Actualiza en sitio la barra seleccionada y el panel lateral sin mover ni redibujar la gráfica */
+    function updateChartSelectionInPlace(mk) {
+        if (!containerEl) return;
+        const chartData = getFilteredChartData();
+        const selectedData = chartData.find(d => d.mk === mk);
+        if (!selectedData) return;
+
+        ui.selectedChartMonth = mk;
+        containerEl.querySelectorAll('.ip-chart-col').forEach(col => {
+            col.classList.toggle('selected', col.dataset.month === mk);
+        });
+        const panel = containerEl.querySelector('#ipChartDetailPanel');
+        if (panel) {
+            panel.innerHTML = renderChartPanelHtml(selectedData, mk);
+        }
+    }
+
+    function renderChart() {
+        const chartData = getFilteredChartData();
         if (!chartData.length) return '<div class="ip-empty">Sin datos para el filtro seleccionado.</div>';
 
         if (!ui.selectedChartMonth || !chartData.some(d => d.mk === ui.selectedChartMonth)) {
@@ -1461,11 +1858,6 @@ const IngresosModulo = (function () {
             svgCircles += `<circle cx="${x}" cy="${y}" r="3" fill="var(--bg-card)" stroke="var(--text-muted)" stroke-width="2"/>`;
         });
 
-        setTimeout(() => {
-            const container = document.querySelector('.ip-chart-scroll');
-            if (container) container.scrollLeft = container.scrollWidth;
-        }, 100);
-
         return `<div class="ip-chart-layout">
             <div class="ip-chart-main">
                 <div class="ip-chart-scroll">
@@ -1486,10 +1878,10 @@ const IngresosModulo = (function () {
                                 const hP = (d.personal / max) * 100;
                                 const isSelected = d.mk === ui.selectedChartMonth;
                                 return `<div class="ip-chart-col ${isSelected ? 'selected' : ''}" data-action="select-chart-month" data-month="${d.mk}">
-                                    <div class="ip-chart-bars">
-                                        <div class="ip-chart-bar" style="height:${hS}%;background:var(--success)"></div>
-                                        <div class="ip-chart-bar" style="height:${hT}%;background:var(--info)"></div>
-                                        <div class="ip-chart-bar" style="height:${hP}%;background:var(--warning)"></div>
+                                    <div class="ip-chart-bars" style="transition:none;">
+                                        <div class="ip-chart-bar" style="height:${hS}%;background:var(--success);transition:none;"></div>
+                                        <div class="ip-chart-bar" style="height:${hT}%;background:var(--info);transition:none;"></div>
+                                        <div class="ip-chart-bar" style="height:${hP}%;background:var(--warning);transition:none;"></div>
                                     </div>
                                     <div class="ip-chart-label">${monthLabel(d.mk, true)}</div>
                                 </div>`;
@@ -1504,28 +1896,8 @@ const IngresosModulo = (function () {
                     <span><i style="background:var(--text-muted);height:2px;width:12px;border-radius:0;border-top:2px dashed var(--text-muted)"></i> Nómina mensual</span>
                 </div>
             </div>
-            <div class="ip-chart-panel">
-                <div class="ip-ded-head" style="margin-bottom:12px; font-size:14px; font-weight:800; color:var(--primary);">
-                    ${monthLabel(ui.selectedChartMonth)}
-                </div>
-                <div class="ip-panel-row"><span>Nómina mensual</span><b>${fmtEur(selectedData.monthly)}</b></div>
-                <div class="ip-panel-row" style="margin-top:8px; border-top:1px dashed var(--border); padding-top:8px;">
-                    <span>Total Paga Extra</span><b>${fmtEur(selectedData.totalExtra)}</b>
-                </div>
-                <div class="ip-panel-sub">
-                    <div><span>Equiparación:</span><b>${fmtEur(selectedData.eq)}</b></div>
-                    <div><span>Extraordinaria:</span><b>${fmtEur(selectedData.ex)}</b></div>
-                    <div><span>Bonus:</span><b>${fmtEur(selectedData.bo)}</b></div>
-                </div>
-                <div class="ip-panel-row" style="margin-top:8px; border-top:1px dashed var(--border); padding-top:8px;">
-                    <span>Ahorro</span><b style="color:var(--success)">${fmtEur(selectedData.savings)}</b>
-                </div>
-                <div class="ip-panel-row">
-                    <span>Viajes</span><b style="color:var(--info)">${fmtEur(selectedData.trips)}</b>
-                </div>
-                <div class="ip-panel-row">
-                    <span>Personal</span><b style="color:var(--warning)">${fmtEur(selectedData.personal)}</b>
-                </div>
+            <div class="ip-chart-panel" id="ipChartDetailPanel">
+                ${renderChartPanelHtml(selectedData, ui.selectedChartMonth)}
             </div>
         </div>`;
     }
@@ -1599,8 +1971,9 @@ const IngresosModulo = (function () {
     }
 
     function previewDraft(d) {
-        const profile = Object.assign({}, state.profiles[d.personId] || defaultProfile(), d.profile || {});
-        const bd = computeSalary(profile);
+        const effMk = d.startDate && String(d.startDate).length >= 7 ? clampMinMonth(String(d.startDate).slice(0, 7)) : ui.baseMonth;
+        const profile = Object.assign({}, getProfileForMonth(d.personId, effMk), d.profile || {});
+        const bd = computeSalary(profile, effMk);
         const pr = firstMonthProration(d.startDate || todayISO());
         return {
             netPerPay: bd.netPerPay,
@@ -1686,6 +2059,179 @@ const IngresosModulo = (function () {
         });
     }
 
+    /** Modal para definir un mes concreto a partir del cual entra en vigor una base de nómina */
+    function openBaseEffectiveMonthModal() {
+        ensureState();
+        const ids = people();
+        const defaultTarget = ui.baseMonth > MIN_MONTH ? ui.baseMonth : addMonths(MIN_MONTH, 1);
+        closeModal();
+        modalRoot = document.createElement('div');
+        modalRoot.className = 'ip-modal-overlay active';
+        modalRoot.innerHTML = `<div class="ip-modal">
+            <div class="ip-modal-header"><h3 class="ip-modal-title">📅 Definir mes de vigencia de nómina</h3><button class="ip-modal-close" data-action="close-modal">×</button></div>
+            <div class="ip-modal-body">
+                <div class="ip-input-group">
+                    <label class="ip-input-label">Aplicar a partir de este mes</label>
+                    <input class="ip-input" id="bmMonthInput" type="month" min="${MIN_MONTH}" value="${defaultTarget}">
+                </div>
+                <div class="ip-input-group">
+                    <label class="ip-input-label">Persona</label>
+                    <select class="ip-input" id="bmPersonSelect">
+                        <option value="all">Ambas personas</option>
+                        ${ids.map(pid => `<option value="${pid}">${esc(getPerson(pid).name)}</option>`).join('')}
+                    </select>
+                </div>
+                <div class="ip-input-group">
+                    <label class="ip-input-label">Plantilla inicial de la base</label>
+                    <select class="ip-input" id="bmInitMode">
+                        <option value="inherit">Mantener valores vigentes hasta ese mes para editarlos</option>
+                        <option value="blank">Empezar base de nómina en blanco (0 €)</option>
+                    </select>
+                </div>
+                <div style="font-size:11.5px;color:var(--text-muted);margin-top:6px;">
+                    Los meses anteriores conservarán su base de nómina sin cambios; los cambios que hagas en este mes se propagarán a los meses siguientes.
+                </div>
+            </div>
+            <div class="ip-modal-footer">
+                <button class="btn btn-secondary" data-action="close-modal">Cancelar</button>
+                <button class="btn btn-primary" data-action="confirm-base-month">Continuar y editar</button>
+            </div>
+        </div>`;
+        document.body.appendChild(modalRoot);
+        modalRoot.addEventListener('click', e => {
+            if (e.target === modalRoot || e.target.closest('[data-action="close-modal"]')) closeModal();
+            if (e.target.closest('[data-action="confirm-base-month"]')) {
+                const rawMk = modalRoot.querySelector('#bmMonthInput').value;
+                const targetMk = clampMinMonth(rawMk);
+                const who = modalRoot.querySelector('#bmPersonSelect').value;
+                const initMode = modalRoot.querySelector('#bmInitMode').value;
+                const targetIds = who === 'all' ? ids : [who];
+
+                targetIds.forEach(pid => {
+                    const baseProf = initMode === 'blank'
+                        ? defaultProfile()
+                        : getProfileForMonth(pid, targetMk);
+                    saveProfileForMonth(pid, targetMk, baseProf);
+                });
+
+                ui.baseMonth = targetMk;
+                closeModal();
+                notify({ reason: 'base-month-defined', month: targetMk });
+                toast(`Editando base de nómina vigente desde ${monthLabel(targetMk)}`, 'success');
+                render();
+            }
+        });
+    }
+
+    /** Modal propio para configurar la fecha de cobro de la nómina ordinaria (días hábiles o día fijo) */
+    function openSalaryPayDateModal(pid) {
+        ensurePickerStyles();
+        ensurePersonState(pid);
+        const person = getPerson(pid);
+        const prof = getProfileForMonth(pid, ui.baseMonth);
+        const curRule = Object.assign(defaultSalaryPayRule(), prof.salaryPayRule || {});
+
+        closeModal();
+        modalRoot = document.createElement('div');
+        modalRoot.className = 'ip-modal-overlay active';
+        modalRoot.innerHTML = `<div class="ip-modal">
+            <div class="ip-modal-header">
+                <h3 class="ip-modal-title">🗓️ Fecha de pago nómina · ${esc(person.name)}</h3>
+                <button class="ip-modal-close" data-action="close-modal">×</button>
+            </div>
+            <div class="ip-modal-body">
+                <div class="ip-input-group">
+                    <label class="ip-input-label">Regla de cobro respecto al mes presupuestado</label>
+                    <select class="ip-input" id="spMode">
+                        <option value="prev_penultimate_bd" ${curRule.mode === 'prev_penultimate_bd' ? 'selected' : ''}>Penúltimo día hábil del mes anterior (para presupuesto del mes siguiente)</option>
+                        <option value="prev_last_bd" ${curRule.mode === 'prev_last_bd' ? 'selected' : ''}>Último día hábil del mes anterior (para presupuesto del mes siguiente)</option>
+                        <option value="prev_offset_bd" ${curRule.mode === 'prev_offset_bd' ? 'selected' : ''}>N días hábiles antes de fin del mes anterior</option>
+                        <option value="curr_first_bd" ${curRule.mode === 'curr_first_bd' ? 'selected' : ''}>Primer día hábil del mes</option>
+                        <option value="curr_second_bd" ${curRule.mode === 'curr_second_bd' ? 'selected' : ''}>Segundo día hábil del mes</option>
+                        <option value="curr_offset_bd" ${curRule.mode === 'curr_offset_bd' ? 'selected' : ''}>N-ésimo día hábil del mes</option>
+                        <option value="fixed_prev_day" ${curRule.mode === 'fixed_prev_day' ? 'selected' : ''}>Día fijo del mes anterior</option>
+                        <option value="fixed_curr_day" ${curRule.mode === 'fixed_curr_day' ? 'selected' : ''}>Día fijo del mes actual</option>
+                    </select>
+                </div>
+
+                <div class="ip-input-group" id="spOffsetGroup" style="display:none;">
+                    <label class="ip-input-label" id="spOffsetLabel">Número de días hábiles</label>
+                    <input class="ip-input" id="spOffsetInput" type="number" min="1" max="20" value="${clamp(int(curRule.offsetDays, 2), 1, 20)}">
+                </div>
+
+                <div class="ip-input-group" id="spFixedGroup" style="display:none;">
+                    <label class="ip-input-label">Día del mes (1–31)</label>
+                    <input class="ip-input" id="spFixedInput" type="number" min="1" max="31" value="${clamp(int(curRule.fixedDay, 1), 1, 31)}">
+                </div>
+
+                <div class="ip-pay-preview-box" id="spPreviewBox"></div>
+            </div>
+            <div class="ip-modal-footer">
+                <button class="btn btn-secondary" data-action="close-modal">Cancelar</button>
+                <button class="btn btn-primary" data-action="save-salary-pay-date" data-person="${pid}">Guardar</button>
+            </div>
+        </div>`;
+        document.body.appendChild(modalRoot);
+
+        const modeSel = modalRoot.querySelector('#spMode');
+        const offsetGrp = modalRoot.querySelector('#spOffsetGroup');
+        const offsetLbl = modalRoot.querySelector('#spOffsetLabel');
+        const offsetInp = modalRoot.querySelector('#spOffsetInput');
+        const fixedGrp = modalRoot.querySelector('#spFixedGroup');
+        const fixedInp = modalRoot.querySelector('#spFixedInput');
+        const previewBox = modalRoot.querySelector('#spPreviewBox');
+
+        function readDraftRule() {
+            return {
+                mode: modeSel.value,
+                offsetDays: clamp(int(offsetInp.value, 2), 1, 20),
+                fixedDay: clamp(int(fixedInp.value, 1), 1, 31)
+            };
+        }
+
+        function updatePreview() {
+            const r = readDraftRule();
+            offsetGrp.style.display = (r.mode === 'prev_offset_bd' || r.mode === 'curr_offset_bd') ? 'block' : 'none';
+            if (r.mode === 'prev_offset_bd') {
+                offsetLbl.textContent = 'Días hábiles antes del último día hábil del mes anterior (1 = penúltimo, 2 = 2 días antes...)';
+            } else if (r.mode === 'curr_offset_bd') {
+                offsetLbl.textContent = 'Posición de día hábil del mes (1 = 1er día hábil, 2 = 2º día hábil...)';
+            }
+            fixedGrp.style.display = (r.mode === 'fixed_prev_day' || r.mode === 'fixed_curr_day') ? 'block' : 'none';
+
+            const tempProf = Object.assign({}, prof, { salaryPayRule: r });
+            const sampleMonths = [0, 1, 2].map(d => addMonths(ui.baseMonth, d));
+            previewBox.innerHTML = `
+                <div style="font-size:10.5px;font-weight:800;text-transform:uppercase;color:var(--text-muted);margin-bottom:6px;">
+                    Vista previa · Imputación al presupuesto mensual
+                </div>
+                ${sampleMonths.map(mk => {
+                    const info = computeSalaryPayDate(tempProf, mk);
+                    return `<div class="ip-pay-preview-row">
+                        <span>Presupuesto <strong>${monthLabel(mk)}</strong></span>
+                        <span>Cobro: <strong>${info.display}</strong> <span style="color:var(--text-muted);">(${info.weekday})</span></span>
+                    </div>`;
+                }).join('')}
+            `;
+        }
+
+        modeSel.addEventListener('change', updatePreview);
+        offsetInp.addEventListener('input', updatePreview);
+        fixedInp.addEventListener('input', updatePreview);
+        updatePreview();
+
+        modalRoot.addEventListener('click', e => {
+            if (e.target === modalRoot || e.target.closest('[data-action="close-modal"]')) closeModal();
+            if (e.target.closest('[data-action="save-salary-pay-date"]')) {
+                const updated = Object.assign({}, prof, { salaryPayRule: readDraftRule() });
+                saveProfileForMonth(pid, ui.baseMonth, updated);
+                closeModal();
+                notify({ reason: 'salary-pay-date-saved', month: ui.baseMonth });
+                render();
+            }
+        });
+    }
+
     function openExpenseModal(pid, expId) {
         ensurePersonState(pid);
         const existing = expId ? getIndividualExpenses(pid, ui.month).find(x => x.id === expId) : null;
@@ -1741,7 +2287,7 @@ const IngresosModulo = (function () {
 
     function openDeductionModal(pid, dedId) {
         ensurePersonState(pid);
-        const p = state.profiles[pid];
+        const p = getProfileForMonth(pid, ui.baseMonth);
         const existing = dedId ? (p.deductions || []).find(d => d.id === dedId) : null;
         closeModal();
         modalRoot = document.createElement('div');
@@ -1766,8 +2312,9 @@ const IngresosModulo = (function () {
         modalRoot.addEventListener('click', e => {
             if (e.target === modalRoot || e.target.closest('[data-action="close-modal"]')) closeModal();
             if (e.target.closest('[data-action="del-ded-modal"]')) {
-                state.profiles[pid].deductions = (state.profiles[pid].deductions || []).filter(d => d.id !== dedId);
-                closeModal(); notify({ reason: 'ded-removed' }); render();
+                p.deductions = (p.deductions || []).filter(d => d.id !== dedId);
+                saveProfileForMonth(pid, ui.baseMonth, p);
+                closeModal(); notify({ reason: 'ded-removed', month: ui.baseMonth }); render();
             }
             if (e.target.closest('[data-action="save-ded"]')) {
                 const name = modalRoot.querySelector('#dName').value.trim() || 'Deducción';
@@ -1776,7 +2323,8 @@ const IngresosModulo = (function () {
                 const freq = modalRoot.querySelector('#dFreq').value;
                 if (existing) { existing.name = name; existing.amount = amount; existing.kind = kind; existing.freq = freq; }
                 else { p.deductions = p.deductions || []; p.deductions.push({ id: uid('ded'), name, amount, kind, freq }); }
-                closeModal(); notify({ reason: 'ded-saved' }); render();
+                saveProfileForMonth(pid, ui.baseMonth, p);
+                closeModal(); notify({ reason: 'ded-saved', month: ui.baseMonth }); render();
             }
         });
     }
@@ -1784,7 +2332,7 @@ const IngresosModulo = (function () {
     function openExtraConfigModal(pid) {
         ensurePickerStyles();
         ensurePersonState(pid);
-        const p = state.profiles[pid];
+        const p = getProfileForMonth(pid, ui.baseMonth);
         const pays = Math.max(12, int(p.paysPerYear, 12));
         const expectedExtras = Math.max(0, pays - 12);
 
@@ -1824,7 +2372,7 @@ const IngresosModulo = (function () {
                     <div class="ip-month-hint" id="exMonthHint"></div>
                     <div class="ip-month-error" id="exMonthError"></div>
                 </div>
-                <div class="ip-input-group"><label class="ip-input-label">Día de pago habitual</label>
+                <div class="ip-input-group"><label class="ip-input-label">Día de pago habitual (pagas extra)</label>
                     <input class="ip-input" id="exPayDay" type="number" min="1" max="31" value="${p.extraPayDay || 15}"></div>
                 <div class="ip-input-group"><label class="ip-input-label">Fecha de entrada a la empresa</label>
                     <input class="ip-input" id="exJoinDate" type="date" value="${p.joinDate || '2020-01-01'}"></div>
@@ -1927,8 +2475,9 @@ const IngresosModulo = (function () {
                 p.accrualPeriod = modalRoot.querySelector('#exAccrual').value;
                 p.extraPayDay = Math.max(1, Math.min(31, int(modalRoot.querySelector('#exPayDay').value, 15)));
                 p.joinDate = modalRoot.querySelector('#exJoinDate').value || '2020-01-01';
+                saveProfileForMonth(pid, ui.baseMonth, p);
                 closeModal();
-                notify({ reason: 'extra-config' });
+                notify({ reason: 'extra-config', month: ui.baseMonth });
                 render();
             }
         });
@@ -1936,8 +2485,9 @@ const IngresosModulo = (function () {
 
     function openBonusModal(pid, bonusId) {
         ensurePersonState(pid);
-        const p = state.profiles[pid];
+        const p = getProfileForMonth(pid, ui.baseMonth);
         const existing = bonusId ? (p.bonuses || []).find(b => b.id === bonusId) : null;
+        const defaultBonusDate = `${ui.baseMonth}-15`;
         closeModal();
         modalRoot = document.createElement('div');
         modalRoot.className = 'ip-modal-overlay active';
@@ -1945,7 +2495,7 @@ const IngresosModulo = (function () {
             <div class="ip-modal-header"><h3 class="ip-modal-title">${existing ? 'Editar' : 'Añadir'} Bonus</h3><button class="ip-modal-close" data-action="close-modal">×</button></div>
             <div class="ip-modal-body">
                 <div class="ip-input-group"><label class="ip-input-label">Concepto</label><input class="ip-input" id="bName" value="${existing ? esc(existing.name) : ''}" placeholder="Ej. Bonus anual"></div>
-                <div class="ip-input-group"><label class="ip-input-label">Fecha de pago aprox.</label><input class="ip-input" id="bDate" type="date" value="${existing ? existing.date : todayISO()}"></div>
+                <div class="ip-input-group"><label class="ip-input-label">Fecha de pago aprox.</label><input class="ip-input" id="bDate" type="date" min="${MIN_MONTH}-01" value="${existing ? existing.date : defaultBonusDate}"></div>
                 <div class="ip-input-group"><label class="ip-input-label">Importe Bruto (€)</label><input class="ip-input" id="bAmount" type="number" step="0.01" value="${existing ? existing.amount : ''}"></div>
                 <div class="ip-input-group"><label class="ip-input-label">IRPF a descontar (€) <span style="font-weight:normal;font-size:10px;color:var(--text-muted)">Dejar en 0 si la empresa ya lo retiene</span></label><input class="ip-input" id="bIrpf" type="number" step="0.01" value="${existing ? existing.irpfDiscount : '0'}"></div>
             </div>
@@ -1960,16 +2510,19 @@ const IngresosModulo = (function () {
             if (e.target === modalRoot || e.target.closest('[data-action="close-modal"]')) closeModal();
             if (e.target.closest('[data-action="del-bonus-modal"]')) {
                 p.bonuses = (p.bonuses || []).filter(b => b.id !== bonusId);
-                closeModal(); notify({ reason: 'bonus-removed' }); render();
+                saveProfileForMonth(pid, ui.baseMonth, p);
+                closeModal(); notify({ reason: 'bonus-removed', month: ui.baseMonth }); render();
             }
             if (e.target.closest('[data-action="save-bonus"]')) {
                 const name = modalRoot.querySelector('#bName').value.trim() || 'Bonus';
-                const date = modalRoot.querySelector('#bDate').value;
+                let date = modalRoot.querySelector('#bDate').value || defaultBonusDate;
+                if (date < `${MIN_MONTH}-01`) date = `${MIN_MONTH}-01`;
                 const amount = Math.max(0, num(modalRoot.querySelector('#bAmount').value));
                 const irpfDiscount = Math.max(0, num(modalRoot.querySelector('#bIrpf').value));
                 if (existing) { existing.name = name; existing.date = date; existing.amount = amount; existing.irpfDiscount = irpfDiscount; }
                 else { p.bonuses = p.bonuses || []; p.bonuses.push({ id: uid('bon'), name, date, amount, irpfDiscount }); }
-                closeModal(); notify({ reason: 'bonus-saved' }); render();
+                saveProfileForMonth(pid, ui.baseMonth, p);
+                closeModal(); notify({ reason: 'bonus-saved', month: ui.baseMonth }); render();
             }
         });
     }
@@ -1977,8 +2530,10 @@ const IngresosModulo = (function () {
     function openDraftModal(pid, draftId) {
         ensurePersonState(pid);
         const existing = draftId ? (state.drafts || []).find(d => d.id === draftId) : null;
-        const base = existing ? Object.assign({}, state.profiles[pid] || defaultProfile(), existing.profile || {}) : (state.profiles[pid] || defaultProfile());
-        const defDate = existing ? existing.startDate : (addMonths(monthKey(new Date()), 1) + '-01');
+        const base = existing
+            ? Object.assign({}, getProfileForMonth(pid, ui.baseMonth), existing.profile || {})
+            : getProfileForMonth(pid, ui.baseMonth);
+        const defDate = existing ? existing.startDate : (addMonths(clampMinMonth(monthKey(new Date())), 1) + '-01');
         closeModal();
         modalRoot = document.createElement('div');
         modalRoot.className = 'ip-modal-overlay active';
@@ -1986,7 +2541,7 @@ const IngresosModulo = (function () {
             <div class="ip-modal-header"><h3 class="ip-modal-title">${existing ? 'Modificar' : 'Nuevo'} Escenario</h3><button class="ip-modal-close" data-action="close-modal">×</button></div>
             <div class="ip-modal-body">
                 <div class="ip-input-group"><label class="ip-input-label">Etiqueta</label><input class="ip-input" id="dLabel" value="${esc(existing ? existing.label : '')}" placeholder="Ej. Nuevo trabajo"></div>
-                <div class="ip-input-group"><label class="ip-input-label">Fecha de inicio</label><input class="ip-input" id="dStart" type="date" value="${defDate}"></div>
+                <div class="ip-input-group"><label class="ip-input-label">Fecha de inicio</label><input class="ip-input" id="dStart" type="date" min="${MIN_MONTH}-01" value="${defDate}"></div>
                 <div class="ip-fields-grid">
                     <div class="ip-input-group"><label class="ip-input-label">Bruto anual (€)</label><input class="ip-input" id="dGross" type="number" value="${num(base.grossAnnual)}" step="100"></div>
                     <div class="ip-input-group"><label class="ip-input-label">Nº pagas</label><select class="ip-input" id="dPays">${[12, 14, 15, 16].map(n => `<option value="${n}" ${int(base.paysPerYear, 12) === n ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
@@ -2007,7 +2562,8 @@ const IngresosModulo = (function () {
             if (btn) {
                 const count = (state.drafts || []).filter(d => d.personId === pid).length;
                 const label = modalRoot.querySelector('#dLabel').value.trim() || `Escenario ${count + 1}`;
-                const startDate = modalRoot.querySelector('#dStart').value || defDate;
+                let startDate = modalRoot.querySelector('#dStart').value || defDate;
+                if (startDate < `${MIN_MONTH}-01`) startDate = `${MIN_MONTH}-01`;
                 const profile = {
                     grossAnnual: Math.max(0, num(modalRoot.querySelector('#dGross').value)),
                     paysPerYear: int(modalRoot.querySelector('#dPays').value, 12),
@@ -2026,7 +2582,7 @@ const IngresosModulo = (function () {
     /* ========================== CONFIRMACIÓN DE COBROS ========================== */
     function confirmMonthlySalaryAndTransfer(pid, mk, realAmount) {
         ensureState();
-        mk = mk || ui.month;
+        mk = clampMinMonth(mk || ui.month);
         const theo = theoreticalMonthly(pid, mk);
         if (!state.monthlyControl[mk]) state.monthlyControl[mk] = { theoretical: {}, real: {}, confirmed: {}, transferred: {} };
         if (!state.monthlyControl[mk].transferred) state.monthlyControl[mk].transferred = {};
@@ -2052,6 +2608,7 @@ const IngresosModulo = (function () {
 
     function distributeCommonExtra(pid, mk, itemId, amount) {
         ensurePersonState(pid);
+        mk = clampMinMonth(mk || ui.month);
         const val = Math.max(0, round2(num(amount)));
         if (!state.extraPayments[mk]) state.extraPayments[mk] = {};
         if (!state.extraPayments[mk][pid]) state.extraPayments[mk][pid] = { realItems: {}, transferredItems: {} };
@@ -2070,7 +2627,7 @@ const IngresosModulo = (function () {
             return;
         }
 
-        const profile = state.profiles[pid] || defaultProfile();
+        const profile = getProfileForMonth(pid, mk);
         const day = String(profile.extraPayDay || 15).padStart(2, '0');
         const person = getPerson(pid);
         const item = items.find(x => x.id === itemId);
@@ -2078,7 +2635,7 @@ const IngresosModulo = (function () {
         const linkId = `extra-${pid}-${mk}-${itemId}`;
 
         if (item && val > 0) {
-            const ex = getExtraDistribution();
+            const ex = getExtraDistribution(mk);
             const savingsAmt = round2(val * ex.savings / 100);
             const tripsAmt = round2(val * ex.trips / 100);
 
@@ -2119,6 +2676,11 @@ const IngresosModulo = (function () {
         if (container) containerEl = container;
         if (!containerEl) return;
         ensureState();
+
+        /* Conserva la posición de desplazamiento horizontal de la gráfica si ya existe */
+        const prevChartScroll = containerEl.querySelector('.ip-chart-scroll');
+        const savedScrollLeft = prevChartScroll ? prevChartScroll.scrollLeft : null;
+
         let body = '';
         switch (ui.tab) {
             case 'base': body = renderBase(); break;
@@ -2127,6 +2689,17 @@ const IngresosModulo = (function () {
             case 'sim': body = renderSim(); break;
         }
         containerEl.innerHTML = `<div class="ip-wrap">${renderTabs()}<div class="ip-tab-body">${body}</div></div>`;
+
+        const newChartScroll = containerEl.querySelector('.ip-chart-scroll');
+        if (newChartScroll) {
+            if (savedScrollLeft !== null) {
+                newChartScroll.scrollLeft = savedScrollLeft;
+            } else if (!ui.chartScrolledOnce) {
+                newChartScroll.scrollLeft = newChartScroll.scrollWidth;
+                ui.chartScrolledOnce = true;
+            }
+        }
+
         bindEvents();
     }
 
@@ -2150,13 +2723,48 @@ const IngresosModulo = (function () {
                 ui.tab = target.dataset.tab;
                 render();
                 break;
-            case 'prev-month':
-                ui.month = addMonths(ui.month, -1);
-                render();
+            case 'prev-month': {
+                const prev = addMonths(ui.month, -1);
+                if (prev >= MIN_MONTH) {
+                    ui.month = prev;
+                    render();
+                }
                 break;
+            }
             case 'next-month':
                 ui.month = addMonths(ui.month, 1);
                 render();
+                break;
+            case 'prev-base-month': {
+                const prev = addMonths(ui.baseMonth, -1);
+                if (prev >= MIN_MONTH) {
+                    ui.baseMonth = prev;
+                    render();
+                }
+                break;
+            }
+            case 'next-base-month':
+                ui.baseMonth = addMonths(ui.baseMonth, 1);
+                render();
+                break;
+            case 'define-base-month':
+                openBaseEffectiveMonthModal();
+                break;
+            case 'remove-base-version': {
+                if (pid && ui.baseMonth > MIN_MONTH && state.profileVersions && state.profileVersions[pid]) {
+                    openConfirmModal(`¿Eliminar la base específica de ${monthLabel(ui.baseMonth)} para ${getPerson(pid).name} y heredar la del mes anterior?`, () => {
+                        delete state.profileVersions[pid][ui.baseMonth];
+                        const currentMk = clampMinMonth(monthKey(new Date()));
+                        state.profiles[pid] = getProfileForMonth(pid, currentMk);
+                        notify({ reason: 'base-version-removed', month: ui.baseMonth });
+                        render();
+                    });
+                }
+                break;
+            }
+            case 'edit-salary-pay-date':
+                e.stopPropagation();
+                openSalaryPayDateModal(pid);
                 break;
             case 'edit-number':
                 e.stopPropagation();
@@ -2183,8 +2791,7 @@ const IngresosModulo = (function () {
                 openExpenseModal(pid, id);
                 break;
             case 'select-chart-month':
-                ui.selectedChartMonth = target.dataset.month;
-                render();
+                updateChartSelectionInPlace(target.dataset.month);
                 break;
 
             /* Confirmar cobro mensual → traspaso automático a cuentas comunes y wallets */
@@ -2265,11 +2872,15 @@ const IngresosModulo = (function () {
             case 'apply-draft': {
                 const d = state.drafts.find(x => x.id === id);
                 if (d) {
-                    openConfirmModal(`¿Aplicar el escenario «${d.label}» a la nómina actual?`, () => {
-                        if (!d.beforeProfile) d.beforeProfile = JSON.parse(JSON.stringify(state.profiles[d.personId] || {}));
-                        Object.assign(state.profiles[d.personId], d.profile);
+                    const effMk = d.startDate && String(d.startDate).length >= 7 ? clampMinMonth(String(d.startDate).slice(0, 7)) : ui.baseMonth;
+                    openConfirmModal(`¿Aplicar el escenario «${d.label}» a la nómina desde ${monthLabel(effMk)}?`, () => {
+                        const currentProf = getProfileForMonth(d.personId, effMk);
+                        if (!d.beforeProfile) d.beforeProfile = JSON.parse(JSON.stringify(currentProf));
+                        d.appliedMonth = effMk;
+                        const nextProf = Object.assign({}, currentProf, d.profile);
+                        saveProfileForMonth(d.personId, effMk, nextProf);
                         d.applied = true;
-                        notify({ reason: 'draft-applied' });
+                        notify({ reason: 'draft-applied', month: effMk });
                         render();
                     });
                 }
@@ -2278,11 +2889,13 @@ const IngresosModulo = (function () {
             case 'revert-draft': {
                 const d = state.drafts.find(x => x.id === id);
                 if (d && d.beforeProfile) {
-                    openConfirmModal(`¿Revertir el escenario «${d.label}» a la nómina anterior?`, () => {
-                        state.profiles[d.personId] = d.beforeProfile;
+                    const effMk = clampMinMonth(d.appliedMonth || ui.baseMonth);
+                    openConfirmModal(`¿Revertir el escenario «${d.label}» en ${monthLabel(effMk)} a la nómina anterior?`, () => {
+                        saveProfileForMonth(d.personId, effMk, d.beforeProfile);
                         d.applied = false;
                         delete d.beforeProfile;
-                        notify({ reason: 'draft-reverted' });
+                        delete d.appliedMonth;
+                        notify({ reason: 'draft-reverted', month: effMk });
                         render();
                     });
                 }
@@ -2306,12 +2919,13 @@ const IngresosModulo = (function () {
         if (target.dataset.action === 'change-field') {
             const pid = target.dataset.person, field = target.dataset.field;
             ensurePersonState(pid);
-            const p = state.profiles[pid];
+            const p = getProfileForMonth(pid, ui.baseMonth);
             if (!p) return;
             let val = target.value;
             if (field === 'paysPerYear') val = int(val, 12);
             p[field] = val;
-            notify({ reason: 'profile-changed' });
+            saveProfileForMonth(pid, ui.baseMonth, p);
+            notify({ reason: 'profile-changed', month: ui.baseMonth });
             render();
         } else if (target.dataset.action === 'hist-year') {
             ui.histFilterYear = target.value;
@@ -2323,9 +2937,25 @@ const IngresosModulo = (function () {
         ensureState();
         if (pid) ensurePersonState(pid);
         switch (field) {
-            case 'grossAnnual': state.profiles[pid].grossAnnual = Math.max(0, num(val)); break;
-            case 'socialSecurityPct': state.profiles[pid].socialSecurityPct = clamp(val, 0, 100); break;
-            case 'irpfPercent': state.profiles[pid].irpfMode = 'manual'; state.profiles[pid].irpfPercent = clamp(val, 0, 100); break;
+            case 'grossAnnual': {
+                const p = getProfileForMonth(pid, ui.baseMonth);
+                p.grossAnnual = Math.max(0, num(val));
+                saveProfileForMonth(pid, ui.baseMonth, p);
+                break;
+            }
+            case 'socialSecurityPct': {
+                const p = getProfileForMonth(pid, ui.baseMonth);
+                p.socialSecurityPct = clamp(val, 0, 100);
+                saveProfileForMonth(pid, ui.baseMonth, p);
+                break;
+            }
+            case 'irpfPercent': {
+                const p = getProfileForMonth(pid, ui.baseMonth);
+                p.irpfMode = 'manual';
+                p.irpfPercent = clamp(val, 0, 100);
+                saveProfileForMonth(pid, ui.baseMonth, p);
+                break;
+            }
             case 'savingsPct': {
                 const pct = clamp(val, 0, 100);
                 state.distribution[pid].savingsPct = pct;
@@ -2338,13 +2968,21 @@ const IngresosModulo = (function () {
                 break;
             }
             case 'extraSavings': {
-                state.extraDistribution.savings = clamp(val, 0, 100);
-                if (state.extraDistribution.savings + state.extraDistribution.trips > 100) state.extraDistribution.trips = 100 - state.extraDistribution.savings;
+                const cur = getExtraDistribution(ui.month);
+                const s = clamp(val, 0, 100);
+                const t = (s + cur.trips > 100) ? round2(100 - s) : cur.trips;
+                if (!state.extraDistributionByMonth) state.extraDistributionByMonth = {};
+                state.extraDistributionByMonth[ui.month] = { savings: s, trips: t };
+                state.extraDistribution = { savings: s, trips: t };
                 break;
             }
             case 'extraTrips': {
-                state.extraDistribution.trips = clamp(val, 0, 100);
-                if (state.extraDistribution.savings + state.extraDistribution.trips > 100) state.extraDistribution.savings = 100 - state.extraDistribution.trips;
+                const cur = getExtraDistribution(ui.month);
+                const t = clamp(val, 0, 100);
+                const s = (cur.savings + t > 100) ? round2(100 - t) : cur.savings;
+                if (!state.extraDistributionByMonth) state.extraDistributionByMonth = {};
+                state.extraDistributionByMonth[ui.month] = { savings: s, trips: t };
+                state.extraDistribution = { savings: s, trips: t };
                 break;
             }
         }
@@ -2373,9 +3011,6 @@ const IngresosModulo = (function () {
         });
         ['app:data-refreshed', 'dataservice:ready', 'dataservice:updated', 'firestore:synced'].forEach(evtName => {
             document.addEventListener(evtName, syncFromCloudAndRerender);
-        });
-        window.addEventListener('storage', (e) => {
-            if (e.key === STORAGE_KEY) syncFromCloudAndRerender();
         });
         _ingresosBound = true;
     }
