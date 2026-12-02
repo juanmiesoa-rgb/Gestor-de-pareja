@@ -431,7 +431,7 @@ const IngresosModulo = (function () {
         const isExtraMonth = (p.extraDates || []).some(d => mk.endsWith(d.slice(0, 2)));
         if (isExtraMonth) {
             const [cy, cm] = mk.split('-').map(Number);
-            const joinDate = new Date(p.joinDate + 'T00:00:00');
+            const joinDate = new Date((p.joinDate || '2020-01-01') + 'T00:00:00');
             const payDate = new Date(cy, cm - 1, 1);
 
             const diffTime = payDate.getTime() - joinDate.getTime();
@@ -463,6 +463,7 @@ const IngresosModulo = (function () {
         const a = Math.max(0, num(amount, 0));
         return ({ quarterly: a / 3, semiannual: a / 6, annual: a / 12 }[freq]) || a;
     }
+
     /** Obtiene los gastos individuales de una persona en un mes concreto (heredando el último mes configurado <= mk sin mutarlo) */
     function getIndividualExpenses(pid, mk) {
         ensureState();
@@ -476,6 +477,7 @@ const IngresosModulo = (function () {
         }
         return [];
     }
+
     /** Garantiza una lista propia para (mk, pid) clonando la heredada si aún no existe en ese mes */
     function ensureMonthExpensesList(pid, mk) {
         ensureState();
@@ -488,6 +490,7 @@ const IngresosModulo = (function () {
         }
         return state.individualExpenses[mk][pid];
     }
+
     function individualExpensesTotal(pid, mk) {
         return round2(getIndividualExpenses(pid, mk).filter(e => e.active !== false).reduce((s, e) => s + normalizeMonthly(e.amount, e.frequency), 0));
     }
@@ -931,8 +934,8 @@ const IngresosModulo = (function () {
 
             if (isExtraMonth) {
                 const [cy, cm] = mk.split('-').map(Number);
-                const day = p.extraPayDay || '15';
-                const joinDate = new Date(p.joinDate + 'T00:00:00');
+                const day = String(p.extraPayDay || 15).padStart(2, '0');
+                const joinDate = new Date((p.joinDate || '2020-01-01') + 'T00:00:00');
                 const payDate = new Date(cy, cm - 1, 1);
 
                 const diffTime = payDate.getTime() - joinDate.getTime();
@@ -1623,7 +1626,7 @@ const IngresosModulo = (function () {
 
     function openConfirmModal(message, onConfirm) {
         if (window.App && typeof App.showConfirm === 'function') {
-            App.showConfirm(message, onConfirm);
+            App.showConfirm('Confirmar acción', message, onConfirm);
             return;
         }
         closeModal();
@@ -1684,6 +1687,7 @@ const IngresosModulo = (function () {
     }
 
     function openExpenseModal(pid, expId) {
+        ensurePersonState(pid);
         const existing = expId ? getIndividualExpenses(pid, ui.month).find(x => x.id === expId) : null;
         closeModal();
         modalRoot = document.createElement('div');
@@ -1736,7 +1740,8 @@ const IngresosModulo = (function () {
     }
 
     function openDeductionModal(pid, dedId) {
-        const p = state.profiles[pid] || defaultProfile();
+        ensurePersonState(pid);
+        const p = state.profiles[pid];
         const existing = dedId ? (p.deductions || []).find(d => d.id === dedId) : null;
         closeModal();
         modalRoot = document.createElement('div');
@@ -1930,7 +1935,8 @@ const IngresosModulo = (function () {
     }
 
     function openBonusModal(pid, bonusId) {
-        const p = state.profiles[pid] || defaultProfile();
+        ensurePersonState(pid);
+        const p = state.profiles[pid];
         const existing = bonusId ? (p.bonuses || []).find(b => b.id === bonusId) : null;
         closeModal();
         modalRoot = document.createElement('div');

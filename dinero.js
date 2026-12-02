@@ -1,5 +1,5 @@
 /* =============================================================================
-   DINERO.JS · v4.3 — Módulo de gestión de dinero personal
+   DINERO.JS · v4.3.1 — Módulo de gestión de dinero personal
    - Sincronización reactiva entre módulos y limpieza de datos semilla
    - Wallets con subcategorías como Mini-Wallets autónomas y agregación auto
    - Historial unificado 100 % trazable con filtros avanzados
@@ -47,6 +47,20 @@ const DineroApp = (function () {
         const a = new Date(todayISO() + 'T00:00:00');
         const b = new Date(iso + 'T00:00:00');
         return Math.round((b - a) / 86400000);
+    }
+    function parseDateTs(val) {
+        if (!val) return 0;
+        const s = String(val).trim();
+        const isoMatch = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+        if (isoMatch) {
+            return Date.UTC(Number(isoMatch[1]), Number(isoMatch[2]) - 1, Number(isoMatch[3]));
+        }
+        const esMatch = s.match(/^(\d{2})\/(\d{2})\/(\d{4})/);
+        if (esMatch) {
+            return Date.UTC(Number(esMatch[3]), Number(esMatch[2]) - 1, Number(esMatch[1]));
+        }
+        const parsed = Date.parse(s);
+        return isNaN(parsed) ? 0 : parsed;
     }
     function fmtDate(iso) {
         if (!iso) return '—';
@@ -153,14 +167,16 @@ const DineroApp = (function () {
             });
         });
 
-        /* Fase 1: Eliminar ítems semilla fantasma vacíos (ej. 'Savings') y asegurar includeInBudget: false */
+        /* Fase 1: Purgar ítem semilla legado 'g-savings' / 'Savings' aunque tenga saldo o presupuesto previo */
+        let storageNeedsSync = false;
         parsed.goals = parsed.goals.filter(g => {
-            const isPhantomSavings = (g.id === 'g-savings' || /^savings$/i.test(String(g.name || '').trim()))
-                && Number(g.saved || 0) === 0
-                && Number(g.target || 0) === 0
-                && (!g.contributions || g.contributions.length === 0)
-                && !g.nextDate;
-            return !isPhantomSavings;
+            const isLegacySeedSavings = g.id === 'g-savings'
+                || (/^savings$/i.test(String(g.name || '').trim())
+                    && (g.target == null || Number(g.target) === 0)
+                    && !g.nextDate
+                    && (!g.frequency || g.frequency === 'none'));
+            if (isLegacySeedSavings) storageNeedsSync = true;
+            return !isLegacySeedSavings;
         });
 
         let tripGoal = parsed.goals.find(g => g.id === 'g-trip-fund');
@@ -173,12 +189,17 @@ const DineroApp = (function () {
             !tripGoal.nextDate &&
             (!tripGoal.contributions || tripGoal.contributions.length === 0)
         ) {
+            if (tripGoal.includeInBudget) storageNeedsSync = true;
             tripGoal.includeInBudget = false;
         }
 
         if ('accounts' in parsed) {
             delete parsed.accounts;
-            try { localStorage.setItem('finanzas_dinero_v2', JSON.stringify(parsed)); } catch (e) {}
+            storageNeedsSync = true;
+        }
+
+        if (storageNeedsSync) {
+            try { App.saveStored('finanzas_dinero_v2', parsed); } catch (e) {}
         }
         return parsed;
     }
@@ -767,6 +788,8 @@ const DineroApp = (function () {
         .dv2-field label { display: block; font-size: 10.5px; font-weight: 800; text-transform: uppercase; letter-spacing: .5px; color: var(--text-muted); margin-bottom: 5px; }
         .dv2-field .dv2-input, .dv2-field .dv2-select { width: 100%; }
         .dv2-row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+        .dv2-row3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+        @media (max-width: 520px) { .dv2-row3 { grid-template-columns: 1fr; } }
         .dv2-emoji-picker { display: flex; gap: 6px; flex-wrap: wrap; }
         .dv2-emoji-opt { width: 34px; height: 34px; border-radius: 9px; border: 1.5px solid var(--border); background: var(--bg); cursor: pointer; font-size: 16px; display: inline-flex; align-items: center; justify-content: center; transition: all .12s; overflow: hidden; }
         .dv2-emoji-opt.sel { border-color: var(--primary); background: var(--primary-light); transform: scale(1.06); }
@@ -1017,41 +1040,29 @@ const DineroApp = (function () {
     }
 
     /* --------------------- SUBCATEGORÍAS / MINI-WALLETS --------------------- */
-    function renderSubcatsHTML(item, isWallet, accIndex) {
+    function renderSubcatsHTML(item, isWallet) {
         if (!item.subcategories || !item.subcategories.length) return '';
         const isOpen = viewFilters.expandedSubcats.has(item.id);
         const mk = currentMonthKey();
-        const idx = accIndex || buildAccountIndex();
 
         const rows = item.subcategories.map(sub => {
             const budget = subWalletBudget(sub, mk);
             if (isWallet) {
                 const subBal = subWalletBalance(item, sub);
                 const subSpent = subWalletSpent(item, sub, mk);
-                const subAcc = resolveSubAccount(item, sub, idx);
-                const parentAcc = resolveAccount(item, idx);
-                const customAccLabel = (subAcc && (!parentAcc || subAcc.id !== parentAcc.id))
-                    ? ` · <i class="fas fa-link"></i> ${escapeHtml(subAcc.name)}`
-                    : '';
                 return `<div class="dv2-subcat-row" data-miniwallet-open="${item.id}::${encodeURIComponent(sub.name)}" title="Ver movimientos de ${escapeHtml(sub.name)}">
                     <span style="font-size:14px">${renderIcon(sub.icon || '·', 14)}</span>
                     <div style="flex:1;min-width:0;">
                         <div class="dv2-subcat-name">${escapeHtml(sub.name)}</div>
-                        <div style="font-size:10px;color:var(--text-muted);">Gastado: ${fmtMoney(subSpent)} / ${fmtMoney(budget)}${customAccLabel}</div>
+                        <div style="font-size:10px;color:var(--text-muted);">Gastado: ${fmtMoney(subSpent)} / ${fmtMoney(budget)}</div>
                     </div>
                     <span class="dv2-subcat-amt" style="color:${subBal < 0 ? 'var(--danger)' : 'var(--text)'}">${fmtMoney(subBal)}</span>
-                    <div class="dv2-subcat-actions">
-                        <button class="dv2-history-btn" data-subcat-versions="${item.id}::${sub.id}" title="Ver versiones"><i class="fas fa-clock-rotate-left"></i></button>
-                    </div>
                 </div>`;
             }
             return `<div class="dv2-subcat-row">
                 <span style="font-size:14px">${renderIcon(sub.icon || '·', 14)}</span>
                 <span class="dv2-subcat-name">${escapeHtml(sub.name)}</span>
                 <span class="dv2-subcat-amt">${fmtMoney(budget)}</span>
-                <div class="dv2-subcat-actions">
-                    <button class="dv2-history-btn" data-subcat-versions="${item.id}::${sub.id}" title="Ver versiones"><i class="fas fa-clock-rotate-left"></i></button>
-                </div>
             </div>`;
         }).join('');
         return `<div class="dv2-subcats ${isOpen ? 'open' : ''}" data-subcats="${item.id}">${rows}</div>`;
@@ -1086,7 +1097,7 @@ const DineroApp = (function () {
                 ${w.includeInBudget && budgetAmt > 0 ? `
                 <div class="dv2-progress" style="--dv2-accent:${w.color}"><div class="dv2-progress-fill" style="width:${progressPct}%"></div></div>
                 <div class="dv2-progress-meta"><span>Gastado: ${fmtMoney(spent)}</span><span>Presupuesto: ${fmtMoney(budgetAmt)}</span></div>` : ''}
-                ${renderSubcatsHTML(w, true, accIndex)}
+                ${renderSubcatsHTML(w, true)}
             </div>`;
         }).join('');
 
@@ -1134,7 +1145,7 @@ const DineroApp = (function () {
                 </div>
                 <div class="dv2-progress" style="--dv2-accent:${col}"><div class="dv2-progress-fill" style="width:${pct}%"></div></div>
                 <div class="dv2-progress-meta"><span>Cubierto: ${fmtMoney(d.returned)}</span><span>Restante: ${fmtMoney(Math.max(0, d.total - d.returned))}</span></div>
-                ${renderSubcatsHTML(d, false, accIndex)}
+                ${renderSubcatsHTML(d, false)}
             </div>`;
         };
 
@@ -1196,7 +1207,7 @@ const DineroApp = (function () {
                 </div>
                 <div class="dv2-progress" style="--dv2-accent:#8b5cf6"><div class="dv2-progress-fill" style="width:${pct}%"></div></div>
                 <div class="dv2-progress-meta"><span>Pagado: ${fmtMoney(round2(l.financed - pending))}</span><span>Cuotas: ${l.paidCount}/${l.installments}</span></div>
-                ${renderSubcatsHTML(l, false, accIndex)}
+                ${renderSubcatsHTML(l, false)}
             </div>`;
         }).join('');
 
@@ -1246,7 +1257,7 @@ const DineroApp = (function () {
                     <span>${g.frequency !== 'none' && g.nextDate ? `<i class="fas fa-clock" style="font-size:10px"></i> Próxima: ${fmtDate(g.nextDate)} · ${fmtMoney(g.contribution)}` : '<span class="dv2-note-flag">Sin aportación programada</span>'}</span>
                     <button class="dv2-mini-btn" data-goalcontrib="${g.id}"><i class="fas fa-plus"></i> Aportar</button>
                 </div>
-                ${renderSubcatsHTML(g, false, accIndex)}
+                ${renderSubcatsHTML(g, false)}
             </div>`;
         }).join('');
 
@@ -1282,7 +1293,7 @@ const DineroApp = (function () {
                 <div class="dv2-wallet-foot" style="margin-top:8px">
                     <span>${r.active && r.nextDate ? `<i class="fas fa-calendar-check" style="font-size:10px"></i> Próximo: ${fmtDate(r.nextDate)}` : r.active ? 'Sin fecha próxima' : '⏸ En pausa'}</span>
                 </div>
-                ${renderSubcatsHTML(r, false, accIndex)}
+                ${renderSubcatsHTML(r, false)}
             </div>`;
         }).join('');
 
@@ -1296,12 +1307,9 @@ const DineroApp = (function () {
 
     /* --------------------- HISTORIAL UNIFICADO (Fase 3) --------------------- */
     const histFilter = {
-        account: 'all',
-        type: 'all',
-        module: 'all',
         month: 'all',
-        from: '',
-        to: ''
+        type: 'all',
+        account: 'all'
     };
 
     function inferMovementModule(m) {
@@ -1334,12 +1342,6 @@ const DineroApp = (function () {
             ['adjustment', '⚖️ Ajustes de saldo']
         ].map(([v, l]) => `<option value="${v}" ${histFilter.type === v ? 'selected' : ''}>${l}</option>`).join('');
 
-        const baseModules = ['Wallets', 'Presupuesto', 'Ingresos', 'Préstamos', 'Deudas', 'Objetivos', 'Recurrentes', 'Cuentas'];
-        const modOpts = ['<option value="all">Todos los módulos / wallets</option>']
-            .concat(baseModules.map(mod => `<option value="${mod}" ${histFilter.module === mod ? 'selected' : ''}>Módulo: ${mod}</option>`))
-            .concat(data.wallets.map(w => `<option value="wallet:${w.id}" ${histFilter.module === 'wallet:' + w.id ? 'selected' : ''}>👛 ${escapeHtml(w.name)}</option>`))
-            .join('');
-
         const monthSet = new Set([currentMonthKey()]);
         data.movements.forEach(m => {
             if (m.date && m.date.length >= 7) monthSet.add(m.date.slice(0, 7));
@@ -1356,17 +1358,10 @@ const DineroApp = (function () {
             ${sectionHead('history', 'Historial de movimientos', `${rows.length}`, '+ Movimiento', 'dv2AddMovement')}
             <div class="dv2-card" style="--dv2-accent:${SECTION_COLORS.history};padding:14px">
                 <div class="dv2-hist-filters">
-                    <div class="dv2-row2">
-                        <select class="dv2-select" id="dv2HFAccount" title="Filtrar por cuenta">${accOpts}</select>
-                        <select class="dv2-select" id="dv2HFType" title="Filtrar por tipo de operación">${typeOpts}</select>
-                    </div>
-                    <div class="dv2-row2">
-                        <select class="dv2-select" id="dv2HFModule" title="Filtrar por módulo o wallet">${modOpts}</select>
+                    <div class="dv2-row3">
                         <select class="dv2-select" id="dv2HFMonth" title="Filtrar por mes">${monthOpts}</select>
-                    </div>
-                    <div class="dv2-row2">
-                        <input class="dv2-input" type="date" id="dv2HFFrom" value="${histFilter.from}" title="Desde">
-                        <input class="dv2-input" type="date" id="dv2HFTo" value="${histFilter.to}" title="Hasta">
+                        <select class="dv2-select" id="dv2HFType" title="Filtrar por tipo de operación">${typeOpts}</select>
+                        <select class="dv2-select" id="dv2HFAccount" title="Filtrar por cuenta">${accOpts}</select>
                     </div>
                 </div>
                 <div class="dv2-hist-list">
@@ -1449,25 +1444,16 @@ const DineroApp = (function () {
             list = list.filter(m => m.accountId === viewFilters.accountId);
         }
         return list
-            .filter(m => histFilter.account === 'all' || m.accountId === histFilter.account)
-            .filter(m => {
+            .map((m, idx) => ({ m, idx, ts: parseDateTs(m.date) }))
+            .filter(({ m }) => histFilter.month === 'all' || String(m.date || '').startsWith(histFilter.month))
+            .filter(({ m }) => {
                 if (histFilter.type === 'all') return true;
                 if (histFilter.type === 'adjustment') return m.type === 'adjustment';
                 return String(m.type || '').startsWith(histFilter.type);
             })
-            .filter(m => {
-                if (histFilter.module === 'all') return true;
-                if (histFilter.module.startsWith('wallet:')) {
-                    const wId = histFilter.module.slice(7);
-                    const wObj = data.wallets.find(x => x.id === wId);
-                    return (m.link && m.link.kind === 'wallet' && m.link.id === wId)
-                        || (inferMovementModule(m) === 'Wallets' && wObj && m.category === wObj.name);
-                }
-                return inferMovementModule(m) === histFilter.module;
-            })
-            .filter(m => histFilter.month === 'all' || String(m.date || '').startsWith(histFilter.month))
-            .filter(m => (!histFilter.from || m.date >= histFilter.from) && (!histFilter.to || m.date <= histFilter.to))
-            .sort((a, b) => b.date.localeCompare(a.date) || (b.id > a.id ? 1 : -1));
+            .filter(({ m }) => histFilter.account === 'all' || m.accountId === histFilter.account)
+            .sort((a, b) => (b.ts - a.ts) || (a.idx - b.idx))
+            .map(({ m }) => m);
     }
 
     /* =========================================================
@@ -1630,10 +1616,7 @@ const DineroApp = (function () {
             const id = e.target && e.target.id;
             if (id === 'dv2HFAccount') { histFilter.account = e.target.value; renderRight(); }
             else if (id === 'dv2HFType') { histFilter.type = e.target.value; renderRight(); }
-            else if (id === 'dv2HFModule') { histFilter.module = e.target.value; renderRight(); }
             else if (id === 'dv2HFMonth') { histFilter.month = e.target.value; renderRight(); }
-            else if (id === 'dv2HFFrom') { histFilter.from = e.target.value; renderRight(); }
-            else if (id === 'dv2HFTo') { histFilter.to = e.target.value; renderRight(); }
         });
     }
 
@@ -2017,7 +2000,6 @@ const DineroApp = (function () {
         const rows = body.querySelectorAll('.dv2-subcat-editor-row');
         const mk = currentMonthKey();
         const existing = item.subcategories || [];
-        const accIndex = buildAccountIndex();
         const result = [];
         rows.forEach(row => {
             const id = row.dataset.subcatId || uid('sub');
@@ -2027,17 +2009,14 @@ const DineroApp = (function () {
             const prev = existing.find(x => x.id === id);
             const iconEl = row.querySelector('[data-edit-icon]');
             const icon = (iconEl && iconEl.dataset.icon) || (prev ? prev.icon : '·');
-            const accSelect = row.querySelector('.sub-account');
-            const subAccId = accSelect ? accSelect.value : (prev ? (prev.accountId || '') : '');
-            const subAccObj = subAccId ? accIndex.byId.get(subAccId) : null;
             const versions = prev ? { ...(prev.versions || {}) } : {};
             versions[mk] = { budgetAmount: budget };
             result.push({
                 id,
                 name,
                 icon,
-                accountId: subAccId,
-                accountName: subAccObj ? subAccObj.name : '',
+                accountId: '',
+                accountName: '',
                 includeInBudget: true,
                 budgetAmount: budget,
                 versions
@@ -2048,24 +2027,15 @@ const DineroApp = (function () {
 
     function subcatEditorHTML(item, isWallet) {
         const subs = item.subcategories || [];
-        const accs = getAccounts();
-        const buildAccSelectHtml = (selectedAccId) => {
-            if (!isWallet) return '';
-            const opts = ['<option value="">Heredar cuenta padre</option>']
-                .concat(accs.map(a => `<option value="${escapeHtml(a.id)}" ${String(a.id) === String(selectedAccId || '') ? 'selected' : ''}>${escapeHtml(a.name)}</option>`))
-                .join('');
-            return `<select class="sub-account" title="Cuenta o tarjeta vinculada (hereda la del Wallet padre si no se especifica)">${opts}</select>`;
-        };
 
         const rows = subs.map(sub => {
             const v = getEffectiveVersion(sub, currentMonthKey());
             const ic = sub.icon || '·';
             return `
-            <div class="dv2-subcat-editor-row ${isWallet ? 'with-acc' : ''}" data-subcat-id="${sub.id}">
+            <div class="dv2-subcat-editor-row" data-subcat-id="${sub.id}">
                 <span class="icon-prev" data-edit-icon="${sub.id}" data-icon="${escapeHtml(ic)}">${renderIcon(ic, 16)}</span>
                 <input class="sub-name" placeholder="Nombre" value="${escapeHtml(sub.name || '')}">
                 <input class="sub-budget" type="number" step="0.01" min="0" placeholder="Presup." value="${Number(v.budgetAmount || 0)}">
-                ${buildAccSelectHtml(sub.accountId)}
                 <button type="button" class="del" title="Eliminar"><i class="fas fa-times"></i></button>
             </div>`;
         }).join('');
@@ -2078,8 +2048,8 @@ const DineroApp = (function () {
             <div id="dv2SubcatList">${rows || `<div style="font-size:12px;color:var(--text-muted);padding:6px 0">Sin ${isWallet ? 'Mini-Wallets' : 'subcategorías'}</div>`}</div>
             <div style="font-size:11px;color:var(--text-muted);margin-top:6px;">
                 💡 ${isWallet
-                    ? 'Cada subcategoría funciona como una Mini-Wallet con su propio presupuesto y cuenta (hereda la del padre si no eliges otra). El total del Wallet se suma automáticamente.'
-                    : 'Si añades subcategorías, el presupuesto del padre pasará a ser la suma automáticamente.'}
+                    ? 'Cada subcategoría funciona como una Mini-Wallet con su propio presupuesto. El total del Wallet se suma automáticamente.'
+                    : 'Si añades subcategorías, el presupuesto del total se sumará automáticamente.'}
             </div>
         </div>`;
     }
@@ -2089,22 +2059,17 @@ const DineroApp = (function () {
         const list = body.querySelector('#dv2SubcatList');
         if (!addBtn || !list) return;
 
-        const accs = getAccounts();
         const notify = () => { if (typeof onChangeCb === 'function') onChangeCb(); };
 
         addBtn.onclick = () => {
             const id = uid('sub');
             const div = document.createElement('div');
-            div.className = 'dv2-subcat-editor-row' + (isWallet ? ' with-acc' : '');
+            div.className = 'dv2-subcat-editor-row';
             div.dataset.subcatId = id;
-            const accHtml = isWallet
-                ? `<select class="sub-account" title="Cuenta o tarjeta vinculada"><option value="">Heredar cuenta padre</option>${accs.map(a => `<option value="${escapeHtml(a.id)}">${escapeHtml(a.name)}</option>`).join('')}</select>`
-                : '';
             div.innerHTML = `
                 <span class="icon-prev" data-edit-icon="${id}" data-icon="·">·</span>
                 <input class="sub-name" placeholder="Nombre" value="">
                 <input class="sub-budget" type="number" step="0.01" min="0" placeholder="Presup." value="0">
-                ${accHtml}
                 <button type="button" class="del" title="Eliminar"><i class="fas fa-times"></i></button>`;
             const empty = list.querySelector('div[style*="color:var(--text-muted)"]');
             if (empty) empty.remove();
@@ -2178,16 +2143,19 @@ const DineroApp = (function () {
             `
             ${f('fw1', 'Icono', emojiPicker('dv2WEmoji', w ? w.emoji : '👛'))}
             ${f('fw2', 'Nombre', inp('dv2WName', { value: w ? w.name : '', placeholder: 'Ej. Utilities' }))}
-            ${f('fwAcc', 'Cuenta principal (por defecto para Mini-Wallets)', sel('dv2WAcc', [{ v: '', l: '— Ninguna —' }].concat(accOpts), w ? w.accountId : ''))}
+            ${f('fwAcc', 'Cuenta', sel('dv2WAcc', [{ v: '', l: '— Ninguna —' }].concat(accOpts), w ? w.accountId : ''))}
 
             <div class="dv2-budget-block">
-                <label class="dv2-budget-switch-row">
-                    <span class="dv2-switch">
-                        <input type="checkbox" id="dv2WInclBudget" ${accIncludes ? 'checked' : ''}>
-                        <span class="dv2-switch-slider"></span>
-                    </span>
-                    <span class="dv2-budget-switch-label">Añadir al Presupuesto</span>
-                </label>
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+                    <label class="dv2-budget-switch-row">
+                        <span class="dv2-switch">
+                            <input type="checkbox" id="dv2WInclBudget" ${accIncludes ? 'checked' : ''}>
+                            <span class="dv2-switch-slider"></span>
+                        </span>
+                        <span class="dv2-budget-switch-label">Añadir al Presupuesto</span>
+                    </label>
+                    ${w ? `<button type="button" class="dv2-mini-btn" id="dv2WVersionsBtn" title="Historial de versiones"><i class="fas fa-clock-rotate-left"></i> Versiones</button>` : ''}
+                </div>
                 <div class="dv2-budget-amount-wrap" id="dv2WBudgetAmtWrap" style="display:${accIncludes ? 'block' : 'none'};">
                     <label class="dv2-budget-amount-label" id="dv2WBudgetAmtLabel">${hasInitialSubs ? 'Presupuesto total (suma automática de Mini-Wallets)' : 'Cantidad a añadir (si es diferente a la habitual)'}</label>
                     <input class="dv2-input" type="number" step="0.01" min="0" id="dv2WBudgetAmt"
@@ -2227,6 +2195,8 @@ const DineroApp = (function () {
 
         bindSubcatEditor(body, true, syncParentBudgetFromSubcats);
         wTgl.addEventListener('change', () => { wWrap.style.display = wTgl.checked ? 'block' : 'none'; });
+        const wVersBtn = body.querySelector('#dv2WVersionsBtn');
+        if (wVersBtn && w) wVersBtn.onclick = () => openVersionsModal(w.id);
 
         body.parentElement.querySelector('#dv2WCancel').onclick = closeModal;
         body.parentElement.querySelector('#dv2WSave').onclick = () => {
@@ -2308,8 +2278,7 @@ const DineroApp = (function () {
                         ${subs.map(s => {
                             const sBal = subWalletBalance(w, s);
                             const sBud = subWalletBudget(s, mk);
-                            const sAcc = resolveSubAccount(w, s, accIndex);
-                            return `<button type="button" class="dv2-miniwallet-pill ${activeSubFilter === s.name ? 'sel' : ''}" data-mw-filter="${escapeHtml(s.name)}" style="--dv2-accent:${w.color}" title="Cuenta: ${escapeHtml(sAcc ? sAcc.name : 'Sin cuenta')} · Presupuesto: ${fmtMoney(sBud)}">
+                            return `<button type="button" class="dv2-miniwallet-pill ${activeSubFilter === s.name ? 'sel' : ''}" data-mw-filter="${escapeHtml(s.name)}" style="--dv2-accent:${w.color}" title="Presupuesto: ${fmtMoney(sBud)}">
                                 ${renderIcon(s.icon || '·', 13)} ${escapeHtml(s.name)} · <span>${fmtMoney(sBal)}</span>
                             </button>`;
                         }).join('')}
@@ -2503,13 +2472,16 @@ const DineroApp = (function () {
             ${f('fdAcc', 'Cuenta', sel('dv2DAcc', [{ v: '', l: '— Sin cuenta —' }].concat(accOpts), d ? d.accountId : ''))}
 
             <div class="dv2-budget-block">
-                <label class="dv2-budget-switch-row">
-                    <span class="dv2-switch">
-                        <input type="checkbox" id="dv2DInclBudget" ${d && d.includeInBudget ? 'checked' : ''}>
-                        <span class="dv2-switch-slider"></span>
-                    </span>
-                    <span class="dv2-budget-switch-label">Añadir al Presupuesto</span>
-                </label>
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+                    <label class="dv2-budget-switch-row">
+                        <span class="dv2-switch">
+                            <input type="checkbox" id="dv2DInclBudget" ${d && d.includeInBudget ? 'checked' : ''}>
+                            <span class="dv2-switch-slider"></span>
+                        </span>
+                        <span class="dv2-budget-switch-label">Añadir al Presupuesto</span>
+                    </label>
+                    ${d ? `<button type="button" class="dv2-mini-btn" id="dv2DVersionsBtn" title="Historial de versiones"><i class="fas fa-clock-rotate-left"></i> Versiones</button>` : ''}
+                </div>
                 <div class="dv2-budget-amount-wrap" id="dv2DBudgetAmtWrap" style="display:${d && d.includeInBudget ? 'block' : 'none'};">
                     <label class="dv2-budget-amount-label">Cantidad (vacío = total deuda)</label>
                     <input class="dv2-input" type="number" step="0.01" min="0" id="dv2DBudgetAmt" value="${d && d.budgetAmount > 0 ? d.budgetAmount : ''}" style="width:100%">
@@ -2546,6 +2518,8 @@ const DineroApp = (function () {
         const dTgl = body.querySelector('#dv2DInclBudget');
         const dWrap = body.querySelector('#dv2DBudgetAmtWrap');
         dTgl.addEventListener('change', () => { dWrap.style.display = dTgl.checked ? 'block' : 'none'; });
+        const dVersBtn = body.querySelector('#dv2DVersionsBtn');
+        if (dVersBtn && d) dVersBtn.onclick = () => openVersionsModal(d.id);
 
         const splitsListEl = body.querySelector('#dv2DSplitsList');
         function renderSplits() {
@@ -2671,11 +2645,15 @@ const DineroApp = (function () {
         const body = openModal(
             `<span class="dv2-badge" style="background:${col}">${renderIcon(d.emoji, 16)}</span> ${escapeHtml(d.name)}`,
             col,
-            `<div class="dv2-wallet-amt" style="color:${col};margin-bottom:6px">${fmtMoney(d.total)}</div>
+            `<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+                <div class="dv2-wallet-amt" style="color:${col}">${fmtMoney(d.total)}</div>
+                <button type="button" class="dv2-history-btn" id="dv2DDVersionsBtn" title="Historial de versiones"><i class="fas fa-clock-rotate-left"></i></button>
+             </div>
              <div class="dv2-progress" style="--dv2-accent:${col}"><div class="dv2-progress-fill" style="width:${pct}%"></div></div>
              <div class="dv2-progress-meta"><span>Cubierto: ${fmtMoney(d.returned)} (${pct}%)</span><span>Restante: ${fmtMoney(Math.max(0, d.total - d.returned))}</span></div>`,
             `<button class="btn btn-secondary" id="dv2DClose">Cerrar</button><button class="btn btn-primary" id="dv2DEdit"><i class="fas fa-pen"></i> Editar</button>`
         );
+        body.querySelector('#dv2DDVersionsBtn').onclick = () => openVersionsModal(d.id);
         body.parentElement.querySelector('#dv2DClose').onclick = closeModal;
         body.parentElement.querySelector('#dv2DEdit').onclick = () => { closeModal(); openDebtModal(d.id); };
     }
@@ -2709,10 +2687,13 @@ const DineroApp = (function () {
             ${f('fl6', 'Próximo recibo', inp('dv2LNext', { type: 'date', value: l ? l.nextDate || '' : todayISO() }))}
             ${f('fl7', 'Cuenta', sel('dv2LAcc', accNames, currentAccName))}
             <div class="dv2-budget-block">
-                <label class="dv2-budget-switch-row">
-                    <span class="dv2-switch"><input type="checkbox" id="dv2LInclBudget" ${l && l.includeInBudget ? 'checked' : ''}><span class="dv2-switch-slider"></span></span>
-                    <span class="dv2-budget-switch-label">Añadir al Presupuesto</span>
-                </label>
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+                    <label class="dv2-budget-switch-row">
+                        <span class="dv2-switch"><input type="checkbox" id="dv2LInclBudget" ${l && l.includeInBudget ? 'checked' : ''}><span class="dv2-switch-slider"></span></span>
+                        <span class="dv2-budget-switch-label">Añadir al Presupuesto</span>
+                    </label>
+                    ${l ? `<button type="button" class="dv2-mini-btn" id="dv2LVersionsBtn" title="Historial de versiones"><i class="fas fa-clock-rotate-left"></i> Versiones</button>` : ''}
+                </div>
                 <div class="dv2-budget-amount-wrap" id="dv2LBudgetAmtWrap" style="display:${l && l.includeInBudget ? 'block' : 'none'};">
                     <label class="dv2-budget-amount-label">Cantidad (vacío = cuota)</label>
                     <input class="dv2-input" type="number" step="0.01" min="0" id="dv2LBudgetAmt" value="${l && l.budgetAmount > 0 ? l.budgetAmount : ''}" style="width:100%">
@@ -2777,6 +2758,8 @@ const DineroApp = (function () {
         const lTgl = body.querySelector('#dv2LInclBudget');
         const lWrap = body.querySelector('#dv2LBudgetAmtWrap');
         lTgl.addEventListener('change', () => { lWrap.style.display = lTgl.checked ? 'block' : 'none'; });
+        const lVersBtn = body.querySelector('#dv2LVersionsBtn');
+        if (lVersBtn && l) lVersBtn.onclick = () => openVersionsModal(l.id);
 
         body.parentElement.querySelector('#dv2LCancel').onclick = closeModal;
         body.parentElement.querySelector('#dv2LSave').onclick = () => {
@@ -2848,7 +2831,10 @@ const DineroApp = (function () {
             `<span class="dv2-badge" style="background:#8b5cf6">${renderIcon(l.emoji, 16)}</span> ${escapeHtml(l.name)} · préstamo`,
             '#8b5cf6',
             `
-            <div class="dv2-wallet-amt" style="color:${done ? 'var(--success)' : 'var(--danger)'};margin-bottom:6px">${done ? '✅ Completado' : fmtMoney(pending) + ' pendientes'}</div>
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+                <div class="dv2-wallet-amt" style="color:${done ? 'var(--success)' : 'var(--danger)'}">${done ? '✅ Completado' : fmtMoney(pending) + ' pendientes'}</div>
+                <button type="button" class="dv2-history-btn" id="dv2LDVersionsBtn" title="Historial de versiones"><i class="fas fa-clock-rotate-left"></i></button>
+            </div>
             <div class="dv2-loan-meta-strip">
                 <span>Cuota mensual: <strong>${fmtMoney(l.installmentAmount)}</strong></span>
                 <span>${done ? 'Finalizado' : `Próximo pago: <strong>${l.nextDate ? fmtDate(l.nextDate) : 'Sin fecha'}</strong>`}</span>
@@ -2866,6 +2852,7 @@ const DineroApp = (function () {
              <button class="btn btn-secondary" id="dv2LClose">Cerrar</button>
              <button class="btn btn-secondary" id="dv2LEdit"><i class="fas fa-pen"></i> Editar</button>`
         );
+        body.querySelector('#dv2LDVersionsBtn').onclick = () => openVersionsModal(l.id);
         body.parentElement.querySelector('#dv2LClose').onclick = closeModal;
         body.parentElement.querySelector('#dv2LEdit').onclick = () => { closeModal(); openLoanModal(l.id); };
         const payBtn = body.parentElement.querySelector('#dv2LPay');
@@ -2908,13 +2895,16 @@ const DineroApp = (function () {
             </div>
 
             <div class="dv2-budget-block">
-                <label class="dv2-budget-switch-row">
-                    <span class="dv2-switch">
-                        <input type="checkbox" id="dv2GInclBudget" ${g && g.includeInBudget ? 'checked' : ''}>
-                        <span class="dv2-switch-slider"></span>
-                    </span>
-                    <span class="dv2-budget-switch-label">Añadir al Presupuesto</span>
-                </label>
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+                    <label class="dv2-budget-switch-row">
+                        <span class="dv2-switch">
+                            <input type="checkbox" id="dv2GInclBudget" ${g && g.includeInBudget ? 'checked' : ''}>
+                            <span class="dv2-switch-slider"></span>
+                        </span>
+                        <span class="dv2-budget-switch-label">Añadir al Presupuesto</span>
+                    </label>
+                    ${g ? `<button type="button" class="dv2-mini-btn" id="dv2GVersionsBtn" title="Historial de versiones"><i class="fas fa-clock-rotate-left"></i> Versiones</button>` : ''}
+                </div>
                 <div class="dv2-budget-amount-wrap" id="dv2GBudgetAmtWrap" style="display:${g && g.includeInBudget ? 'block' : 'none'};">
                     <label class="dv2-budget-amount-label">Cantidad (vacío = aportación)</label>
                     <input class="dv2-input" type="number" step="0.01" min="0" id="dv2GBudgetAmt" value="${g && g.budgetAmount > 0 ? g.budgetAmount : ''}" style="width:100%">
@@ -2940,6 +2930,8 @@ const DineroApp = (function () {
         const gTgl = body.querySelector('#dv2GInclBudget');
         const gWrap = body.querySelector('#dv2GBudgetAmtWrap');
         gTgl.addEventListener('change', () => { gWrap.style.display = gTgl.checked ? 'block' : 'none'; });
+        const gVersBtn = body.querySelector('#dv2GVersionsBtn');
+        if (gVersBtn && g) gVersBtn.onclick = () => openVersionsModal(g.id);
 
         const splitsListEl = body.querySelector('#dv2GSplitsList');
         function renderSplits() {
@@ -3067,7 +3059,10 @@ const DineroApp = (function () {
             `<span class="dv2-badge" style="background:#10b981">${renderIcon(g.emoji, 16)}</span> ${escapeHtml(g.name)} · objetivo`,
             '#10b981',
             `
-            <div class="dv2-wallet-amt" style="color:#10b981;margin-bottom:6px">${fmtMoney(g.saved)}</div>
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+                <div class="dv2-wallet-amt" style="color:#10b981">${fmtMoney(g.saved)}</div>
+                <button type="button" class="dv2-history-btn" id="dv2GDVersionsBtn" title="Historial de versiones"><i class="fas fa-clock-rotate-left"></i></button>
+            </div>
             ${g.target != null ? `
                 <div class="dv2-progress" style="--dv2-accent:#10b981"><div class="dv2-progress-fill" style="width:${pct}%"></div></div>
                 <div class="dv2-progress-meta"><span>Faltan: ${fmtMoney(goalRemaining(g))}</span><span>${pct}%</span></div>` : ''}
@@ -3082,6 +3077,7 @@ const DineroApp = (function () {
              <button class="btn btn-primary" id="dv2GContribAdd"><i class="fas fa-plus"></i> Aportar</button>
              <button class="btn btn-secondary" id="dv2GEdit"><i class="fas fa-pen"></i> Editar</button>`
         );
+        body.querySelector('#dv2GDVersionsBtn').onclick = () => openVersionsModal(g.id);
         body.parentElement.querySelector('#dv2GClose').onclick = closeModal;
         body.parentElement.querySelector('#dv2GEdit').onclick = () => { closeModal(); openGoalModal(g.id); };
         body.parentElement.querySelector('#dv2GContribAdd').onclick = () => { closeModal(); openContributionModal(g.id); };
@@ -3165,13 +3161,16 @@ const DineroApp = (function () {
             </div>
 
             <div class="dv2-budget-block">
-                <label class="dv2-budget-switch-row">
-                    <span class="dv2-switch">
-                        <input type="checkbox" id="dv2RInclBudget" ${r && r.includeInBudget ? 'checked' : ''}>
-                        <span class="dv2-switch-slider"></span>
-                    </span>
-                    <span class="dv2-budget-switch-label">Añadir al Presupuesto</span>
-                </label>
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+                    <label class="dv2-budget-switch-row">
+                        <span class="dv2-switch">
+                            <input type="checkbox" id="dv2RInclBudget" ${r && r.includeInBudget ? 'checked' : ''}>
+                            <span class="dv2-switch-slider"></span>
+                        </span>
+                        <span class="dv2-budget-switch-label">Añadir al Presupuesto</span>
+                    </label>
+                    ${r ? `<button type="button" class="dv2-mini-btn" id="dv2RVersionsBtn" title="Historial de versiones"><i class="fas fa-clock-rotate-left"></i> Versiones</button>` : ''}
+                </div>
                 <div class="dv2-budget-amount-wrap" id="dv2RBudgetAmtWrap" style="display:${r && r.includeInBudget ? 'block' : 'none'};">
                     <label class="dv2-budget-amount-label">Cantidad (vacío = importe del pago)</label>
                     <input class="dv2-input" type="number" step="0.01" min="0" id="dv2RBudgetAmt" value="${r && r.budgetAmount > 0 ? r.budgetAmount : ''}" style="width:100%">
@@ -3196,6 +3195,8 @@ const DineroApp = (function () {
         const rTgl = body.querySelector('#dv2RInclBudget');
         const rWrap = body.querySelector('#dv2RBudgetAmtWrap');
         rTgl.addEventListener('change', () => { rWrap.style.display = rTgl.checked ? 'block' : 'none'; });
+        const rVersBtn = body.querySelector('#dv2RVersionsBtn');
+        if (rVersBtn && r) rVersBtn.onclick = () => openVersionsModal(r.id);
 
         body.parentElement.querySelector('#dv2RCancel').onclick = closeModal;
         body.parentElement.querySelector('#dv2RSave').onclick = () => {
@@ -3260,12 +3261,16 @@ const DineroApp = (function () {
         const body = openModal(
             `<span class="dv2-badge" style="background:#0ea5e9">${renderIcon(r.emoji, 16)}</span> ${escapeHtml(r.name)}`,
             '#0ea5e9',
-            `<div class="dv2-wallet-amt" style="color:#0ea5e9;margin-bottom:6px">${fmtMoney(r.amount)} <span style="font-size:13px;color:var(--text-muted)">/ ${String(periodLabel(r.period)).toLowerCase()}</span></div>
+            `<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+                <div class="dv2-wallet-amt" style="color:#0ea5e9">${fmtMoney(r.amount)} <span style="font-size:13px;color:var(--text-muted)">/ ${String(periodLabel(r.period)).toLowerCase()}</span></div>
+                <button type="button" class="dv2-history-btn" id="dv2RDVersionsBtn" title="Historial de versiones"><i class="fas fa-clock-rotate-left"></i></button>
+             </div>
              <div style="font-size:11px;font-weight:800;text-transform:uppercase;letter-spacing:.4px;color:var(--text-muted);margin:12px 0 6px">Historial (${movs.length})</div>
              ${movs.slice(0, 20).map(h => `<div class="dv2-mov-line"><span class="dv2-mov-date">${fmtDate(h.date)}</span><span style="flex:1">${escapeHtml(h.note || 'Cobro')}</span><span class="dv2-neg">−${fmtMoney(Math.abs(h.amount))}</span></div>`).join('') || '<div class="dv2-empty">Sin historial</div>'}`,
             `<button class="btn btn-secondary" id="dv2RClose">Cerrar</button>
              <button class="btn btn-primary" id="dv2REdit"><i class="fas fa-pen"></i> Editar</button>`
         );
+        body.querySelector('#dv2RDVersionsBtn').onclick = () => openVersionsModal(r.id);
         body.parentElement.querySelector('#dv2RClose').onclick = closeModal;
         body.parentElement.querySelector('#dv2REdit').onclick = () => { closeModal(); openRecurringModal(r.id); };
     }
