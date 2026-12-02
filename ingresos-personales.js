@@ -12,6 +12,8 @@
        de Ahorro (cuenta inversión/ahorro) y Viajes (fondo viajes).
      · Sustituidos todos los confirm() nativos por modal propio.
      · Conectado a DataService (Cloud Firestore) manteniendo todas las funciones.
+     · Selector visual de meses (01 Ene - 12 Dic) en configuración de pagas extra
+       validado según el número de pagas anuales.
    ============================================================================= */
 const IngresosModulo = (function () {
     'use strict';
@@ -35,6 +37,7 @@ const IngresosModulo = (function () {
     const fmtEur = n => num(n, 0).toLocaleString('es-ES', { style: 'currency', currency: 'EUR' });
     const fmtPct = n => `${round2(num(n, 0))}%`;
     const MONTHS = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic'];
+    const MONTHS_FULL = ['Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio', 'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'];
 
     function monthLabel(mk, short = false) {
         const [y, m] = String(mk).split('-').map(Number);
@@ -51,6 +54,120 @@ const IngresosModulo = (function () {
         if (window.App && typeof App.showToast === 'function') {
             App.showToast(msg, type || 'info');
         }
+    }
+
+    function ensurePickerStyles() {
+        const styleId = 'ip-extra-month-picker-styles';
+        const css = `
+            .ip-month-picker-head {
+                display: flex;
+                align-items: center;
+                justify-content: space-between;
+                gap: 8px;
+                margin-bottom: 8px;
+            }
+            .ip-month-counter {
+                font-size: 11px;
+                font-weight: 700;
+                padding: 2px 8px;
+                border-radius: 999px;
+                background: var(--bg);
+                border: 1px solid var(--border);
+                color: var(--text-secondary);
+            }
+            .ip-month-counter.ok {
+                background: rgba(16, 185, 129, 0.12);
+                border-color: rgba(16, 185, 129, 0.35);
+                color: var(--success, #10b981);
+            }
+            .ip-month-counter.warn {
+                background: rgba(245, 158, 11, 0.12);
+                border-color: rgba(245, 158, 11, 0.35);
+                color: var(--warning, #d97706);
+            }
+            .ip-month-counter.err {
+                background: rgba(239, 68, 68, 0.12);
+                border-color: rgba(239, 68, 68, 0.35);
+                color: var(--danger, #ef4444);
+            }
+            .ip-month-grid {
+                display: grid;
+                grid-template-columns: repeat(4, 1fr);
+                gap: 7px;
+            }
+            .ip-month-btn {
+                display: flex;
+                flex-direction: column;
+                align-items: center;
+                justify-content: center;
+                gap: 2px;
+                padding: 8px 4px;
+                border-radius: 10px;
+                border: 1.5px solid var(--border);
+                background: var(--bg);
+                color: var(--text);
+                cursor: pointer;
+                transition: all 0.15s ease;
+                user-select: none;
+            }
+            .ip-month-btn:hover:not(.disabled) {
+                border-color: var(--primary, #2563eb);
+                transform: translateY(-1px);
+            }
+            .ip-month-btn.selected {
+                background: var(--primary, #2563eb);
+                border-color: var(--primary, #2563eb);
+                color: #ffffff;
+                box-shadow: 0 2px 8px rgba(37, 99, 235, 0.25);
+            }
+            .ip-month-btn.disabled {
+                opacity: 0.45;
+                cursor: not-allowed;
+            }
+            .ip-month-btn-num {
+                font-size: 10px;
+                font-weight: 700;
+                opacity: 0.72;
+                line-height: 1;
+            }
+            .ip-month-btn.selected .ip-month-btn-num {
+                opacity: 0.9;
+            }
+            .ip-month-btn-name {
+                font-size: 12.5px;
+                font-weight: 700;
+                line-height: 1.1;
+            }
+            .ip-month-hint {
+                margin-top: 7px;
+                font-size: 11.5px;
+                color: var(--text-muted);
+                line-height: 1.35;
+            }
+            .ip-month-error {
+                margin-top: 7px;
+                font-size: 11.5px;
+                font-weight: 600;
+                color: var(--danger, #ef4444);
+                background: rgba(239, 68, 68, 0.08);
+                border: 1px solid rgba(239, 68, 68, 0.25);
+                padding: 6px 10px;
+                border-radius: 8px;
+                display: none;
+            }
+            .ip-month-error.visible {
+                display: block;
+            }
+        `;
+        if (window.App && typeof App.injectStylesheet === 'function') {
+            App.injectStylesheet(styleId, css);
+            return;
+        }
+        if (document.getElementById(styleId)) return;
+        const st = document.createElement('style');
+        st.id = styleId;
+        st.textContent = css;
+        document.head.appendChild(st);
     }
 
     /* ========================== PERSONAS Y CUENTAS COMUNES ========================== */
@@ -1518,16 +1635,47 @@ const IngresosModulo = (function () {
     }
 
     function openExtraConfigModal(pid) {
+        ensurePickerStyles();
         const p = state.profiles[pid] || defaultProfile();
-        const datesStr = (p.extraDates || []).join(', ');
+        const pays = Math.max(12, int(p.paysPerYear, 12));
+        const expectedExtras = Math.max(0, pays - 12);
+
+        const selectedSet = new Set(
+            (p.extraDates || [])
+                .map(s => String(s).trim().padStart(2, '0'))
+                .filter(s => /^(0[1-9]|1[0-2])$/.test(s))
+        );
+
         closeModal();
         modalRoot = document.createElement('div');
         modalRoot.className = 'ip-modal-overlay active';
+
+        const monthButtonsHtml = MONTHS.map((shortName, idx) => {
+            const mm = String(idx + 1).padStart(2, '0');
+            const isSel = selectedSet.has(mm);
+            const isDisabled = expectedExtras === 0;
+            return `<button type="button"
+                class="ip-month-btn ${isSel ? 'selected' : ''} ${isDisabled ? 'disabled' : ''}"
+                data-action="toggle-extra-month"
+                data-month="${mm}"
+                title="${MONTHS_FULL[idx]} (${mm})">
+                <span class="ip-month-btn-num">${mm}</span>
+                <span class="ip-month-btn-name">${shortName}</span>
+            </button>`;
+        }).join('');
+
         modalRoot.innerHTML = `<div class="ip-modal">
             <div class="ip-modal-header"><h3 class="ip-modal-title">Configurar Pagas Extra</h3><button class="ip-modal-close" data-action="close-modal">×</button></div>
             <div class="ip-modal-body">
-                <div class="ip-input-group"><label class="ip-input-label">Fechas de Cobro (Mes)</label>
-                    <input class="ip-input" id="exDates" value="${datesStr}" placeholder="Ej. 03, 06, 12"></div>
+                <div class="ip-input-group">
+                    <div class="ip-month-picker-head">
+                        <label class="ip-input-label" style="margin:0;">Meses de Cobro</label>
+                        <span class="ip-month-counter" id="exMonthCounter"></span>
+                    </div>
+                    <div class="ip-month-grid" id="exMonthGrid">${monthButtonsHtml}</div>
+                    <div class="ip-month-hint" id="exMonthHint"></div>
+                    <div class="ip-month-error" id="exMonthError"></div>
+                </div>
                 <div class="ip-input-group"><label class="ip-input-label">Día de pago habitual</label>
                     <input class="ip-input" id="exPayDay" type="number" min="1" max="31" value="${p.extraPayDay || 15}"></div>
                 <div class="ip-input-group"><label class="ip-input-label">Fecha de entrada a la empresa</label>
@@ -1541,15 +1689,99 @@ const IngresosModulo = (function () {
             </div>
         </div>`;
         document.body.appendChild(modalRoot);
+
+        const counterEl = modalRoot.querySelector('#exMonthCounter');
+        const hintEl = modalRoot.querySelector('#exMonthHint');
+        const errorEl = modalRoot.querySelector('#exMonthError');
+
+        function showInlineError(msg) {
+            if (!errorEl) return;
+            if (!msg) {
+                errorEl.textContent = '';
+                errorEl.classList.remove('visible');
+            } else {
+                errorEl.textContent = msg;
+                errorEl.classList.add('visible');
+            }
+        }
+
+        function refreshMonthPickerUI() {
+            const count = selectedSet.size;
+            modalRoot.querySelectorAll('.ip-month-btn').forEach(btn => {
+                const mm = btn.dataset.month;
+                btn.classList.toggle('selected', selectedSet.has(mm));
+                btn.classList.toggle('disabled', expectedExtras === 0);
+            });
+
+            if (expectedExtras === 0) {
+                counterEl.className = 'ip-month-counter';
+                counterEl.textContent = '0 pagas extra (12 pagas)';
+                hintEl.textContent = 'Con 12 pagas anuales no hay pagas extraordinarias separadas. Si tienes pagas extra, cambia primero el Nº de Pagas a 14, 15 o 16.';
+                return;
+            }
+
+            if (count === expectedExtras) {
+                counterEl.className = 'ip-month-counter ok';
+                counterEl.textContent = `✓ ${count} / ${expectedExtras} ${expectedExtras === 1 ? 'mes' : 'meses'}`;
+            } else if (count > expectedExtras) {
+                counterEl.className = 'ip-month-counter err';
+                counterEl.textContent = `${count} / ${expectedExtras} (sobra ${count - expectedExtras})`;
+            } else {
+                counterEl.className = 'ip-month-counter warn';
+                counterEl.textContent = `${count} / ${expectedExtras} ${expectedExtras === 1 ? 'mes' : 'meses'}`;
+            }
+
+            const sortedNames = Array.from(selectedSet)
+                .sort()
+                .map(mm => `${MONTHS_FULL[parseInt(mm, 10) - 1]} (${mm})`);
+
+            hintEl.textContent = sortedNames.length
+                ? `Nómina de ${pays} pagas (${expectedExtras} extra): ${sortedNames.join(', ')}.`
+                : `Nómina de ${pays} pagas: selecciona ${expectedExtras} ${expectedExtras === 1 ? 'mes' : 'meses'} de cobro.`;
+        }
+
+        refreshMonthPickerUI();
+
         modalRoot.addEventListener('click', e => {
-            if (e.target === modalRoot || e.target.closest('[data-action="close-modal"]')) closeModal();
+            if (e.target === modalRoot || e.target.closest('[data-action="close-modal"]')) {
+                closeModal();
+                return;
+            }
+
+            const monthBtn = e.target.closest('[data-action="toggle-extra-month"]');
+            if (monthBtn) {
+                if (expectedExtras === 0) {
+                    showInlineError('Con 12 pagas no hay pagas extra. Selecciona 14, 15 o 16 pagas en la ficha de nómina.');
+                    return;
+                }
+                const mm = monthBtn.dataset.month;
+                if (selectedSet.has(mm)) {
+                    selectedSet.delete(mm);
+                    showInlineError('');
+                } else {
+                    if (selectedSet.size >= expectedExtras) {
+                        showInlineError(`Para ${pays} pagas solo puedes elegir ${expectedExtras} ${expectedExtras === 1 ? 'mes' : 'meses'}. Desmarca uno antes de seleccionar otro.`);
+                        return;
+                    }
+                    selectedSet.add(mm);
+                    showInlineError('');
+                }
+                refreshMonthPickerUI();
+                return;
+            }
+
             if (e.target.closest('[data-action="save-extra-config"]')) {
-                const str = modalRoot.querySelector('#exDates').value;
-                p.extraDates = str.split(',').map(s => s.trim().padStart(2, '0')).filter(s => /^\d{2}$/.test(s));
+                if (expectedExtras > 0 && selectedSet.size !== expectedExtras) {
+                    showInlineError(`Debes seleccionar exactamente ${expectedExtras} ${expectedExtras === 1 ? 'mes' : 'meses'} de cobro para ${pays} pagas (actualmente tienes ${selectedSet.size}).`);
+                    return;
+                }
+                p.extraDates = expectedExtras === 0 ? [] : Array.from(selectedSet).sort();
                 p.accrualPeriod = modalRoot.querySelector('#exAccrual').value;
                 p.extraPayDay = Math.max(1, Math.min(31, int(modalRoot.querySelector('#exPayDay').value, 15)));
                 p.joinDate = modalRoot.querySelector('#exJoinDate').value || '2020-01-01';
-                closeModal(); notify({ reason: 'extra-config' }); render();
+                closeModal();
+                notify({ reason: 'extra-config' });
+                render();
             }
         });
     }
