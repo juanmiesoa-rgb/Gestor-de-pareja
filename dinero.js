@@ -1,14 +1,31 @@
 /* =============================================================================
-   DINERO.JS · v4.1 — Módulo con versiones mensuales, subcategorías, filtros
-   y reinicio mensual de wallets + Troceo de Deudas/Objetivos + Logs
+   DINERO.JS · v4.2 — Módulo de gestión de dinero personal
+   - Versiones mensuales, subcategorías, filtros globales y por estado
+   - Reinicio mensual automático de wallets vinculados a presupuesto
+   - Troceo de Deudas y Objetivos + Integración completa con Presupuesto
    ============================================================================= */
 const DineroApp = (function () {
     'use strict';
 
     /* =========================================================
-       UTILIDADES DE FECHA
+       FORMATEADORES CACHEADOS (Rendimiento)
        ========================================================= */
-    function todayISO() { return new Date().toISOString().slice(0, 10); }
+    const FMT_EUR = new Intl.NumberFormat('es-ES', { style: 'currency', currency: 'EUR' });
+    const FMT_USD = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' });
+    const FMT_DATE = new Intl.DateTimeFormat('es-ES', { day: '2-digit', month: 'short', year: 'numeric' });
+    const MONTH_NAMES = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic'];
+
+    /* =========================================================
+       UTILIDADES DE FECHA, FORMATO Y HELPERS
+       ========================================================= */
+    function toISO(d) {
+        const p = x => String(x).padStart(2, '0');
+        return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+    }
+    /* Usa hora local para evitar desfases entre 00:00 y 02:00 UTC */
+    function todayISO() {
+        return toISO(new Date());
+    }
     function currentMonthKey() {
         const d = new Date();
         return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0');
@@ -18,9 +35,10 @@ const DineroApp = (function () {
         d.setDate(d.getDate() + n);
         return toISO(d);
     }
-    function toISO(d) {
-        const p = x => String(x).padStart(2, '0');
-        return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+    function addMonths(iso, n) {
+        const d = new Date((iso || todayISO()) + 'T00:00:00');
+        d.setMonth(d.getMonth() + n);
+        return toISO(d);
     }
     function daysFromToday(iso) {
         if (!iso) return Infinity;
@@ -32,37 +50,35 @@ const DineroApp = (function () {
         if (!iso) return '—';
         const d = new Date(iso + 'T00:00:00');
         if (isNaN(d.getTime())) return iso;
-        return new Intl.DateTimeFormat('es-ES', { day: '2-digit', month: 'short', year: 'numeric' }).format(d);
+        return FMT_DATE.format(d);
     }
     function fmtMoney(n) {
-        return new Intl.NumberFormat('es-ES', { style: 'currency', currency: 'EUR' }).format(n == null ? 0 : n);
+        return FMT_EUR.format(n == null ? 0 : n);
     }
     function fmtAmount(n, currency) {
-        const cur = currency === 'USD' ? 'USD' : 'EUR';
-        return new Intl.NumberFormat(cur === 'USD' ? 'en-US' : 'es-ES', { style: 'currency', currency: cur }).format(n == null ? 0 : n);
+        const val = n == null ? 0 : n;
+        return currency === 'USD' ? FMT_USD.format(val) : FMT_EUR.format(val);
     }
     function fmtMonth(mk) {
         if (!mk) return '';
         const [y, m] = String(mk).split('-').map(Number);
         if (!y || !m) return mk;
-        const months = ['Ene','Feb','Mar','Abr','May','Jun','Jul','Ago','Sep','Oct','Nov','Dic'];
-        return months[m - 1] + ' ' + y;
+        return (MONTH_NAMES[m - 1] || m) + ' ' + y;
     }
     function escapeHtml(str) {
         if (str === null || str === undefined) return '';
-        return String(str).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+        return String(str).replace(/[&<>"']/g, c => ({
+            '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+        }[c]));
     }
     function uid(prefix) {
         return prefix + '-' + Date.now().toString(36) + '-' + Math.floor(Math.random() * 1e4).toString(36);
     }
-    function round2(n) { return Math.round(n * 100) / 100; }
-    function addMonths(iso, n) {
-        const d = new Date(iso + 'T00:00:00');
-        d.setMonth(d.getMonth() + n);
-        return toISO(d);
+    function round2(n) {
+        return Math.round((Number(n) || 0) * 100) / 100;
     }
 
-    /* Icono: emoji o URL */
+    /* Renderizado seguro de icono: emoji o URL de imagen */
     function renderIcon(value, size) {
         if (value == null || value === '') return '';
         const s = String(value).trim();
@@ -108,19 +124,18 @@ const DineroApp = (function () {
         if (!parsed.settings) parsed.settings = { horizonDays: 7 };
         if (!parsed.lastWalletResetMonth) parsed.lastWalletResetMonth = '';
 
-        ['commitments','wallets','debts','loans','goals','recurring','movements'].forEach(k => {
+        ['commitments', 'wallets', 'debts', 'loans', 'goals', 'recurring', 'movements'].forEach(k => {
             if (!Array.isArray(parsed[k])) parsed[k] = [];
         });
 
-        /* Asegurar versiones y subcategorías en todos los items */
-        ['wallets','debts','loans','goals','recurring'].forEach(k => {
+        /* Normalizar versiones, subcategorías y troceos en todos los items */
+        ['wallets', 'debts', 'loans', 'goals', 'recurring'].forEach(k => {
             (parsed[k] || []).forEach(item => {
                 if (!item.versions || typeof item.versions !== 'object') item.versions = {};
                 if (!Array.isArray(item.subcategories)) item.subcategories = [];
                 if (!Array.isArray(item.plannedSplits)) item.plannedSplits = [];
                 if (typeof item.includeInBudget !== 'boolean') item.includeInBudget = false;
                 if (typeof item.budgetAmount !== 'number') item.budgetAmount = 0;
-                /* Subcategorías: asegurar versions */
                 item.subcategories.forEach(sub => {
                     if (!sub.versions || typeof sub.versions !== 'object') sub.versions = {};
                     if (typeof sub.budgetAmount !== 'number') sub.budgetAmount = 0;
@@ -140,15 +155,54 @@ const DineroApp = (function () {
         }
         return parsed;
     }
-    function saveData() { App.saveStored('finanzas_dinero_v2', data); }
+
+    function saveData() {
+        App.saveStored('finanzas_dinero_v2', data);
+    }
 
     let data = loadData();
     let containerEl = null;
-    const expanded = { loans: new Set(), goals: new Set(), recurring: new Set(), wallets: new Set(), debts: new Set() };
 
     function getAccounts() {
         if (!App.data.accounts) App.data.accounts = [];
         return App.data.accounts;
+    }
+
+    /* Índice rápido de cuentas para búsquedas O(1) */
+    function buildAccountIndex() {
+        const byId = new Map();
+        const byName = new Map();
+        const list = getAccounts();
+        list.forEach(a => {
+            if (a.id) byId.set(a.id, a);
+            if (a.name) byName.set(String(a.name).trim().toLowerCase(), a);
+        });
+        return { list, byId, byName };
+    }
+
+    /* Resuelve la cuenta asociada a cualquier entidad (por accountId o accountName) */
+    function resolveAccount(item, accIndex) {
+        if (!item) return null;
+        const idx = accIndex || buildAccountIndex();
+        if (item.accountId && idx.byId.has(item.accountId)) {
+            return idx.byId.get(item.accountId);
+        }
+        if (item.accountName) {
+            const needle = String(item.accountName).trim().toLowerCase();
+            if (idx.byName.has(needle)) return idx.byName.get(needle);
+            const firstWord = needle.split(' ')[0];
+            if (firstWord) {
+                return idx.list.find(a => String(a.name || '').toLowerCase().includes(firstWord)) || null;
+            }
+        }
+        return null;
+    }
+
+    function getAccountName(item, accIndex) {
+        const acc = resolveAccount(item, accIndex);
+        if (acc) return acc.name;
+        if (item && item.accountName) return item.accountName;
+        return 'Sin cuenta';
     }
 
     /* =========================================================
@@ -170,32 +224,32 @@ const DineroApp = (function () {
         if (viewFilters.budgetStatus === 'excluded') return item.includeInBudget !== true;
         return true;
     }
-    function passesAccountFilter(item) {
+
+    function passesAccountFilter(item, accIndex) {
         if (viewFilters.accountId === 'all') return true;
-        if (item.accountId === viewFilters.accountId) return true;
-        if (item.accountName) {
-            const acc = getAccounts().find(a => a.id === viewFilters.accountId);
-            if (acc && String(acc.name).toLowerCase() === String(item.accountName).toLowerCase()) return true;
-        }
-        return false;
+        const acc = resolveAccount(item, accIndex);
+        return !!(acc && acc.id === viewFilters.accountId);
     }
-    function passesAllFilters(item) {
-        return passesBudgetFilter(item) && passesAccountFilter(item);
+
+    function passesAllFilters(item, accIndex) {
+        return passesBudgetFilter(item) && passesAccountFilter(item, accIndex);
     }
 
     function goalIsDateActive(g) {
         if (g.target != null && g.target > 0 && g.saved >= g.target) return false;
         return !!(g.nextDate && g.frequency !== 'none');
     }
-    function goalMatchesFilter(g) {
-        if (!passesAllFilters(g)) return false;
+
+    function goalMatchesFilter(g, accIndex) {
+        if (!passesAllFilters(g, accIndex)) return false;
         const done = g.target != null && g.target > 0 && g.saved >= g.target;
         if (viewFilters.goalStatus === 'dateActive') return goalIsDateActive(g);
         if (viewFilters.goalStatus === 'done') return done;
         return true;
     }
-    function recurringMatchesFilter(r) {
-        if (!passesAllFilters(r)) return false;
+
+    function recurringMatchesFilter(r, accIndex) {
+        if (!passesAllFilters(r, accIndex)) return false;
         if (viewFilters.recurringStatus === 'active') return !!r.active;
         if (viewFilters.recurringStatus === 'paused') return !r.active;
         return true;
@@ -205,7 +259,6 @@ const DineroApp = (function () {
        TIPO DE CAMBIO
        ========================================================= */
     let eurUsdRate = FALLBACK_EUR_USD;
-    let fxUpdatedAt = null;
     function loadFxRate() {
         try {
             fetch('https://open.er-api.com/v6/latest/EUR')
@@ -213,7 +266,6 @@ const DineroApp = (function () {
                 .then(j => {
                     if (j && j.rates && typeof j.rates.USD === 'number') {
                         eurUsdRate = j.rates.USD;
-                        fxUpdatedAt = j.date || toISO(new Date());
                         if (containerEl) renderAll();
                     }
                 })
@@ -272,57 +324,109 @@ const DineroApp = (function () {
         }
         return getAccounts().reduce((s, a) => s + (Number(a.balance) || 0), 0);
     }
+
     function pendingCommitments() {
         const list = [];
-        const today = new Date().toISOString().slice(0, 10);
-        data.commitments.filter(c => !c.executed).forEach(c => list.push({ ...c, source: 'commitment' }));
-        data.debts.filter(d => d.returned < d.total && d.includeInBudget !== false).forEach(d =>
-            list.push({ id: d.id, name: d.name, amount: d.total - d.returned, dueDate: d.dueDate || '2099-12-31', source: 'debt' })
-        );
-        data.loans.filter(l => l.paidCount < l.installments).forEach(l =>
-            list.push({ id: l.id, name: 'Cuota ' + l.name, amount: l.installmentAmount, dueDate: l.nextDate || '2099-12-31', source: 'loan' })
-        );
-        data.recurring.filter(r => r.active).forEach(r =>
-            list.push({ id: r.id, name: r.name, amount: r.amount, dueDate: r.nextDate || '2099-12-31', source: 'recurring' })
-        );
-        data.goals.filter(g => g.nextDate && g.frequency !== 'none').forEach(g =>
-            list.push({ id: g.id, name: 'Ahorro ' + g.name, amount: g.contribution, dueDate: g.nextDate, source: 'goal' })
-        );
-        (App.data.expenses || []).filter(e => (e.status === 'previsto' || e.status === 'pendiente') && e.date >= today).forEach(e =>
-            list.push({ id: e.id, name: e.concept, amount: e.amount, dueDate: e.date, source: 'budget' })
-        );
+        const today = todayISO();
+        const accIndex = buildAccountIndex();
+
+        data.commitments.filter(c => !c.executed).forEach(c => {
+            list.push({ ...c, accountId: c.accountId || null, source: 'commitment' });
+        });
+
+        data.debts.filter(d => d.returned < d.total && d.includeInBudget !== false).forEach(d => {
+            const acc = resolveAccount(d, accIndex);
+            list.push({
+                id: d.id, name: d.name, amount: round2(d.total - d.returned),
+                dueDate: d.dueDate || '2099-12-31',
+                accountId: acc ? acc.id : (d.accountId || null),
+                source: 'debt'
+            });
+        });
+
+        data.loans.filter(l => l.paidCount < l.installments).forEach(l => {
+            const acc = resolveAccount(l, accIndex);
+            list.push({
+                id: l.id, name: 'Cuota ' + l.name, amount: l.installmentAmount,
+                dueDate: l.nextDate || '2099-12-31',
+                accountId: acc ? acc.id : (l.accountId || null),
+                source: 'loan'
+            });
+        });
+
+        data.recurring.filter(r => r.active).forEach(r => {
+            const acc = resolveAccount(r, accIndex);
+            list.push({
+                id: r.id, name: r.name, amount: r.amount,
+                dueDate: r.nextDate || '2099-12-31',
+                accountId: acc ? acc.id : (r.accountId || null),
+                source: 'recurring'
+            });
+        });
+
+        data.goals.filter(g => g.nextDate && g.frequency !== 'none').forEach(g => {
+            const acc = resolveAccount(g, accIndex);
+            list.push({
+                id: g.id, name: 'Ahorro ' + g.name, amount: g.contribution,
+                dueDate: g.nextDate,
+                accountId: acc ? acc.id : (g.accountId || null),
+                source: 'goal'
+            });
+        });
+
+        (App.data.expenses || []).filter(e => (e.status === 'previsto' || e.status === 'pendiente') && e.date >= today).forEach(e => {
+            list.push({
+                id: e.id, name: e.concept, amount: e.amount,
+                dueDate: e.date,
+                accountId: e.accountId || null,
+                source: 'budget'
+            });
+        });
+
         return list;
     }
+
     function commitmentsWithin(days) {
         return pendingCommitments().filter(c => {
             const d = daysFromToday(c.dueDate);
             return d >= 0 && d <= days;
         });
     }
+
     function availableNow(accountId) {
         let commitments = commitmentsWithin(data.settings.horizonDays);
         if (accountId && accountId !== 'all') {
-            commitments = commitments.filter(c => c.accountId === accountId || (c.source === 'commitment' && c.accountId === accountId));
+            commitments = commitments.filter(c => c.accountId === accountId);
         }
-        return realBalance(accountId) - commitments.reduce((s, c) => s + c.amount, 0);
+        return round2(realBalance(accountId) - commitments.reduce((s, c) => s + (Number(c.amount) || 0), 0));
     }
+
     function availableGlobal(accountId) {
         let commitments = pendingCommitments();
         if (accountId && accountId !== 'all') {
             commitments = commitments.filter(c => c.accountId === accountId);
         }
-        return realBalance(accountId) - commitments.reduce((s, c) => s + c.amount, 0);
+        return round2(realBalance(accountId) - commitments.reduce((s, c) => s + (Number(c.amount) || 0), 0));
     }
+
     function walletBalance(w) {
-        return w.movements.reduce((s, m) => s + (m.type === 'out' ? -m.amount : m.amount), 0);
+        return round2((w.movements || []).reduce((s, m) => s + (m.type === 'out' ? -m.amount : m.amount), 0));
     }
+
     function debtStatus(d) {
         if (d.returned >= d.total) return 'done';
         if (d.returned > 0) return 'partial';
         return 'pending';
     }
-    function loanPending(l) { return (l.installments - l.paidCount) * l.installmentAmount; }
-    function goalRemaining(g) { return g.target == null ? null : Math.max(0, g.target - g.saved); }
+
+    function loanPending(l) {
+        return round2((l.installments - l.paidCount) * l.installmentAmount);
+    }
+
+    function goalRemaining(g) {
+        return g.target == null ? null : Math.max(0, round2(g.target - g.saved));
+    }
+
     function goalFinishDate(g) {
         if (g.target == null || !g.contribution || g.frequency === 'none') return null;
         const remaining = goalRemaining(g);
@@ -331,18 +435,28 @@ const DineroApp = (function () {
         const months = Math.ceil(remaining / (g.contribution * stepsPerMonth));
         return fmtDate(addMonths(g.nextDate || todayISO(), months - 1));
     }
+
     function periodLabel(p) {
-        return { weekly: 'Semanal', biweekly: 'Quincenal', monthly: 'Mensual', quarterly: 'Trimestral', semiannual: 'Semestral', annual: 'Anual' }[p] || p;
+        return {
+            weekly: 'Semanal', biweekly: 'Quincenal', monthly: 'Mensual',
+            quarterly: 'Trimestral', semiannual: 'Semestral', annual: 'Anual'
+        }[p] || p;
     }
+
     function walletSpentThisMonth(w) {
         const mk = currentMonthKey();
-        return (w.movements || []).filter(m => m.type === 'out' && String(m.date || '').startsWith(mk)).reduce((s, m) => s + Number(m.amount || 0), 0);
+        return round2((w.movements || [])
+            .filter(m => m.type === 'out' && String(m.date || '').startsWith(mk))
+            .reduce((s, m) => s + Number(m.amount || 0), 0));
     }
 
-    const SECTION_COLORS = { summary: '#2563eb', wallets: '#f59e0b', debts: '#ef4444', loans: '#8b5cf6', goals: '#10b981', recurring: '#0ea5e9', history: '#64748b' };
+    const SECTION_COLORS = {
+        summary: '#2563eb', wallets: '#f59e0b', debts: '#ef4444',
+        loans: '#8b5cf6', goals: '#10b981', recurring: '#0ea5e9', history: '#64748b'
+    };
 
     /* =========================================================
-       CSS (Sin cambios)
+       CSS DEL MÓDULO
        ========================================================= */
     function moduleCSS() { return `
         .dv2-wrap { display: grid; grid-template-columns: minmax(0, 68fr) minmax(0, 32fr); gap: 22px; align-items: start; }
@@ -451,7 +565,7 @@ const DineroApp = (function () {
         .dv2-vers-table .col-month { font-weight: 800; width: 90px; }
         .dv2-vers-table .col-budget { width: 100px; font-weight: 700; font-variant-numeric: tabular-nums; }
         .dv2-vers-table .col-subs { font-size: 11px; color: var(--text-secondary); }
-        .dv2-vers-table .col-actions { width: 60px; text-align: right; }
+        .dv2-vers-table .col-actions { width: 70px; text-align: right; }
         .dv2-switch { position: relative; width: 40px; height: 22px; flex: none; display: inline-block; }
         .dv2-switch input { opacity: 0; width: 0; height: 0; position: absolute; }
         .dv2-switch-slider { position: absolute; inset: 0; border-radius: 999px; background: rgba(148,163,184,.45); transition: background .15s ease; }
@@ -468,7 +582,7 @@ const DineroApp = (function () {
         .dv2-subcat-editor-head strong { font-size: 12px; text-transform: uppercase; letter-spacing: .4px; color: var(--text-muted); }
         .dv2-subcat-editor-row { display: grid; grid-template-columns: 30px 1fr 90px 30px; gap: 6px; align-items: center; margin-bottom: 6px; }
         .dv2-subcat-editor-row input { width: 100%; padding: 6px 8px; font-size: 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--text); }
-        .dv2-subcat-editor-row .icon-prev { width: 30px; height: 30px; display: flex; align-items: center; justify-content: center; font-size: 16px; background: var(--bg); border: 1px solid var(--border); border-radius: 6px; }
+        .dv2-subcat-editor-row .icon-prev { width: 30px; height: 30px; display: flex; align-items: center; justify-content: center; font-size: 16px; background: var(--bg); border: 1px solid var(--border); border-radius: 6px; cursor: pointer; }
         .dv2-subcat-editor-row .del { background: none; border: none; color: var(--text-muted); cursor: pointer; width: 30px; height: 30px; border-radius: 6px; }
         .dv2-subcat-editor-row .del:hover { color: var(--danger); background: var(--danger-light); }
         .dv2-expand-btn { background: none; border: 1px solid var(--border); color: var(--text-secondary); width: 30px; height: 30px; border-radius: 9px; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; transition: all .2s; flex-shrink: 0; font-size: 12px; }
@@ -483,6 +597,7 @@ const DineroApp = (function () {
         .dv2-hist-sub { font-size: 10.5px; color: var(--text-muted); }
         .dv2-hist-amt { font-size: 13px; font-weight: 800; white-space: nowrap; }
         .dv2-modal-backdrop { position: fixed; inset: 0; background: rgba(2,6,23,.55); backdrop-filter: blur(3px); display: flex; align-items: center; justify-content: center; z-index: 1200; opacity: 0; pointer-events: none; transition: opacity .2s; padding: 18px; }
+        .dv2-modal-backdrop.sub { z-index: 1300; background: rgba(2,6,23,.65); }
         .dv2-modal-backdrop.show { opacity: 1; pointer-events: auto; }
         .dv2-modal { background: var(--bg-card); border: 1px solid var(--border); border-radius: 16px; width: min(480px, 94vw); max-height: 88vh; overflow-y: auto; box-shadow: 0 18px 50px rgba(0,0,0,.25); transform: translateY(10px) scale(.98); transition: transform .2s; }
         .dv2-modal-backdrop.show .dv2-modal { transform: none; }
@@ -521,6 +636,8 @@ const DineroApp = (function () {
         if (data.lastWalletResetMonth > mk) return;
 
         const results = [];
+        const accIndex = buildAccountIndex();
+
         data.wallets
             .filter(w => w.includeInBudget && w.accountId)
             .forEach(w => {
@@ -533,15 +650,19 @@ const DineroApp = (function () {
                         concept: `Cierre de mes ${data.lastWalletResetMonth}: devolución a cuenta`,
                         amount: balance, type: 'out'
                     });
-                    const acc = getAccounts().find(a => a.id === w.accountId);
+                    const acc = resolveAccount(w, accIndex);
                     if (acc) {
                         acc.balance = round2(Number(acc.balance || 0) + balance);
                         data.movements.unshift({
                             id: uid('mv'), date: todayISO(),
                             concept: `Cierre de mes: Devolución de sobrante de ${w.name || 'monedero'}`,
-                            amount: balance, type: 'in', accountId: w.accountId,
-                            module: 'Wallets', category: w.name, // AÑADIDO
-                            link: { kind: 'wallet-month-close', id: w.id }
+                            amount: balance, type: 'in', accountId: acc.id,
+                            module: 'Wallets', category: w.name,
+                            link: {
+                                kind: 'wallet-month-close',
+                                id: w.id,
+                                dedupeKey: `wallet-close:${w.id}:${data.lastWalletResetMonth}`
+                            }
                         });
                     }
                     results.push({ name: w.name, amount: balance, action: 'devuelto' });
@@ -557,12 +678,12 @@ const DineroApp = (function () {
             try {
                 results.forEach(r => {
                     if (r.action === 'devuelto') {
-                        App.showToast(`${r.name}: devueltos ${fmtMoney(r.amount)} a la cuenta`, 'success');
+                        toast(`${r.name}: devueltos ${fmtMoney(r.amount)} a la cuenta`, 'success');
                         if (typeof App.addHistory === 'function') {
                             App.addHistory('mi-dinero', `Cierre mes: ${r.name} → ${r.amount.toFixed(2)} € devueltos`);
                         }
                     } else {
-                        App.showToast(`${r.name}: saldo negativo (${fmtMoney(r.amount)}), revísalo`, 'warning');
+                        toast(`${r.name}: saldo negativo (${fmtMoney(r.amount)}), revísalo`, 'warning');
                     }
                 });
             } catch (e) {}
@@ -570,7 +691,7 @@ const DineroApp = (function () {
     }
 
     /* =========================================================
-       RENDER
+       RENDER PRINCIPAL
        ========================================================= */
     function render(container) {
         App.injectStylesheet('dinero-v2-styles', moduleCSS());
@@ -592,7 +713,7 @@ const DineroApp = (function () {
         ).join('');
 
         container.innerHTML = `
-            <div class="dv2-global-filters">
+            <div class="dv2-global-filters" id="dv2GlobalFilters">
                 <span class="dv2-global-filters-label">Cuenta:</span>
                 <button class="dv2-filter-pill ${viewFilters.accountId === 'all' ? 'sel' : ''}" data-account-filter="all">Todas</button>
                 ${accountOptions}
@@ -604,15 +725,28 @@ const DineroApp = (function () {
                 <aside class="dv2-col-right" id="dv2Right"></aside>
             </div>
             <div class="dv2-modal-backdrop" id="dv2ModalRoot"></div>
+            <div class="dv2-modal-backdrop sub" id="dv2SubModalRoot"></div>
         `;
         bindGlobal();
         renderAll();
     }
 
+    function syncGlobalFilterPills() {
+        if (!containerEl) return;
+        containerEl.querySelectorAll('#dv2GlobalFilters [data-account-filter]').forEach(btn => {
+            btn.classList.toggle('sel', btn.dataset.accountFilter === viewFilters.accountId);
+        });
+        containerEl.querySelectorAll('#dv2GlobalFilters [data-budget-filter]').forEach(btn => {
+            btn.classList.toggle('sel', btn.dataset.budgetFilter === viewFilters.budgetStatus);
+        });
+    }
+
     function renderAll() {
         if (!containerEl) return;
-        renderLeft();
-        renderRight();
+        const accIndex = buildAccountIndex();
+        syncGlobalFilterPills();
+        renderLeft(accIndex);
+        renderRight(accIndex);
     }
 
     function sectionHead(key, title, sub, actionLabel, actionId) {
@@ -627,36 +761,36 @@ const DineroApp = (function () {
                 ${actionLabel ? `<button class="dv2-add-btn" id="${actionId}" style="--dv2-accent:${c}"><i class="fas fa-plus"></i> ${actionLabel}</button>` : ''}
             </div>`;
     }
+
     function sectionIcon(key) {
-        return { summary: '💶', wallets: '👛', debts: '🔄', loans: '🏦', goals: '🎯', recurring: '🔁', history: '🕘' }[key] || '💠';
+        return {
+            summary: '💶', wallets: '👛', debts: '🔄', loans: '🏦',
+            goals: '🎯', recurring: '🔁', history: '🕘'
+        }[key] || '💠';
     }
 
-    function renderLeft() {
+    function renderLeft(accIndex) {
+        const idx = accIndex || buildAccountIndex();
         const left = containerEl.querySelector('#dv2Left');
+        if (!left) return;
         left.innerHTML = `
-            ${renderSummary()}
-            ${renderWallets()}
-            ${renderDebts()}
-            ${renderLoans()}
-            ${renderGoals()}
-            ${renderRecurring()}
+            ${renderSummary(idx)}
+            ${renderWallets(idx)}
+            ${renderDebts(idx)}
+            ${renderLoans(idx)}
+            ${renderGoals(idx)}
+            ${renderRecurring(idx)}
         `;
-        bindLeft(left);
     }
 
     const HORIZON_OPTIONS = [
         { v: 1, l: '1 día' }, { v: 3, l: '3 días' }, { v: 7, l: '1 semana' },
         { v: 14, l: '2 semanas' }, { v: 30, l: '1 mes' }
     ];
-    function horizonLabel(days) {
-        const opt = HORIZON_OPTIONS.find(o => o.v === Number(days));
-        return opt ? opt.l : `${days} días`;
-    }
 
     /* --------------------- RESUMEN / KPIs --------------------- */
-    function renderKpiAccounts(kpiType) {
-        const accounts = getAccounts();
-        return accounts.map(a => {
+    function renderKpiAccounts(kpiType, accIndex) {
+        return accIndex.list.map(a => {
             let val = 0;
             if (kpiType === 'real') val = Number(a.balance || 0);
             else if (kpiType === 'now') val = availableNow(a.id);
@@ -669,7 +803,7 @@ const DineroApp = (function () {
         }).join('');
     }
 
-    function renderSummary() {
+    function renderSummary(accIndex) {
         const real = realBalance(viewFilters.accountId);
         const now = availableNow(viewFilters.accountId);
         const glob = availableGlobal(viewFilters.accountId);
@@ -691,12 +825,12 @@ const DineroApp = (function () {
                     <div class="dv2-kpi3" style="--dv2-accent:#2563eb">
                         <div class="dv2-kpi3-label"><span class="dv2-kpi-dot" style="background:#2563eb"></span> Saldo Real en Cuentas</div>
                         <div class="dv2-kpi3-value">${fmtMoney(real)}</div>
-                        <div class="dv2-kpi-accounts" data-kpi="real">${renderKpiAccounts('real')}</div>
+                        <div class="dv2-kpi-accounts" data-kpi="real">${renderKpiAccounts('real', accIndex)}</div>
                     </div>
                     <div class="dv2-kpi3" style="--dv2-accent:#f59e0b">
                         <div class="dv2-kpi3-label"><span class="dv2-kpi-dot" style="background:#f59e0b"></span> Disponible Ahora</div>
                         <div class="dv2-kpi3-value ${now < 0 ? 'negative' : ''}">${fmtMoney(now)}</div>
-                        <div class="dv2-kpi-accounts" data-kpi="now">${renderKpiAccounts('now')}</div>
+                        <div class="dv2-kpi-accounts" data-kpi="now">${renderKpiAccounts('now', accIndex)}</div>
                         <div class="dv2-kpi-control">
                             <span style="font-size:11px;font-weight:800;text-transform:uppercase;letter-spacing:.5px;color:var(--text-muted)">Horizonte:</span>
                             <select class="dv2-pill-select" id="dv2Horizon" style="--dv2-accent:#f59e0b">${horizonOptions}</select>
@@ -705,15 +839,15 @@ const DineroApp = (function () {
                     <div class="dv2-kpi3" style="--dv2-accent:#8b5cf6">
                         <div class="dv2-kpi3-label"><span class="dv2-kpi-dot" style="background:#8b5cf6"></span> Disponible Global</div>
                         <div class="dv2-kpi3-value ${glob < 0 ? 'negative' : ''}">${fmtMoney(glob)}</div>
-                        <div class="dv2-kpi-accounts" data-kpi="global">${renderKpiAccounts('global')}</div>
+                        <div class="dv2-kpi-accounts" data-kpi="global">${renderKpiAccounts('global', accIndex)}</div>
                     </div>
                 </div>
             </div>
         </section>`;
     }
 
-    /* --------------------- WALLETS --------------------- */
-    function renderSubcatsHTML(item, accent) {
+    /* --------------------- SUBCATEGORÍAS --------------------- */
+    function renderSubcatsHTML(item) {
         if (!item.subcategories || !item.subcategories.length) return '';
         const isOpen = viewFilters.expandedSubcats.has(item.id);
         const mk = currentMonthKey();
@@ -731,15 +865,15 @@ const DineroApp = (function () {
         return `<div class="dv2-subcats ${isOpen ? 'open' : ''}" data-subcats="${item.id}">${rows}</div>`;
     }
 
-    function renderWallets() {
-        const visible = data.wallets.filter(passesAllFilters);
+    /* --------------------- WALLETS --------------------- */
+    function renderWallets(accIndex) {
+        const visible = data.wallets.filter(w => passesAllFilters(w, accIndex));
         const cards = visible.map(w => {
             const balance = walletBalance(w);
             const effVersion = getEffectiveVersion(w, currentMonthKey());
             const budgetAmt = Number(effVersion.budgetAmount || 0);
             const spent = walletSpentThisMonth(w);
-            const acc = getAccounts().find(a => a.id === w.accountId);
-            const accName = acc ? escapeHtml(acc.name) : 'Sin cuenta';
+            const accName = escapeHtml(getAccountName(w, accIndex));
             const isOpen = viewFilters.expandedSubcats.has(w.id);
             const hasSubcats = (w.subcategories || []).length > 0;
             const progressPct = budgetAmt > 0 ? Math.min(100, Math.round((spent / budgetAmt) * 100)) : 0;
@@ -761,7 +895,7 @@ const DineroApp = (function () {
                 ${w.includeInBudget && budgetAmt > 0 ? `
                 <div class="dv2-progress" style="--dv2-accent:${w.color}"><div class="dv2-progress-fill" style="width:${progressPct}%"></div></div>
                 <div class="dv2-progress-meta"><span>Gastado: ${fmtMoney(spent)}</span><span>Presupuesto: ${fmtMoney(budgetAmt)}</span></div>` : ''}
-                ${renderSubcatsHTML(w, w.color)}
+                ${renderSubcatsHTML(w)}
             </div>`;
         }).join('');
 
@@ -773,24 +907,23 @@ const DineroApp = (function () {
     }
 
     /* --------------------- DEBTS --------------------- */
-    function debtMatchesFilter(d) {
-        if (!passesAllFilters(d)) return false;
+    function debtMatchesFilter(d, accIndex) {
+        if (!passesAllFilters(d, accIndex)) return false;
         const st = debtStatus(d);
         if (viewFilters.debtStatus === 'pending') return st !== 'done';
         if (viewFilters.debtStatus === 'done') return st === 'done';
         return true;
     }
-    function renderDebts() {
+
+    function renderDebts(accIndex) {
         const groups = [
             { kind: 'pay', label: 'Dinero a devolver a la cuenta', hint: '(gastado hoy, se repone)' },
             { kind: 'receive', label: 'Dinero a recuperar de la cuenta', hint: '(préstamos o ingresos temporales)' }
         ];
         const card = (d) => {
-            const s = debtStatus(d);
             const pct = d.total ? Math.min(100, Math.round(d.returned / d.total * 100)) : 0;
             const col = d.kind === 'pay' ? '#ef4444' : '#0ea5e9';
-            const acc = getAccounts().find(a => a.id === d.accountId);
-            const accName = acc ? escapeHtml(acc.name) : 'Sin cuenta';
+            const accName = escapeHtml(getAccountName(d, accIndex));
             const isOpen = viewFilters.expandedSubcats.has(d.id);
             const hasSubcats = (d.subcategories || []).length > 0;
 
@@ -804,18 +937,18 @@ const DineroApp = (function () {
                         <div style="font-size:10px;color:var(--text-muted)"><i class="fas fa-link"></i> ${accName}</div>
                     </div>
                 </div>
-
                 <div style="display:flex;justify-content:space-between;align-items:baseline">
                     <div class="dv2-wallet-amt">${fmtMoney(d.total)}</div>
                     <span class="dv2-chip">${pct}%</span>
                 </div>
                 <div class="dv2-progress" style="--dv2-accent:${col}"><div class="dv2-progress-fill" style="width:${pct}%"></div></div>
                 <div class="dv2-progress-meta"><span>Cubierto: ${fmtMoney(d.returned)}</span><span>Restante: ${fmtMoney(Math.max(0, d.total - d.returned))}</span></div>
-                ${renderSubcatsHTML(d, col)}
+                ${renderSubcatsHTML(d)}
             </div>`;
         };
+
         const blocks = groups.map(g => {
-            const list = data.debts.filter(d => d.kind === g.kind && debtMatchesFilter(d));
+            const list = data.debts.filter(d => d.kind === g.kind && debtMatchesFilter(d, accIndex));
             return `
             <div style="margin-bottom:14px">
                 <div style="font-size:11.5px;font-weight:800;text-transform:uppercase;letter-spacing:.5px;color:${g.kind === 'pay' ? '#ef4444' : '#0ea5e9'};margin-bottom:8px">
@@ -834,20 +967,23 @@ const DineroApp = (function () {
     }
 
     /* --------------------- LOANS --------------------- */
-    function loanMatchesFilter(l) {
-        if (!passesAllFilters(l)) return false;
+    function loanMatchesFilter(l, accIndex) {
+        if (!passesAllFilters(l, accIndex)) return false;
         const done = l.paidCount >= l.installments;
         if (viewFilters.loanStatus === 'active') return !done;
         if (viewFilters.loanStatus === 'completed') return done;
         return true;
     }
-    function renderLoans() {
-        const cards = data.loans.filter(loanMatchesFilter).map(l => {
+
+    function renderLoans(accIndex) {
+        const cards = data.loans.filter(l => loanMatchesFilter(l, accIndex)).map(l => {
             const pending = loanPending(l);
             const pct = l.installments ? Math.round(l.paidCount / l.installments * 100) : 0;
             const done = l.paidCount >= l.installments;
+            const accName = escapeHtml(getAccountName(l, accIndex));
             const isOpen = viewFilters.expandedSubcats.has(l.id);
             const hasSubcats = (l.subcategories || []).length > 0;
+
             return `
             <div class="dv2-card" style="--dv2-accent:#8b5cf6;cursor:pointer" data-loan="${l.id}" title="Clic para ver cuotas y editar">
                 <div class="dv2-wallet-top">
@@ -858,7 +994,6 @@ const DineroApp = (function () {
                         <div style="font-size:10px;color:var(--text-muted)"><i class="fas fa-link"></i> ${accName}</div>
                     </div>
                 </div>
-            
                 <div style="display:flex;justify-content:space-between;align-items:baseline;margin-bottom:2px">
                     <div class="dv2-wallet-amt" style="color:${done ? 'var(--success)' : 'var(--danger)'}">${done ? '✅ Completado' : fmtMoney(pending)}</div>
                     <span class="dv2-chip">${pct}%</span>
@@ -866,7 +1001,7 @@ const DineroApp = (function () {
                 <div style="font-size:11px;color:var(--text-muted)">${done ? `${l.paidCount}/${l.installments} cuotas pagadas` : 'pendiente por pagar'}</div>
                 <div class="dv2-progress" style="--dv2-accent:#8b5cf6"><div class="dv2-progress-fill" style="width:${pct}%"></div></div>
                 <div class="dv2-progress-meta"><span>Pagado: ${fmtMoney(l.financed - pending)}</span><span>Cubiertas: ${l.paidCount}/${l.installments}</span></div>
-                ${renderSubcatsHTML(l, '#8b5cf6')}
+                ${renderSubcatsHTML(l)}
             </div>`;
         }).join('');
 
@@ -887,13 +1022,14 @@ const DineroApp = (function () {
     }
 
     /* --------------------- GOALS --------------------- */
-    function renderGoals() {
-        const cards = data.goals.filter(goalMatchesFilter).map(g => {
+    function renderGoals(accIndex) {
+        const cards = data.goals.filter(g => goalMatchesFilter(g, accIndex)).map(g => {
             const pct = g.target ? Math.min(100, Math.round(g.saved / g.target * 100)) : null;
             const rem = goalRemaining(g);
-            const isTripFund = g.id === 'g-trip-fund';
+            const accName = escapeHtml(getAccountName(g, accIndex));
             const isOpen = viewFilters.expandedSubcats.has(g.id);
             const hasSubcats = (g.subcategories || []).length > 0;
+
             return `
             <div class="dv2-card" style="--dv2-accent:#10b981;cursor:pointer" data-goal="${g.id}" title="Clic para ver aportaciones y editar">
                 <div class="dv2-wallet-top">
@@ -903,8 +1039,7 @@ const DineroApp = (function () {
                         <div class="dv2-wallet-name">${escapeHtml(g.name)}</div>
                         <div style="font-size:10px;color:var(--text-muted)"><i class="fas fa-link"></i> ${accName}</div>
                     </div>
-                </div>    
-
+                </div>
                 <div style="display:flex;justify-content:space-between;align-items:baseline">
                     <div class="dv2-wallet-amt" style="color:#10b981">${fmtMoney(g.saved)}</div>
                     ${pct != null ? `<span class="dv2-chip">${pct}%</span>` : ''}
@@ -916,7 +1051,7 @@ const DineroApp = (function () {
                     <span>${g.frequency !== 'none' && g.nextDate ? `<i class="fas fa-clock" style="font-size:10px"></i> Próxima: ${fmtDate(g.nextDate)} · ${fmtMoney(g.contribution)}` : '<span class="dv2-note-flag">Sin aportación programada</span>'}</span>
                     <button class="dv2-mini-btn" data-goalcontrib="${g.id}"><i class="fas fa-plus"></i> Aportar</button>
                 </div>
-                ${renderSubcatsHTML(g, '#10b981')}
+                ${renderSubcatsHTML(g)}
             </div>`;
         }).join('');
 
@@ -929,21 +1064,22 @@ const DineroApp = (function () {
     }
 
     /* --------------------- RECURRING --------------------- */
-    function renderRecurring() {
-        const cards = data.recurring.filter(recurringMatchesFilter).map(r => {
+    function renderRecurring(accIndex) {
+        const cards = data.recurring.filter(r => recurringMatchesFilter(r, accIndex)).map(r => {
+            const accName = escapeHtml(getAccountName(r, accIndex));
             const isOpen = viewFilters.expandedSubcats.has(r.id);
             const hasSubcats = (r.subcategories || []).length > 0;
+
             return `
             <div class="dv2-card" style="--dv2-accent:#0ea5e9;cursor:pointer" data-recurring="${r.id}" title="Clic para ver historial y editar">
                 <div class="dv2-wallet-top">
                     ${hasSubcats ? `<button class="dv2-expand-arrow ${isOpen ? 'open' : ''}" data-expand-subcats="${r.id}"><i class="fas fa-caret-right"></i></button>` : `<span style="width:24px"></span>`}
-                    <span class="dv2-emoji">${renderIcon(r.emoji || '�', 19)}</span>
+                    <span class="dv2-emoji">${renderIcon(r.emoji || '🔁', 19)}</span>
                     <div style="flex:1;min-width:0">
                         <div class="dv2-wallet-name">${escapeHtml(r.name)}</div>
                         <div style="font-size:10px;color:var(--text-muted)"><i class="fas fa-link"></i> ${accName}</div>
                     </div>
                 </div>
-
                 <div style="display:flex;justify-content:space-between;align-items:center">
                     <div class="dv2-wallet-amt">${fmtMoney(r.amount)}</div>
                     <span class="dv2-debt-status ${r.active ? 'dv2-st-done' : 'dv2-st-pending'}" style="${r.active ? '' : 'background:var(--border-light);color:var(--text-muted)'}">${r.active ? 'Activo' : 'Pausado'}</span>
@@ -951,7 +1087,7 @@ const DineroApp = (function () {
                 <div class="dv2-wallet-foot" style="margin-top:8px">
                     <span>${r.active && r.nextDate ? `<i class="fas fa-calendar-check" style="font-size:10px"></i> Próximo: ${fmtDate(r.nextDate)}` : r.active ? 'Sin fecha próxima' : '⏸ En pausa'}</span>
                 </div>
-                ${renderSubcatsHTML(r, '#0ea5e9')}
+                ${renderSubcatsHTML(r)}
             </div>`;
         }).join('');
 
@@ -966,10 +1102,13 @@ const DineroApp = (function () {
     /* --------------------- HISTORIAL --------------------- */
     const histFilter = { account: 'all', type: 'all', from: '', to: '' };
 
-    function renderRight() {
+    function renderRight(accIndex) {
+        const idx = accIndex || buildAccountIndex();
         const right = containerEl.querySelector('#dv2Right');
+        if (!right) return;
+
         const accOpts = ['<option value="all">Todas las cuentas</option>'].concat(
-            getAccounts().map(a => `<option value="${a.id}" ${histFilter.account === a.id ? 'selected' : ''}>${escapeHtml(a.name)}</option>`)
+            idx.list.map(a => `<option value="${a.id}" ${histFilter.account === a.id ? 'selected' : ''}>${escapeHtml(a.name)}</option>`)
         ).join('');
         const typeOpts = [['all', 'Todos los tipos'], ['in', 'Entradas'], ['out', 'Salidas'], ['transfer', 'Transferencias']]
             .map(([v, l]) => `<option value="${v}" ${histFilter.type === v ? 'selected' : ''}>${l}</option>`).join('');
@@ -990,18 +1129,19 @@ const DineroApp = (function () {
                 </div>
                 <div class="dv2-hist-list">
                     ${rows.length ? rows.map(m => {
-                        const acc = getAccounts().find(a => a.id === m.accountId);
+                        const acc = m.accountId ? idx.byId.get(m.accountId) : null;
                         const isIn = m.amount >= 0;
-                        const isTransfer = m.type.startsWith('transfer');
+                        const isTransfer = String(m.type || '').startsWith('transfer');
                         const iconBg = isTransfer ? 'var(--border-light)' : isIn ? 'color-mix(in srgb, var(--success) 15%, transparent)' : 'color-mix(in srgb, var(--danger) 12%, transparent)';
                         const iconColor = isTransfer ? 'var(--text-muted)' : isIn ? 'var(--success)' : 'var(--danger)';
                         const icon = isTransfer ? 'fa-right-left' : isIn ? 'fa-arrow-down' : 'fa-arrow-up';
+                        const linkTxt = linkLabel(m.link);
                         return `
                         <div class="dv2-hist-row" data-action="edit-movement" data-id="${m.id}" style="cursor:pointer;">
                             <span class="dv2-hist-icon" style="background:${iconBg};color:${iconColor}"><i class="fas ${icon}"></i></span>
                             <div class="dv2-hist-main">
                                 <div class="dv2-hist-concept">${escapeHtml(m.concept)}</div>
-                                <div class="dv2-hist-sub">${fmtDate(m.date)} · ${escapeHtml(acc ? acc.name : 'Sin cuenta')}${linkLabel(m.link) ? ' · ' + linkLabel(m.link) : ''}</div>
+                                <div class="dv2-hist-sub">${fmtDate(m.date)} · ${escapeHtml(acc ? acc.name : 'Sin cuenta')}${linkTxt ? ' · ' + escapeHtml(linkTxt) : ''}</div>
                             </div>
                             <span class="dv2-hist-amt" style="color:${isTransfer ? 'var(--text-muted)' : isIn ? 'var(--success)' : 'var(--danger)'}">${isIn ? '+' : '−'}${fmtMoney(Math.abs(m.amount))}</span>
                         </div>`;
@@ -1009,7 +1149,6 @@ const DineroApp = (function () {
                 </div>
             </div>
         </section>`;
-        bindRight(right);
     }
 
     function linkLabel(link) {
@@ -1032,164 +1171,202 @@ const DineroApp = (function () {
         if (viewFilters.accountId !== 'all') {
             list = list.filter(m => m.accountId === viewFilters.accountId);
         }
-        list = list
+        return list
             .filter(m => histFilter.account === 'all' || m.accountId === histFilter.account)
-            .filter(m => histFilter.type === 'all' || m.type.startsWith(histFilter.type))
+            .filter(m => histFilter.type === 'all' || String(m.type || '').startsWith(histFilter.type))
             .filter(m => (!histFilter.from || m.date >= histFilter.from) && (!histFilter.to || m.date <= histFilter.to))
             .sort((a, b) => b.date.localeCompare(a.date) || (b.id > a.id ? 1 : -1));
-        return list;
     }
 
     /* =========================================================
-       EVENTOS
+       DELEGACIÓN DE EVENTOS (Global, Izquierda y Derecha)
        ========================================================= */
     let _keyboardBound = false;
     function bindGlobal() {
         const root = containerEl.querySelector('#dv2ModalRoot');
+        const subRoot = containerEl.querySelector('#dv2SubModalRoot');
+
         if (root) root.addEventListener('click', (e) => { if (e.target === root) closeModal(); });
+        if (subRoot) subRoot.addEventListener('click', (e) => { if (e.target === subRoot) closeSubModal(); });
+
         if (!_keyboardBound) {
-            document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeModal(); });
+            document.addEventListener('keydown', (e) => {
+                if (e.key === 'Escape') {
+                    const sub = document.getElementById('dv2SubModalRoot');
+                    if (sub && sub.classList.contains('show')) closeSubModal();
+                    else closeModal();
+                }
+            });
             _keyboardBound = true;
         }
-        containerEl.querySelectorAll('[data-account-filter]').forEach(btn => {
-            btn.addEventListener('click', () => {
-                viewFilters.accountId = btn.dataset.accountFilter;
-                render();
-            });
+
+        /* Delegación en todo el contenedor: cubre barra superior + tarjetas KPI dinámicas */
+        containerEl.addEventListener('click', (e) => {
+            const accBtn = e.target.closest('[data-account-filter]');
+            if (accBtn) {
+                e.stopPropagation();
+                viewFilters.accountId = accBtn.dataset.accountFilter;
+                renderAll();
+                return;
+            }
+            const budBtn = e.target.closest('[data-budget-filter]');
+            if (budBtn) {
+                e.stopPropagation();
+                viewFilters.budgetStatus = budBtn.dataset.budgetFilter;
+                renderAll();
+            }
         });
-        containerEl.querySelectorAll('[data-budget-filter]').forEach(btn => {
-            btn.addEventListener('click', () => {
-                viewFilters.budgetStatus = btn.dataset.budgetFilter;
-                render();
-            });
-        });
+
+        const left = containerEl.querySelector('#dv2Left');
+        const right = containerEl.querySelector('#dv2Right');
+        if (left) bindLeftDelegated(left);
+        if (right) bindRightDelegated(right);
     }
 
-    function bindLeft(left) {
-        left.querySelector('#dv2AddCommitment')?.addEventListener('click', () => openCommitmentModal());
-        left.querySelector('#dv2Horizon')?.addEventListener('change', (e) => {
-            const v = Math.max(0, Math.min(365, parseInt(e.target.value || '7', 10)));
-            data.settings.horizonDays = v;
-            saveData(); renderAll();
+    function bindLeftDelegated(left) {
+        left.addEventListener('change', (e) => {
+            if (e.target && e.target.id === 'dv2Horizon') {
+                const v = Math.max(0, Math.min(365, parseInt(e.target.value || '7', 10)));
+                data.settings.horizonDays = v;
+                saveData();
+                renderAll();
+            }
         });
 
-        left.querySelector('#dv2AddWallet')?.addEventListener('click', () => openWalletModal());
-        left.querySelectorAll('[data-wallet]').forEach(el => {
-            el.addEventListener('click', (e) => {
-                if (e.target.closest('[data-expand-subcats]')) return;
-                if (e.target.closest('[data-versions]')) return;
-                if (e.target.closest('[data-wallet-name]')) { openWalletModal(el.dataset.wallet); return; }
-                openWalletDetailModal(el.dataset.wallet);
-            });
-        });
-        left.querySelectorAll('[data-expand-subcats]').forEach(btn => {
-            btn.addEventListener('click', (e) => {
+        left.addEventListener('click', (e) => {
+            /* Botones de cabecera de sección */
+            if (e.target.closest('#dv2AddCommitment')) { openCommitmentModal(); return; }
+            if (e.target.closest('#dv2AddWallet')) { openWalletModal(); return; }
+            if (e.target.closest('#dv2AddDebt')) { openDebtModal(); return; }
+            if (e.target.closest('#dv2AddLoan')) { openLoanModal(); return; }
+            if (e.target.closest('#dv2AddGoal')) { openGoalModal(); return; }
+            if (e.target.closest('#dv2AddRecurring')) { openRecurringModal(); return; }
+
+            /* Chips de filtro por sección */
+            const debtSt = e.target.closest('[data-debtstatus]');
+            if (debtSt) { viewFilters.debtStatus = debtSt.dataset.debtstatus; renderLeft(); return; }
+
+            const loanSt = e.target.closest('[data-loanstatus]');
+            if (loanSt) { viewFilters.loanStatus = loanSt.dataset.loanstatus; renderLeft(); return; }
+
+            const goalSt = e.target.closest('[data-goalstatus]');
+            if (goalSt) { viewFilters.goalStatus = goalSt.dataset.goalstatus; renderLeft(); return; }
+
+            const recSt = e.target.closest('[data-recurringstatus]');
+            if (recSt) { viewFilters.recurringStatus = recSt.dataset.recurringstatus; renderLeft(); return; }
+
+            /* Botón desplegable de subcategorías */
+            const expBtn = e.target.closest('[data-expand-subcats]');
+            if (expBtn) {
                 e.stopPropagation();
-                const id = btn.dataset.expandSubcats;
-                const subEl = btn.closest('.dv2-card')?.querySelector('[data-subcats="' + id + '"]');
+                const id = expBtn.dataset.expandSubcats;
+                const subEl = expBtn.closest('.dv2-card')?.querySelector('[data-subcats="' + id + '"]');
                 if (subEl) subEl.classList.toggle('open');
-                btn.classList.toggle('open');
+                expBtn.classList.toggle('open');
                 if (viewFilters.expandedSubcats.has(id)) viewFilters.expandedSubcats.delete(id);
                 else viewFilters.expandedSubcats.add(id);
-            });
-        });
-        left.querySelectorAll('[data-versions]').forEach(btn => {
-            btn.addEventListener('click', (e) => {
+                return;
+            }
+
+            /* Botones de versiones */
+            const verBtn = e.target.closest('[data-versions]');
+            if (verBtn) {
                 e.stopPropagation();
-                openVersionsModal(btn.dataset.versions);
-            });
-        });
-        left.querySelectorAll('[data-subcat-versions]').forEach(btn => {
-            btn.addEventListener('click', (e) => {
+                openVersionsModal(verBtn.dataset.versions);
+                return;
+            }
+            const subVerBtn = e.target.closest('[data-subcat-versions]');
+            if (subVerBtn) {
                 e.stopPropagation();
-                const [pid, sid] = btn.dataset.subcatVersions.split('::');
+                const [pid, sid] = subVerBtn.dataset.subcatVersions.split('::');
                 openVersionsModal(pid, sid);
-            });
-        });
+                return;
+            }
 
-        left.querySelector('#dv2AddDebt')?.addEventListener('click', () => openDebtModal());
-        left.querySelectorAll('[data-debt]').forEach(el => {
-            el.addEventListener('click', (e) => {
-                if (e.target.closest('[data-expand-subcats]')) return;
-                if (e.target.closest('[data-versions]')) return;
-                openDebtDetailModal(el.dataset.debt);
-            });
-        });
-        left.querySelectorAll('[data-debtstatus]').forEach(el => {
-            el.addEventListener('click', () => { viewFilters.debtStatus = el.dataset.debtstatus; renderLeft(); });
-        });
+            /* Botón aportar rápido a objetivo */
+            const contribBtn = e.target.closest('[data-goalcontrib]');
+            if (contribBtn) {
+                e.stopPropagation();
+                openContributionModal(contribBtn.dataset.goalcontrib);
+                return;
+            }
 
-        left.querySelector('#dv2AddLoan')?.addEventListener('click', () => openLoanModal());
-        left.querySelectorAll('[data-loan]').forEach(el => {
-            el.addEventListener('click', (e) => {
-                if (e.target.closest('[data-expand-subcats]')) return;
-                if (e.target.closest('[data-versions]')) return;
-                openLoanDetailModal(el.dataset.loan);
-            });
-        });
-        left.querySelectorAll('[data-loanstatus]').forEach(el => {
-            el.addEventListener('click', () => { viewFilters.loanStatus = el.dataset.loanstatus; renderLeft(); });
-        });
+            /* Clic en tarjetas */
+            const walletCard = e.target.closest('[data-wallet]');
+            if (walletCard) { openWalletDetailModal(walletCard.dataset.wallet); return; }
 
-        left.querySelector('#dv2AddGoal')?.addEventListener('click', () => openGoalModal());
-        left.querySelectorAll('[data-goalstatus]').forEach(el => {
-            el.addEventListener('click', () => { viewFilters.goalStatus = el.dataset.goalstatus; renderLeft(); });
-        });
-        left.querySelectorAll('[data-goal]').forEach(el => {
-            el.addEventListener('click', (e) => {
-                if (e.target.closest('[data-expand-subcats]')) return;
-                if (e.target.closest('[data-goalcontrib]')) return;
-                if (e.target.closest('[data-versions]')) return;
-                openGoalDetailModal(el.dataset.goal);
-            });
-        });
-        left.querySelectorAll('[data-goalcontrib]').forEach(el => {
-            el.addEventListener('click', (e) => { e.stopPropagation(); openContributionModal(el.dataset.goalcontrib); });
-        });
+            const debtCard = e.target.closest('[data-debt]');
+            if (debtCard) { openDebtDetailModal(debtCard.dataset.debt); return; }
 
-        left.querySelector('#dv2AddRecurring')?.addEventListener('click', () => openRecurringModal());
-        left.querySelectorAll('[data-recurringstatus]').forEach(el => {
-            el.addEventListener('click', () => { viewFilters.recurringStatus = el.dataset.recurringstatus; renderLeft(); });
-        });
-        left.querySelectorAll('[data-recurring]').forEach(el => {
-            el.addEventListener('click', (e) => {
-                if (e.target.closest('[data-expand-subcats]')) return;
-                if (e.target.closest('[data-versions]')) return;
-                openRecurringDetailModal(el.dataset.recurring);
-            });
+            const loanCard = e.target.closest('[data-loan]');
+            if (loanCard) { openLoanDetailModal(loanCard.dataset.loan); return; }
+
+            const goalCard = e.target.closest('[data-goal]');
+            if (goalCard) { openGoalDetailModal(goalCard.dataset.goal); return; }
+
+            const recCard = e.target.closest('[data-recurring]');
+            if (recCard) { openRecurringDetailModal(recCard.dataset.recurring); return; }
         });
     }
 
-    function bindRight(right) {
-        right.querySelector('#dv2AddMovement')?.addEventListener('click', () => openMovementModal());
-        right.querySelectorAll('[data-action="edit-movement"]').forEach(el => {
-            el.addEventListener('click', () => openMovementModal(el.dataset.id));
+    function bindRightDelegated(right) {
+        right.addEventListener('click', (e) => {
+            if (e.target.closest('#dv2AddMovement')) { openMovementModal(); return; }
+            const editRow = e.target.closest('[data-action="edit-movement"]');
+            if (editRow) { openMovementModal(editRow.dataset.id); }
         });
-        right.querySelector('#dv2HFAccount')?.addEventListener('change', (e) => { histFilter.account = e.target.value; renderRight(); });
-        right.querySelector('#dv2HFType')?.addEventListener('change', (e) => { histFilter.type = e.target.value; renderRight(); });
-        right.querySelector('#dv2HFFrom')?.addEventListener('change', (e) => { histFilter.from = e.target.value; renderRight(); });
-        right.querySelector('#dv2HFTo')?.addEventListener('change', (e) => { histFilter.to = e.target.value; renderRight(); });
+
+        right.addEventListener('change', (e) => {
+            const id = e.target && e.target.id;
+            if (id === 'dv2HFAccount') { histFilter.account = e.target.value; renderRight(); }
+            else if (id === 'dv2HFType') { histFilter.type = e.target.value; renderRight(); }
+            else if (id === 'dv2HFFrom') { histFilter.from = e.target.value; renderRight(); }
+            else if (id === 'dv2HFTo') { histFilter.to = e.target.value; renderRight(); }
+        });
     }
 
     /* =========================================================
-       NÚCLEO FINANCIERO (MODIFICADO)
+       NÚCLEO FINANCIERO
        ========================================================= */
+    const SINGLE_LINK_KINDS = new Set(['expense', 'income', 'trip-payment']);
+
     function registerMovement(m) {
-        if (m.link && m.link.kind && m.link.id) {
-            const exists = data.movements.find(x =>
-                x.link && x.link.kind === m.link.kind && x.link.id === m.link.id
-            );
-            if (exists) return exists;
+        if (m.link && m.link.kind) {
+            /* Evitar duplicados exactos por clave única explícita */
+            if (m.link.dedupeKey) {
+                const exists = data.movements.find(x => x.link && x.link.dedupeKey === m.link.dedupeKey);
+                if (exists) return exists;
+            }
+            /* Para enlaces 1-a-1 externos (gasto/ingreso de presupuesto o pago de viaje) */
+            if (SINGLE_LINK_KINDS.has(m.link.kind) && m.link.id) {
+                const exists = data.movements.find(x =>
+                    x.link && x.link.kind === m.link.kind && x.link.id === m.link.id
+                );
+                if (exists) return exists;
+            }
         }
-        const mv = { id: uid('mv'), date: m.date || todayISO(), concept: m.concept, amount: m.amount, type: m.type, accountId: m.accountId || null, module: m.module || '', category: m.category || '', subcategory: m.subcategory || '', link: m.link || null };
+
+        const mv = {
+            id: uid('mv'),
+            date: m.date || todayISO(),
+            concept: m.concept,
+            amount: round2(m.amount),
+            type: m.type,
+            accountId: m.accountId || null,
+            module: m.module || '',
+            category: m.category || '',
+            subcategory: m.subcategory || '',
+            link: m.link || null
+        };
         if (m.currency === 'USD') {
             mv.currency = 'USD';
             mv.eurEquivalent = round2(m.amount / eurUsdRate);
         }
+
         data.movements.unshift(mv);
         const acc = getAccounts().find(a => a.id === mv.accountId);
         if (acc && ['in', 'out', 'transfer-in', 'transfer-out'].includes(mv.type)) {
-            acc.balance = round2(acc.balance + mv.amount);
+            acc.balance = round2(Number(acc.balance || 0) + mv.amount);
             App.saveData();
         }
         saveData();
@@ -1201,51 +1378,56 @@ const DineroApp = (function () {
         const l = data.loans.find(x => x.id === loanId);
         if (!l || l.paidCount >= l.installments) return;
 
-        const already = data.movements.find(m =>
-            m.link && m.link.kind === 'loan' && m.link.id === l.id && m.date === todayISO()
-        );
+        const n = l.paidCount + 1;
+        const dedupeKey = `${l.id}:inst:${n}`;
+        const already = data.movements.find(m => m.link && m.link.dedupeKey === dedupeKey);
         if (already) return;
 
-        const n = l.paidCount + 1;
         l.payments = l.payments || [];
         l.payments.push({ id: uid('lp'), date: todayISO(), amount: l.installmentAmount, n });
         l.paidCount = n;
         l.nextDate = l.paidCount < l.installments ? addMonths(todayISO(), 1) : null;
 
-        const acc = getAccounts().find(a =>
-            (a.name || '').toLowerCase().includes(String(l.accountName || '').toLowerCase().split(' ')[0])
-        );
+        const acc = resolveAccount(l);
         registerMovement({
-            date: todayISO(), concept: `Cuota #${n} · ${l.name}`,
-            amount: -l.installmentAmount, type: 'out',
+            date: todayISO(),
+            concept: `Cuota #${n} · ${l.name}`,
+            amount: -l.installmentAmount,
+            type: 'out',
             accountId: acc ? acc.id : null,
-            module: 'Préstamos', category: l.name, // AÑADIDO
-            link: { kind: 'loan', id: l.id }
+            module: 'Préstamos',
+            category: l.name,
+            link: { kind: 'loan', id: l.id, dedupeKey }
         });
         App.saveData();
-        App.showToast && App.showToast(`Cuota #${n} de ${l.name} pagada`, 'success');
+        toast(`Cuota #${n} de ${l.name} pagada`, 'success');
     }
 
     /* =========================================================
-       SISTEMA DE MODALES
+       SISTEMA DE MODALES (Principal + Submodal no destructivo)
        ========================================================= */
     let modalPrevFocus = null;
-    function openModal(title, iconColor, bodyHtml, footHtml) {
-        // Forzar la inyección del CSS por si se abre desde otra pestaña
+
+    function ensureModalRoot(rootId, isSub) {
         App.injectStylesheet('dinero-v2-styles', moduleCSS());
-        
-        // Buscar el contenedor global. Si no existe (porque estamos en Presupuesto), lo creamos en el body
-        let root = document.getElementById('dv2ModalRoot');
+        let root = document.getElementById(rootId);
         if (!root) {
             root = document.createElement('div');
-            root.className = 'dv2-modal-backdrop';
-            root.id = 'dv2ModalRoot';
+            root.className = 'dv2-modal-backdrop' + (isSub ? ' sub' : '');
+            root.id = rootId;
             document.body.appendChild(root);
-            
-            // Añadir el listener para cerrar al hacer clic fuera
-            root.addEventListener('click', (e) => { if (e.target === root) closeModal(); });
+            root.addEventListener('click', (e) => {
+                if (e.target === root) {
+                    if (isSub) closeSubModal();
+                    else closeModal();
+                }
+            });
         }
-        
+        return root;
+    }
+
+    function openModal(title, iconColor, bodyHtml, footHtml) {
+        const root = ensureModalRoot('dv2ModalRoot', false);
         modalPrevFocus = document.activeElement;
         root.innerHTML = `
             <div class="dv2-modal" role="dialog" aria-modal="true">
@@ -1260,20 +1442,49 @@ const DineroApp = (function () {
         root.querySelector('#dv2ModalX').onclick = closeModal;
         return root.querySelector('.dv2-modal-body');
     }
-    
+
     function closeModal() {
-        // Buscar siempre en el documento, no en containerEl
+        closeSubModal();
         const root = document.getElementById('dv2ModalRoot');
         if (!root) return;
         root.classList.remove('show');
-        setTimeout(() => { 
-            if (!root.classList.contains('show')) root.innerHTML = ''; 
+        setTimeout(() => {
+            if (!root.classList.contains('show')) root.innerHTML = '';
         }, 220);
-        if (modalPrevFocus && modalPrevFocus.focus) { try { modalPrevFocus.focus(); } catch (e) {} }
+        if (modalPrevFocus && modalPrevFocus.focus) {
+            try { modalPrevFocus.focus(); } catch (e) {}
+        }
     }
+
+    /* Submodal superpuesto para elegir iconos o confirmar acciones sin destruir el modal padre */
+    function openSubModal(title, bodyHtml, footHtml) {
+        const root = ensureModalRoot('dv2SubModalRoot', true);
+        root.innerHTML = `
+            <div class="dv2-modal" role="dialog" aria-modal="true">
+                <div class="dv2-modal-head">
+                    <div class="dv2-modal-title">${title}</div>
+                    <button class="dv2-modal-close" id="dv2SubModalX"><i class="fas fa-times"></i></button>
+                </div>
+                <div class="dv2-modal-body">${bodyHtml}</div>
+                <div class="dv2-modal-foot">${footHtml}</div>
+            </div>`;
+        (window.requestAnimationFrame || (cb => setTimeout(cb, 16)))(() => root.classList.add('show'));
+        root.querySelector('#dv2SubModalX').onclick = closeSubModal;
+        return root.querySelector('.dv2-modal-body');
+    }
+
+    function closeSubModal() {
+        const root = document.getElementById('dv2SubModalRoot');
+        if (!root) return;
+        root.classList.remove('show');
+        setTimeout(() => {
+            if (!root.classList.contains('show')) root.innerHTML = '';
+        }, 220);
+    }
+
     const f = (id, label, inner) => `<div class="dv2-field"><label>${label}</label>${inner}</div>`;
     const inp = (id, opts = {}) => `<input class="dv2-input" id="${id}" ${Object.entries(opts).map(([k, v]) => `${k}="${escapeHtml(v)}"`).join(' ')}>`;
-    const sel = (id, options, value) => `<select class="dv2-select" id="${id}">${options.map(o => `<option value="${o.v}" ${String(o.v) === String(value) ? 'selected' : ''}>${o.l}</option>`).join('')}</select>`;
+    const sel = (id, options, value) => `<select class="dv2-select" id="${id}">${options.map(o => `<option value="${escapeHtml(o.v)}" ${String(o.v) === String(value) ? 'selected' : ''}>${escapeHtml(o.l)}</option>`).join('')}</select>`;
 
     const EMOJIS = ['👛', '🛒', '🎮', '🚗', '🎁', '🐱', '✈️', '🏠', '💍', '🎓', '🚨', '💡', '📱', '🎸', '⚽', '💄', '🏦', '🎯', '🔄', '🔁', '📦', '💰'];
 
@@ -1289,6 +1500,7 @@ const DineroApp = (function () {
                 ${EMOJIS.map(e => `<button type="button" class="dv2-emoji-opt ${e === cur ? 'sel' : ''}" data-emoji="${e}">${e}</button>`).join('')}
             </div>`;
     }
+
     function bindEmojiPicker(root, name) {
         const picker = root.querySelector('#' + name);
         if (!picker) return;
@@ -1307,12 +1519,13 @@ const DineroApp = (function () {
             }
         });
         clearBtn?.addEventListener('click', () => {
-            urlInput.value = '';
+            if (urlInput) urlInput.value = '';
             picker.querySelectorAll('.dv2-emoji-opt').forEach(b => b.classList.remove('sel'));
             const first = picker.querySelector('.dv2-emoji-opt');
             if (first) first.classList.add('sel');
         });
     }
+
     function pickedEmoji(root, name) {
         const urlInput = root.querySelector('#' + name + '_url');
         if (urlInput && urlInput.value.trim()) return urlInput.value.trim();
@@ -1386,99 +1599,99 @@ const DineroApp = (function () {
                 const mk = btn.dataset.restoreVersion;
                 const v = versions[mk];
                 if (!v) return;
-                if (!confirm(`¿Restaurar la versión de ${fmtMonth(mk)} al mes actual?\n\nSe sobrescribirán los valores actuales.`)) return;
-                const currentMk = currentMonthKey();
-                if (!target.versions) target.versions = {};
-                const backup = JSON.parse(JSON.stringify(v));
-                if (backup.subcategories && backup.subcategories.length) {
-                    const currentSubs = target.subcategories || [];
-                    const nextSubs = backup.subcategories.map(s => {
-                        const existing = currentSubs.find(x => x.id === s.id);
-                        return existing ? {
-                            ...existing,
-                            name: s.name || existing.name,
-                            icon: s.icon || existing.icon,
-                            budgetAmount: Number(s.budgetAmount || 0)
-                        } : {
-                            id: s.id || uid('sub'),
-                            name: s.name || 'Sub',
-                            icon: s.icon || '·',
-                            includeInBudget: true,
-                            budgetAmount: Number(s.budgetAmount || 0),
-                            versions: {},
-                            budgetHistory: {}
-                        };
-                    });
-                    target.subcategories = nextSubs;
-                    target.versions[currentMk] = { budgetAmount: 0, subcategories: backup.subcategories };
-                    recalcParentBudget(target);
-                } else {
-                    target.versions[currentMk] = { budgetAmount: Number(backup.budgetAmount || 0) };
-                }
-                saveData();
-                closeModal();
-                renderAll();
-                toast(`Versión de ${fmtMonth(mk)} restaurada`, 'success');
+
+                confirmSubAction(
+                    `¿Restaurar la versión de ${fmtMonth(mk)} al mes actual? Se sobrescribirán los valores actuales.`,
+                    'Restaurar',
+                    'var(--primary)',
+                    () => {
+                        const currentMk = currentMonthKey();
+                        if (!target.versions) target.versions = {};
+                        const backup = clone(v);
+
+                        if (backup.subcategories && backup.subcategories.length) {
+                            const currentSubs = target.subcategories || [];
+                            const nextSubs = backup.subcategories.map(s => {
+                                const existing = currentSubs.find(x => x.id === s.id);
+                                const restoredAmt = Number(s.budgetAmount || 0);
+                                const subVersions = existing ? { ...(existing.versions || {}) } : {};
+                                subVersions[currentMk] = { budgetAmount: restoredAmt };
+
+                                return existing ? {
+                                    ...existing,
+                                    name: s.name || existing.name,
+                                    icon: s.icon || existing.icon,
+                                    budgetAmount: restoredAmt,
+                                    versions: subVersions
+                                } : {
+                                    id: s.id || uid('sub'),
+                                    name: s.name || 'Sub',
+                                    icon: s.icon || '·',
+                                    includeInBudget: true,
+                                    budgetAmount: restoredAmt,
+                                    versions: subVersions
+                                };
+                            });
+                            target.subcategories = nextSubs;
+                            target.versions[currentMk] = { budgetAmount: 0, subcategories: backup.subcategories };
+                            recalcParentBudget(target);
+                        } else {
+                            setVersionBudget(target, currentMk, Number(backup.budgetAmount || 0));
+                        }
+                        saveData();
+                        closeModal();
+                        renderAll();
+                        toast(`Versión de ${fmtMonth(mk)} restaurada`, 'success');
+                    }
+                );
             };
         });
 
         body.querySelectorAll('[data-delete-version]').forEach(btn => {
             btn.onclick = () => {
                 const mk = btn.dataset.deleteVersion;
-                if (!confirm(`¿Eliminar la versión de ${fmtMonth(mk)}?`)) return;
-                delete target.versions[mk];
-                saveData();
-                closeModal();
-                renderAll();
-                toast(`Versión de ${fmtMonth(mk)} eliminada`, 'success');
+                confirmSubAction(
+                    `¿Eliminar la versión de ${fmtMonth(mk)}?`,
+                    'Eliminar',
+                    'var(--danger)',
+                    () => {
+                        delete target.versions[mk];
+                        saveData();
+                        closeModal();
+                        renderAll();
+                        toast(`Versión de ${fmtMonth(mk)} eliminada`, 'success');
+                    }
+                );
             };
         });
     }
 
     /* =========================================================
-       EDITOR DE SUBCATEGORÍAS (dentro de modales de item)
+       EDITOR DE SUBCATEGORÍAS (No destructivo con submodal)
        ========================================================= */
     function openIconPickerModal(currentIcon, onSave) {
-        const body = openModal('Elegir Icono', '#2563eb',
-            `<div class="dv2-field"><label>URL de Imagen (opcional)</label><input class="dv2-input" id="iconUrl" value="${/^(https?:|data:|\/)/.test(currentIcon) ? currentIcon : ''}" placeholder="https://..."></div>
-             <div class="dv2-emoji-picker" id="iconPicker" style="margin-top:10px;">${EMOJIS.map(e => `<button type="button" class="dv2-emoji-opt ${e === currentIcon ? 'sel' : ''}" data-emoji="${e}">${e}</button>`).join('')}</div>`,
+        const cur = String(currentIcon || '');
+        const isUrl = /^(https?:|data:|\/)/.test(cur);
+        const body = openSubModal(
+            'Elegir Icono',
+            `<div class="dv2-field"><label>URL de Imagen (opcional)</label><input class="dv2-input" id="iconUrl" value="${isUrl ? escapeHtml(cur) : ''}" placeholder="https://..."></div>
+             <div class="dv2-emoji-picker" id="iconPicker" style="margin-top:10px;">${EMOJIS.map(e => `<button type="button" class="dv2-emoji-opt ${e === cur ? 'sel' : ''}" data-emoji="${e}">${e}</button>`).join('')}</div>`,
             `<button class="btn btn-secondary" id="iconCancel">Cancelar</button><button class="btn btn-primary" id="iconSave">Elegir</button>`
         );
         body.querySelectorAll('.dv2-emoji-opt').forEach(btn => btn.onclick = () => {
             body.querySelectorAll('.dv2-emoji-opt').forEach(b => b.classList.remove('sel'));
-            btn.classList.add('sel'); body.querySelector('#iconUrl').value = '';
+            btn.classList.add('sel');
+            body.querySelector('#iconUrl').value = '';
         });
         body.querySelector('#iconUrl').oninput = (e) => {
             if (e.target.value.trim()) body.querySelectorAll('.dv2-emoji-opt').forEach(b => b.classList.remove('sel'));
         };
-        body.parentElement.querySelector('#iconCancel').onclick = closeModal;
+        body.parentElement.querySelector('#iconCancel').onclick = closeSubModal;
         body.parentElement.querySelector('#iconSave').onclick = () => {
             const url = body.querySelector('#iconUrl').value.trim();
             const em = body.querySelector('#iconPicker .dv2-emoji-opt.sel');
             onSave(url || (em ? em.dataset.emoji : '·'));
-            closeModal();
-        };
-    }
-
-    function openIconPickerModal(currentIcon, onSave) {
-        const body = openModal('Elegir Icono', '#2563eb',
-            `<div class="dv2-field"><label>URL de Imagen (opcional)</label><input class="dv2-input" id="iconUrl" value="${/^(https?:|data:|\/)/.test(currentIcon) ? currentIcon : ''}" placeholder="https://..."></div>
-             <div class="dv2-emoji-picker" id="iconPicker" style="margin-top:10px;">${EMOJIS.map(e => `<button type="button" class="dv2-emoji-opt ${e === currentIcon ? 'sel' : ''}" data-emoji="${e}">${e}</button>`).join('')}</div>`,
-            `<button class="btn btn-secondary" id="iconCancel">Cancelar</button><button class="btn btn-primary" id="iconSave">Elegir</button>`
-        );
-        body.querySelectorAll('.dv2-emoji-opt').forEach(btn => btn.onclick = () => {
-            body.querySelectorAll('.dv2-emoji-opt').forEach(b => b.classList.remove('sel'));
-            btn.classList.add('sel'); body.querySelector('#iconUrl').value = '';
-        });
-        body.querySelector('#iconUrl').oninput = (e) => {
-            if (e.target.value.trim()) body.querySelectorAll('.dv2-emoji-opt').forEach(b => b.classList.remove('sel'));
-        };
-        body.parentElement.querySelector('#iconCancel').onclick = closeModal;
-        body.parentElement.querySelector('#iconSave').onclick = () => {
-            const url = body.querySelector('#iconUrl').value.trim();
-            const em = body.querySelector('#iconPicker .dv2-emoji-opt.sel');
-            onSave(url || (em ? em.dataset.emoji : '·'));
-            closeModal();
+            closeSubModal();
         };
     }
 
@@ -1493,56 +1706,30 @@ const DineroApp = (function () {
             const budget = round2(parseFloat(row.querySelector('.sub-budget').value) || 0);
             if (!name) return;
             const prev = existing.find(x => x.id === id);
-            const versions = prev ? (prev.versions || {}) : {};
+            const iconEl = row.querySelector('[data-edit-icon]');
+            const icon = (iconEl && iconEl.dataset.icon) || (prev ? prev.icon : '·');
+            const versions = prev ? { ...(prev.versions || {}) } : {};
             versions[mk] = { budgetAmount: budget };
             result.push({
-                id, name,
-                icon: prev ? prev.icon : '·',
+                id,
+                name,
+                icon,
                 includeInBudget: true,
                 budgetAmount: budget,
-                versions,
-                budgetHistory: versions
+                versions
             });
         });
         return result;
     }
 
-    /* =========================================================
-       MODALES ESPECÍFICOS
-       ========================================================= */
-    function openAccountEditor(focusAccId) {
-        const rows = getAccounts().map(a => `
-            <div class="dv2-mov-line" style="align-items:center;border-bottom:1px solid var(--border-light)">
-                <span style="flex:1;font-weight:600;font-size:12.5px">${renderIcon(a.icon || '🏦', 16)} ${escapeHtml(a.name)}</span>
-                <input class="dv2-input accBal" data-acc="${a.id}" type="number" step="0.01" value="${a.balance}" style="width:110px;text-align:right">
-            </div>`).join('');
-        const body = openModal(
-            '<span class="dv2-badge" style="--dv2-accent:#2563eb;background:#2563eb">🏦</span> Saldos de cuentas físicas',
-            '#2563eb',
-            `<div style="font-size:12px;color:var(--text-secondary);margin-bottom:4px">Introduce el saldo real actual de cada cuenta.</div>
-            ${rows}`,
-            `<button class="btn btn-secondary" id="dv2AccCancel">Cancelar</button><button class="btn btn-primary" id="dv2AccSave"><i class="fas fa-save"></i> Guardar saldos</button>`
-        );
-        body.querySelector('#dv2AccCancel').onclick = closeModal;
-        body.parentElement.querySelector('#dv2AccSave').onclick = () => {
-            body.querySelectorAll('.accBal').forEach(i => {
-                const acc = getAccounts().find(a => a.id === i.dataset.acc);
-                if (acc) acc.balance = round2(parseFloat(i.value) || 0);
-            });
-            App.saveData();
-            closeModal(); renderAll();
-            App.notifyModuleChange && App.notifyModuleChange('mi-dinero', { reason: 'accounts-updated' });
-            toast('Saldos actualizados');
-        };
-    }
-
     function subcatEditorHTML(item) {
         const subs = item.subcategories || [];
-        const rows = subs.map((sub, idx) => {
+        const rows = subs.map(sub => {
             const v = getEffectiveVersion(sub, currentMonthKey());
+            const ic = sub.icon || '·';
             return `
             <div class="dv2-subcat-editor-row" data-subcat-id="${sub.id}">
-                <span class="icon-prev" data-edit-icon="${sub.id}">${renderIcon(sub.icon || '·', 16)}</span>
+                <span class="icon-prev" data-edit-icon="${sub.id}" data-icon="${escapeHtml(ic)}">${renderIcon(ic, 16)}</span>
                 <input class="sub-name" placeholder="Nombre" value="${escapeHtml(sub.name || '')}">
                 <input class="sub-budget" type="number" step="0.01" min="0" placeholder="Presupuesto" value="${Number(v.budgetAmount || 0)}">
                 <button type="button" class="del" title="Eliminar"><i class="fas fa-times"></i></button>
@@ -1561,7 +1748,7 @@ const DineroApp = (function () {
         </div>`;
     }
 
-    function bindSubcatEditor(body, item) {
+    function bindSubcatEditor(body) {
         const addBtn = body.querySelector('#dv2SubcatAdd');
         const list = body.querySelector('#dv2SubcatList');
         if (!addBtn || !list) return;
@@ -1572,7 +1759,7 @@ const DineroApp = (function () {
             div.className = 'dv2-subcat-editor-row';
             div.dataset.subcatId = id;
             div.innerHTML = `
-                <span class="icon-prev" data-edit-icon="${id}">·</span>
+                <span class="icon-prev" data-edit-icon="${id}" data-icon="·">·</span>
                 <input class="sub-name" placeholder="Nombre" value="">
                 <input class="sub-budget" type="number" step="0.01" min="0" placeholder="Presupuesto" value="0">
                 <button type="button" class="del" title="Eliminar"><i class="fas fa-times"></i></button>`;
@@ -1584,11 +1771,14 @@ const DineroApp = (function () {
 
         list.addEventListener('click', (e) => {
             const del = e.target.closest('.del');
-            if (del) del.closest('.dv2-subcat-editor-row').remove();
-            
+            if (del) {
+                del.closest('.dv2-subcat-editor-row').remove();
+                return;
+            }
             const iconBtn = e.target.closest('[data-edit-icon]');
             if (iconBtn) {
-                openIconPickerModal(iconBtn.textContent.trim(), (newIcon) => {
+                const current = iconBtn.dataset.icon || iconBtn.textContent.trim();
+                openIconPickerModal(current, (newIcon) => {
                     iconBtn.innerHTML = renderIcon(newIcon, 16);
                     iconBtn.dataset.icon = newIcon;
                 });
@@ -1596,10 +1786,39 @@ const DineroApp = (function () {
         });
     }
 
+    /* =========================================================
+       MODALES ESPECÍFICOS DE ENTIDADES
+       ========================================================= */
+    function openAccountEditor() {
+        const rows = getAccounts().map(a => `
+            <div class="dv2-mov-line" style="align-items:center;border-bottom:1px solid var(--border-light)">
+                <span style="flex:1;font-weight:600;font-size:12.5px">${renderIcon(a.icon || '🏦', 16)} ${escapeHtml(a.name)}</span>
+                <input class="dv2-input accBal" data-acc="${a.id}" type="number" step="0.01" value="${a.balance}" style="width:110px;text-align:right">
+            </div>`).join('');
+        const body = openModal(
+            '<span class="dv2-badge" style="--dv2-accent:#2563eb;background:#2563eb">🏦</span> Saldos de cuentas físicas',
+            '#2563eb',
+            `<div style="font-size:12px;color:var(--text-secondary);margin-bottom:4px">Introduce el saldo real actual de cada cuenta.</div>${rows}`,
+            `<button class="btn btn-secondary" id="dv2AccCancel">Cancelar</button><button class="btn btn-primary" id="dv2AccSave"><i class="fas fa-save"></i> Guardar saldos</button>`
+        );
+        body.parentElement.querySelector('#dv2AccCancel').onclick = closeModal;
+        body.parentElement.querySelector('#dv2AccSave').onclick = () => {
+            body.querySelectorAll('.accBal').forEach(i => {
+                const acc = getAccounts().find(a => a.id === i.dataset.acc);
+                if (acc) acc.balance = round2(parseFloat(i.value) || 0);
+            });
+            App.saveData();
+            closeModal();
+            renderAll();
+            App.notifyModuleChange && App.notifyModuleChange('mi-dinero', { reason: 'accounts-updated' });
+            toast('Saldos actualizados');
+        };
+    }
+
+    /* --- WALLET MODAL --- */
     function openWalletModal(editId) {
         const w = editId ? data.wallets.find(x => x.id === editId) : null;
         const accOpts = getAccounts().map(a => ({ v: a.id, l: a.name }));
-        const effVersion = w ? getEffectiveVersion(w, currentMonthKey()) : { budgetAmount: 0 };
         const accIncludes = w && w.includeInBudget;
         const accAmt = w && w.budgetAmount > 0 ? w.budgetAmount : '';
 
@@ -1609,7 +1828,7 @@ const DineroApp = (function () {
             `
             ${f('fw1', 'Icono', emojiPicker('dv2WEmoji', w ? w.emoji : '👛'))}
             ${f('fw2', 'Nombre', inp('dv2WName', { value: w ? w.name : '', placeholder: 'Ej. Comida' }))}
-            ${f('fwAcc', 'Cuenta principal', sel('dv2WAcc', [{v:'', l:'— Ninguna —'}].concat(accOpts), w ? w.accountId : ''))}
+            ${f('fwAcc', 'Cuenta principal', sel('dv2WAcc', [{ v: '', l: '— Ninguna —' }].concat(accOpts), w ? w.accountId : ''))}
 
             <div class="dv2-budget-block">
                 <label class="dv2-budget-switch-row">
@@ -1632,7 +1851,7 @@ const DineroApp = (function () {
             `${w ? '<button class="dv2-danger-link" id="dv2WDel">Eliminar monedero</button>' : ''}<button class="btn btn-secondary" id="dv2WCancel">${w ? 'Cerrar' : 'Cancelar'}</button><button class="btn btn-primary" id="dv2WSave"><i class="fas fa-save"></i> ${w ? 'Guardar cambios' : 'Crear monedero'}</button>`
         );
         bindEmojiPicker(body, 'dv2WEmoji');
-        bindSubcatEditor(body, w || { subcategories: [] });
+        bindSubcatEditor(body);
 
         const wTgl = body.querySelector('#dv2WInclBudget');
         const wWrap = body.querySelector('#dv2WBudgetAmtWrap');
@@ -1648,15 +1867,14 @@ const DineroApp = (function () {
             const amtRaw = body.querySelector('#dv2WBudgetAmt').value;
             const mk = currentMonthKey();
             const subcats = collectSubcatsFromEditor(body, w || { subcategories: [] });
-            let budgetAmount;
-            if (subcats.length > 0) {
-                budgetAmount = subcats.reduce((s, sc) => s + Number(sc.budgetAmount || 0), 0);
-            } else {
-                budgetAmount = incl && amtRaw && parseFloat(amtRaw) > 0 ? round2(parseFloat(amtRaw)) : 0;
-            }
+            const budgetAmount = subcats.length > 0
+                ? round2(subcats.reduce((s, sc) => s + Number(sc.budgetAmount || 0), 0))
+                : (incl && amtRaw && parseFloat(amtRaw) > 0 ? round2(parseFloat(amtRaw)) : 0);
 
             if (w) {
-                w.name = name; w.emoji = emoji; w.accountId = accId;
+                w.name = name;
+                w.emoji = emoji;
+                w.accountId = accId;
                 w.includeInBudget = incl;
                 w.subcategories = subcats;
                 if (!w.versions) w.versions = {};
@@ -1675,20 +1893,26 @@ const DineroApp = (function () {
                 });
                 toast('Monedero creado');
             }
-            saveData(); closeModal(); renderAll();
+            saveData();
+            closeModal();
+            renderAll();
         };
 
         if (w) {
             body.parentElement.querySelector('#dv2WDel').onclick = () => confirmDelete(`¿Eliminar el monedero «${w.name}»?`, () => {
                 data.wallets = data.wallets.filter(x => x.id !== w.id);
                 data.movements.forEach(m => { if (m.link && m.link.kind === 'wallet' && m.link.id === w.id) m.link = null; });
-                saveData(); closeModal(); renderAll(); toast('Monedero eliminado');
+                saveData();
+                closeModal();
+                renderAll();
+                toast('Monedero eliminado');
             });
         }
     }
 
     function openWalletDetailModal(id) {
-        const w = data.wallets.find(x => x.id === id); if (!w) return;
+        const w = data.wallets.find(x => x.id === id);
+        if (!w) return;
         const movs = [...w.movements].sort((a, b) => b.date.localeCompare(a.date));
         const body = openModal(
             `<span class="dv2-badge" style="background:${w.color}">${renderIcon(w.emoji || '👛', 16)}</span> ${escapeHtml(w.name)}`,
@@ -1706,7 +1930,7 @@ const DineroApp = (function () {
 
             <div style="max-height:300px; overflow-y:auto;">
                 ${movs.length ? movs.map(m => `
-                    <div class="dv2-mov-line" data-mov-id="${m.id}" style="cursor:pointer; padding:8px 6px; border-radius:6px; transition:background .15s;" onmouseover="this.style.background='var(--bg)'" onmouseout="this.style.background='transparent'">
+                    <div class="dv2-mov-line" data-mov-id="${m.id}" style="cursor:pointer; padding:8px 6px; border-radius:6px; transition:background .15s;">
                         <span class="dv2-mov-date">${fmtDate(m.date)}</span>
                         <span style="flex:1;font-weight:600;">${escapeHtml(m.concept || '—')} ${m.subcategory ? `(${escapeHtml(m.subcategory)})` : ''}</span>
                         <span class="${m.type === 'out' ? 'dv2-neg' : 'dv2-pos'}">${m.type === 'out' ? '−' : '+'}${fmtMoney(Math.abs(m.amount))}</span>
@@ -1716,12 +1940,15 @@ const DineroApp = (function () {
              <button class="btn btn-secondary" id="dv2WDClose">Cerrar</button>
              <button class="btn btn-primary" id="dv2WDEdit"><i class="fas fa-pen"></i> Editar monedero</button>`
         );
-        
+
         body.parentElement.querySelector('#dv2WDClose').onclick = closeModal;
         body.parentElement.querySelector('#dv2WDEdit').onclick = () => { closeModal(); openWalletModal(w.id); };
         body.parentElement.querySelector('#dv2WDDel').onclick = () => confirmDelete(`¿Eliminar «${w.name}»?`, () => {
             data.wallets = data.wallets.filter(x => x.id !== w.id);
-            saveData(); closeModal(); renderAll(); toast('Monedero eliminado');
+            saveData();
+            closeModal();
+            renderAll();
+            toast('Monedero eliminado');
         });
 
         body.querySelector('[data-subcat-versions]').onclick = () => openVersionsModal(w.id);
@@ -1732,10 +1959,11 @@ const DineroApp = (function () {
     }
 
     function openWalletMovementModal(walletId, movId) {
-        const w = data.wallets.find(x => x.id === walletId); if (!w) return;
+        const w = data.wallets.find(x => x.id === walletId);
+        if (!w) return;
         const mv = movId ? w.movements.find(m => m.id === movId) : null;
         const subs = w.subcategories || [];
-        
+
         let subcatField = '';
         if (subs.length > 0) {
             const opts = subs.map(s => ({ v: s.name, l: s.name })).concat([{ v: '', l: '— General —' }]);
@@ -1752,7 +1980,7 @@ const DineroApp = (function () {
             </div>
             <div class="dv2-row2">
                 ${f('wmv3', 'Fecha', inp('wmvDate', { type: 'date', value: mv ? mv.date : todayISO() }))}
-                ${f('wmv4', 'Tipo', sel('wmvType', [{v:'out',l:'Gasto'},{v:'in',l:'Ingreso'}], mv ? mv.type : 'out'))}
+                ${f('wmv4', 'Tipo', sel('wmvType', [{ v: 'out', l: 'Gasto' }, { v: 'in', l: 'Ingreso' }], mv ? mv.type : 'out'))}
             </div>
             ${subcatField}`,
             `${mv ? '<button class="dv2-danger-link" id="wmvDel">Eliminar movimiento</button>' : ''}
@@ -1761,27 +1989,45 @@ const DineroApp = (function () {
         );
 
         body.parentElement.querySelector('#wmvCancel').onclick = () => { closeModal(); openWalletDetailModal(walletId); };
-        
+
         body.parentElement.querySelector('#wmvSave').onclick = () => {
             const concept = body.querySelector('#wmvConcept').value.trim() || 'Movimiento manual';
             const amt = round2(parseFloat(body.querySelector('#wmvAmt').value));
             const date = body.querySelector('#wmvDate').value || todayISO();
             const type = body.querySelector('#wmvType').value;
             const subcat = body.querySelector('#wmvSubcat') ? body.querySelector('#wmvSubcat').value : '';
-            
+            const signedAmt = type === 'out' ? -amt : amt;
+
             if (isNaN(amt) || amt <= 0) { toast('Importe no válido', 'error'); return; }
 
             if (mv) {
-                mv.concept = concept; mv.amount = amt; mv.date = date; mv.type = type; mv.subcategory = subcat;
+                /* Actualizar movimiento enlazado en historial general si existe */
+                const linkedGlobal = data.movements.find(x => x.link && x.link.wmId === mv.id);
+                if (linkedGlobal) {
+                    const acc = getAccounts().find(a => a.id === linkedGlobal.accountId);
+                    if (acc) acc.balance = round2(Number(acc.balance || 0) - linkedGlobal.amount + signedAmt);
+                    linkedGlobal.concept = `${w.name}: ${concept}`;
+                    linkedGlobal.amount = signedAmt;
+                    linkedGlobal.date = date;
+                    linkedGlobal.type = type;
+                    linkedGlobal.subcategory = subcat;
+                    App.saveData();
+                }
+                mv.concept = concept;
+                mv.amount = amt;
+                mv.date = date;
+                mv.type = type;
+                mv.subcategory = subcat;
             } else {
-                w.movements.push({ id: uid('wm'), concept, amount: amt, date, type, subcategory: subcat });
+                const wmId = uid('wm');
+                w.movements.push({ id: wmId, concept, amount: amt, date, type, subcategory: subcat });
+                registerMovement({
+                    date, concept: `${w.name}: ${concept}`, amount: signedAmt, type,
+                    accountId: w.accountId, module: 'Wallets', category: w.name, subcategory: subcat,
+                    link: { kind: 'wallet', id: w.id, wmId }
+                });
             }
-            
-            registerMovement({ 
-                date, concept: `${w.name}: ${concept}`, amount: type === 'out' ? -amt : amt, type, 
-                accountId: w.accountId, module: 'Wallets', category: w.name, subcategory: subcat 
-            });
-            
+
             saveData();
             closeModal();
             openWalletDetailModal(walletId);
@@ -1789,21 +2035,28 @@ const DineroApp = (function () {
 
         if (mv) {
             body.parentElement.querySelector('#wmvDel').onclick = () => {
+                const linkedGlobal = data.movements.find(x => x.link && x.link.wmId === mv.id);
+                if (linkedGlobal) {
+                    const acc = getAccounts().find(a => a.id === linkedGlobal.accountId);
+                    if (acc) acc.balance = round2(Number(acc.balance || 0) - linkedGlobal.amount);
+                    data.movements = data.movements.filter(x => x.id !== linkedGlobal.id);
+                    App.saveData();
+                }
                 w.movements = w.movements.filter(m => m.id !== movId);
                 saveData();
                 closeModal();
+                renderAll();
                 openWalletDetailModal(walletId);
             };
         }
     }
 
-    /* --- DEBT MODAL (MODIFICADO CON TROCEO) --- */
+    /* --- DEBT MODAL (Con troceo) --- */
     function openDebtModal(editId) {
         const d = editId ? data.debts.find(x => x.id === editId) : null;
         let kind = d ? d.kind : 'pay';
         const accOpts = getAccounts().map(a => ({ v: a.id, l: a.name }));
-        const effVersion = d ? getEffectiveVersion(d, currentMonthKey()) : { budgetAmount: 0 };
-        let plannedSplits = d && d.plannedSplits ? JSON.parse(JSON.stringify(d.plannedSplits)) : [];
+        const plannedSplits = d && d.plannedSplits ? clone(d.plannedSplits) : [];
 
         const body = openModal(
             `<span class="dv2-badge" style="background:${kind === 'pay' ? '#ef4444' : '#0ea5e9'}">${d ? renderIcon(d.emoji, 16) : '🔄'}</span> ${d ? 'Editar deuda' : 'Nueva deuda'}`,
@@ -1821,7 +2074,7 @@ const DineroApp = (function () {
                 ${f('fd3', 'Importe total (€)', inp('dv2DAmt', { type: 'number', step: '0.01', min: '0', value: d ? d.total : '' }))}
                 ${f('fd4', 'Fecha estimada', inp('dv2DDue', { type: 'date', value: d ? d.dueDate || '' : '' }))}
             </div>
-            ${f('fdAcc', 'Cuenta', sel('dv2DAcc', [{v:'', l:'— Sin cuenta —'}].concat(accOpts), d ? d.accountId : ''))}
+            ${f('fdAcc', 'Cuenta', sel('dv2DAcc', [{ v: '', l: '— Sin cuenta —' }].concat(accOpts), d ? d.accountId : ''))}
 
             <div class="dv2-budget-block">
                 <label class="dv2-budget-switch-row">
@@ -1837,9 +2090,7 @@ const DineroApp = (function () {
                     
                     <div style="margin-top:12px; border-top:1px dashed var(--border); padding-top:12px;">
                         <div style="font-size:11.5px; font-weight:700; color:var(--text-muted); margin-bottom:6px;">TROCEO DEL PAGO (Opcional)</div>
-                        <div id="dv2DSplitsList" style="display:flex; flex-direction:column; gap:6px; margin-bottom:8px;">
-                            <!-- Se rellena con JS -->
-                        </div>
+                        <div id="dv2DSplitsList" style="display:flex; flex-direction:column; gap:6px; margin-bottom:8px;"></div>
                         <div style="display:flex; gap:8px;">
                             <button type="button" class="dv2-mini-btn" id="dv2DAddSplit"><i class="fas fa-plus"></i> Añadir Mes</button>
                             <button type="button" class="dv2-mini-btn" id="dv2DSplitEven" style="color:var(--primary)">Equidistar</button>
@@ -1856,11 +2107,12 @@ const DineroApp = (function () {
             `${d ? '<button class="dv2-danger-link" id="dv2DDel">Eliminar</button>' : ''}<button class="btn btn-secondary" id="dv2DCancel">Cancelar</button><button class="btn btn-primary" id="dv2DSave"><i class="fas fa-save"></i> Guardar</button>`
         );
         bindEmojiPicker(body, 'dv2DEmoji');
-        bindSubcatEditor(body, d || { subcategories: [] });
+        bindSubcatEditor(body);
 
         const seg = body.querySelector('#dv2DKind');
         seg.addEventListener('click', (e) => {
-            const b = e.target.closest('[data-kind]'); if (!b) return;
+            const b = e.target.closest('[data-kind]');
+            if (!b) return;
             kind = b.dataset.kind;
             seg.querySelectorAll('button').forEach(x => x.classList.toggle('sel', x === b));
         });
@@ -1869,19 +2121,32 @@ const DineroApp = (function () {
         const dWrap = body.querySelector('#dv2DBudgetAmtWrap');
         dTgl.addEventListener('change', () => { dWrap.style.display = dTgl.checked ? 'block' : 'none'; });
 
-        // Lógica del Troceo
+        const splitsListEl = body.querySelector('#dv2DSplitsList');
         function renderSplits() {
-            const list = body.querySelector('#dv2DSplitsList');
-            list.innerHTML = plannedSplits.map((s, i) => `
-                <div style="display:flex; gap:6px; align-items:center;">
-                    <input type="month" class="dv2-input" style="flex:1;" value="${s.month}" onchange="window.updateSplit(${i}, 'month', this.value)">
-                    <input type="number" class="dv2-input" style="width:100px;" value="${s.amount}" onchange="window.updateSplit(${i}, 'amount', this.value)">
-                    <button type="button" class="dv2-mini-btn" style="color:var(--danger)" onclick="window.removeSplit(${i})"><i class="fas fa-times"></i></button>
+            splitsListEl.innerHTML = plannedSplits.map((s, i) => `
+                <div style="display:flex; gap:6px; align-items:center;" data-split-idx="${i}">
+                    <input type="month" class="dv2-input" style="flex:1;" data-split-field="month" value="${escapeHtml(s.month)}">
+                    <input type="number" step="0.01" class="dv2-input" style="width:100px;" data-split-field="amount" value="${Number(s.amount || 0)}">
+                    <button type="button" class="dv2-mini-btn" style="color:var(--danger)" data-split-del="${i}"><i class="fas fa-times"></i></button>
                 </div>
             `).join('');
         }
-        window.updateSplit = (i, key, val) => { plannedSplits[i][key] = val; };
-        window.removeSplit = (i) => { plannedSplits.splice(i, 1); renderSplits(); };
+        splitsListEl.addEventListener('input', (e) => {
+            const row = e.target.closest('[data-split-idx]');
+            if (!row) return;
+            const i = Number(row.dataset.splitIdx);
+            const field = e.target.dataset.splitField;
+            if (plannedSplits[i] && field) {
+                plannedSplits[i][field] = field === 'amount' ? round2(parseFloat(e.target.value) || 0) : e.target.value;
+            }
+        });
+        splitsListEl.addEventListener('click', (e) => {
+            const delBtn = e.target.closest('[data-split-del]');
+            if (delBtn) {
+                plannedSplits.splice(Number(delBtn.dataset.splitDel), 1);
+                renderSplits();
+            }
+        });
 
         body.querySelector('#dv2DAddSplit').onclick = () => {
             plannedSplits.push({ month: currentMonthKey(), amount: 0 });
@@ -1889,9 +2154,11 @@ const DineroApp = (function () {
         };
         body.querySelector('#dv2DSplitEven').onclick = () => {
             const total = parseFloat(body.querySelector('#dv2DAmt').value) || 0;
-            const n = plannedSplits.length || 2;
-            const per = round2(total / n);
-            plannedSplits.forEach(s => s.amount = per);
+            if (plannedSplits.length === 0) {
+                plannedSplits.push({ month: currentMonthKey(), amount: 0 }, { month: addMonths(todayISO(), 1).slice(0, 7), amount: 0 });
+            }
+            const per = round2(total / plannedSplits.length);
+            plannedSplits.forEach(s => { s.amount = per; });
             renderSplits();
         };
         renderSplits();
@@ -1906,42 +2173,54 @@ const DineroApp = (function () {
             const mk = currentMonthKey();
             const subcats = collectSubcatsFromEditor(body, d || { subcategories: [] });
 
-            let budgetAmount;
-            if (subcats.length > 0) {
-                budgetAmount = subcats.reduce((s, sc) => s + Number(sc.budgetAmount || 0), 0);
-            } else {
-                budgetAmount = incl && amtRaw && parseFloat(amtRaw) > 0 ? round2(parseFloat(amtRaw)) : (incl ? total : 0);
-            }
+            const budgetAmount = subcats.length > 0
+                ? round2(subcats.reduce((s, sc) => s + Number(sc.budgetAmount || 0), 0))
+                : (incl && amtRaw && parseFloat(amtRaw) > 0 ? round2(parseFloat(amtRaw)) : (incl ? total : 0));
 
-            const versions = d ? (d.versions || {}) : {};
+            const versions = d ? { ...(d.versions || {}) } : {};
             if (!versions[mk]) versions[mk] = {};
             versions[mk].budgetAmount = budgetAmount;
             versions[mk].subcategories = subcats.map(s => ({ id: s.id, name: s.name, icon: s.icon, budgetAmount: s.budgetAmount }));
 
             const obj = {
-                id: d ? d.id : uid('d'), kind, emoji: pickedEmoji(body, 'dv2DEmoji'),
-                name, total, returned: d ? d.returned : 0,
+                id: d ? d.id : uid('d'),
+                kind,
+                emoji: pickedEmoji(body, 'dv2DEmoji'),
+                name,
+                total,
+                returned: d ? d.returned : 0,
                 dueDate: body.querySelector('#dv2DDue').value || '',
                 accountId: body.querySelector('#dv2DAcc').value || null,
-                includeInBudget: incl, budgetAmount,
-                versions, subcategories: subcats,
-                plannedSplits: plannedSplits.filter(s => s.amount > 0), // AÑADIDO
+                includeInBudget: incl,
+                budgetAmount,
+                versions,
+                subcategories: subcats,
+                plannedSplits: plannedSplits.filter(s => Number(s.amount) > 0),
                 counterparty: body.querySelector('#dv2DCounterparty').value.trim(),
                 note: body.querySelector('#dv2DNote').value.trim(),
                 history: d ? d.history : []
             };
-            if (d) Object.assign(d, obj); else data.debts.push(obj);
-            saveData(); closeModal(); renderAll(); toast(d ? 'Deuda actualizada' : 'Deuda registrada');
+            if (d) Object.assign(d, obj);
+            else data.debts.push(obj);
+            saveData();
+            closeModal();
+            renderAll();
+            toast(d ? 'Deuda actualizada' : 'Deuda registrada');
         };
 
-        if (d) body.parentElement.querySelector('#dv2DDel').onclick = () => confirmDelete(`¿Eliminar «${d.name}»?`, () => {
-            data.debts = data.debts.filter(x => x.id !== d.id);
-            saveData(); closeModal(); renderAll();
-        });
+        if (d) {
+            body.parentElement.querySelector('#dv2DDel').onclick = () => confirmDelete(`¿Eliminar «${d.name}»?`, () => {
+                data.debts = data.debts.filter(x => x.id !== d.id);
+                saveData();
+                closeModal();
+                renderAll();
+            });
+        }
     }
 
     function openDebtDetailModal(id) {
-        const d = data.debts.find(x => x.id === id); if (!d) return;
+        const d = data.debts.find(x => x.id === id);
+        if (!d) return;
         const col = d.kind === 'pay' ? '#ef4444' : '#0ea5e9';
         const pct = d.total ? Math.min(100, Math.round(d.returned / d.total * 100)) : 0;
         const body = openModal(
@@ -1960,10 +2239,13 @@ const DineroApp = (function () {
     function openLoanModal(editId) {
         const l = editId ? data.loans.find(x => x.id === editId) : null;
         const accNames = getAccounts().map(a => ({ v: a.name, l: a.name }));
+        const currentAccName = l ? getAccountName(l) : ((accNames[0] || {}).v || '');
+
         const body = openModal(
-            `<span class="dv2-badge" style="background:#8b5cf6">${l ? renderIcon(l.emoji, 16) : '🏦'}</span> ${l ? 'Editar préstamo' : 'Nuevo préstamo'}`, '#8b5cf6',
+            `<span class="dv2-badge" style="background:#8b5cf6">${l ? renderIcon(l.emoji, 16) : '🏦'}</span> ${l ? 'Editar préstamo' : 'Nuevo préstamo'}`,
+            '#8b5cf6',
             `
-            ${f('fl0', 'Icono', `<input class="dv2-input" id="dv2LEmoji" value="${l ? l.emoji : '🛋️'}">`)}
+            ${f('fl0', 'Icono', `<input class="dv2-input" id="dv2LEmoji" value="${escapeHtml(l ? l.emoji : '🛋️')}">`)}
             ${f('fl1', 'Nombre', inp('dv2LName', { value: l ? l.name : '' }))}
             <div class="dv2-row2">
                 ${f('fl2', 'Importe financiado (€)', inp('dv2LAmt', { type: 'number', step: '0.01', min: '0', value: l ? l.financed : '' }))}
@@ -1974,7 +2256,7 @@ const DineroApp = (function () {
                 ${f('fl5', 'Cuotas pagadas', inp('dv2LPaid', { type: 'number', min: '0', value: l ? l.paidCount : 0 }))}
             </div>
             ${f('fl6', 'Próximo recibo', inp('dv2LNext', { type: 'date', value: l ? l.nextDate || '' : todayISO() }))}
-            ${f('fl7', 'Cuenta', sel('dv2LAcc', accNames, l ? l.accountName : (accNames[0] || {}).v))}
+            ${f('fl7', 'Cuenta', sel('dv2LAcc', accNames, currentAccName))}
             <div class="dv2-budget-block">
                 <label class="dv2-budget-switch-row">
                     <span class="dv2-switch"><input type="checkbox" id="dv2LInclBudget" ${l && l.includeInBudget ? 'checked' : ''}><span class="dv2-switch-slider"></span></span>
@@ -1988,37 +2270,83 @@ const DineroApp = (function () {
             ${subcatEditorHTML(l || { subcategories: [] })}`,
             `${l ? '<button class="dv2-danger-link" id="dv2LDel">Eliminar</button>' : ''}<button class="btn btn-secondary" id="dv2LCancel">Cancelar</button><button class="btn btn-primary" id="dv2LSave">Guardar</button>`
         );
-        bindSubcatEditor(body, l || { subcategories: [] });
+        bindSubcatEditor(body);
 
-        const calcFin = () => { const qi = parseFloat(body.querySelector('#dv2LQi').value); const n = parseInt(body.querySelector('#dv2LInst').value); if (qi > 0 && n > 0) body.querySelector('#dv2LAmt').value = round2(qi * n); };
-        const calcQi = () => { const tot = parseFloat(body.querySelector('#dv2LAmt').value); const n = parseInt(body.querySelector('#dv2LInst').value); if (tot > 0 && n > 0) body.querySelector('#dv2LQi').value = round2(tot / n); };
-        
+        const calcFin = () => {
+            const qi = parseFloat(body.querySelector('#dv2LQi').value);
+            const n = parseInt(body.querySelector('#dv2LInst').value, 10);
+            if (qi > 0 && n > 0) body.querySelector('#dv2LAmt').value = round2(qi * n);
+        };
+        const calcQi = () => {
+            const tot = parseFloat(body.querySelector('#dv2LAmt').value);
+            const n = parseInt(body.querySelector('#dv2LInst').value, 10);
+            if (tot > 0 && n > 0) body.querySelector('#dv2LQi').value = round2(tot / n);
+        };
+
         body.querySelector('#dv2LQi').addEventListener('input', calcFin);
         body.querySelector('#dv2LInst').addEventListener('input', calcFin);
         body.querySelector('#dv2LAmt').addEventListener('input', calcQi);
 
-        const lTgl = body.querySelector('#dv2LInclBudget'); const lWrap = body.querySelector('#dv2LBudgetAmtWrap'); lTgl.addEventListener('change', () => { lWrap.style.display = lTgl.checked ? 'block' : 'none'; });
+        const lTgl = body.querySelector('#dv2LInclBudget');
+        const lWrap = body.querySelector('#dv2LBudgetAmtWrap');
+        lTgl.addEventListener('change', () => { lWrap.style.display = lTgl.checked ? 'block' : 'none'; });
 
         body.parentElement.querySelector('#dv2LCancel').onclick = closeModal;
         body.parentElement.querySelector('#dv2LSave').onclick = () => {
             const name = body.querySelector('#dv2LName').value.trim();
             const financed = round2(parseFloat(body.querySelector('#dv2LAmt').value));
-            const installments = parseInt(body.querySelector('#dv2LInst').value);
+            const installments = parseInt(body.querySelector('#dv2LInst').value, 10);
             const qi = round2(parseFloat(body.querySelector('#dv2LQi').value));
-            const paid = Math.max(0, parseInt(body.querySelector('#dv2LPaid').value) || 0);
+            const paid = Math.max(0, parseInt(body.querySelector('#dv2LPaid').value, 10) || 0);
             if (!name || isNaN(financed) || isNaN(installments) || isNaN(qi)) { toast('Revisa los datos', 'error'); return; }
-            const isIncl = lTgl.checked; const amtRaw = body.querySelector('#dv2LBudgetAmt').value; const subcats = collectSubcatsFromEditor(body, l || { subcategories: [] });
-            const budgetAmount = subcats.length > 0 ? subcats.reduce((s, sc) => s + sc.budgetAmount, 0) : (isIncl ? (parseFloat(amtRaw) || qi) : 0);
-            
-            const obj = { id: l ? l.id : uid('loan'), emoji: body.querySelector('#dv2LEmoji').value.trim() || '🏦', name, financed, installments, installmentAmount: qi, paidCount: Math.min(paid, installments), nextDate: body.querySelector('#dv2LNext').value || null, accountName: body.querySelector('#dv2LAcc').value, includeInBudget: isIncl, budgetAmount, versions: { [currentMonthKey()]: { budgetAmount } }, subcategories: subcats, payments: l ? l.payments : [] };
-            if (l) Object.assign(l, obj); else data.loans.push(obj);
-            saveData(); closeModal(); renderAll();
+
+            const isIncl = lTgl.checked;
+            const amtRaw = body.querySelector('#dv2LBudgetAmt').value;
+            const subcats = collectSubcatsFromEditor(body, l || { subcategories: [] });
+            const budgetAmount = subcats.length > 0
+                ? round2(subcats.reduce((s, sc) => s + sc.budgetAmount, 0))
+                : (isIncl ? (parseFloat(amtRaw) || qi) : 0);
+
+            const selectedAccName = body.querySelector('#dv2LAcc').value;
+            const matchedAcc = getAccounts().find(a => a.name === selectedAccName);
+
+            const obj = {
+                id: l ? l.id : uid('loan'),
+                emoji: body.querySelector('#dv2LEmoji').value.trim() || '🏦',
+                name,
+                financed,
+                installments,
+                installmentAmount: qi,
+                paidCount: Math.min(paid, installments),
+                nextDate: body.querySelector('#dv2LNext').value || null,
+                accountId: matchedAcc ? matchedAcc.id : null,
+                accountName: selectedAccName,
+                includeInBudget: isIncl,
+                budgetAmount,
+                versions: { ...(l ? l.versions : {}), [currentMonthKey()]: { budgetAmount } },
+                subcategories: subcats,
+                payments: l ? l.payments : []
+            };
+            if (l) Object.assign(l, obj);
+            else data.loans.push(obj);
+            saveData();
+            closeModal();
+            renderAll();
         };
-        if (l) body.parentElement.querySelector('#dv2LDel').onclick = () => { data.loans = data.loans.filter(x => x.id !== l.id); saveData(); closeModal(); renderAll(); };
+
+        if (l) {
+            body.parentElement.querySelector('#dv2LDel').onclick = () => confirmDelete(`¿Eliminar el préstamo «${l.name}»?`, () => {
+                data.loans = data.loans.filter(x => x.id !== l.id);
+                saveData();
+                closeModal();
+                renderAll();
+            });
+        }
     }
 
     function openLoanDetailModal(id) {
-        const l = data.loans.find(x => x.id === id); if (!l) return;
+        const l = data.loans.find(x => x.id === id);
+        if (!l) return;
         const pending = loanPending(l);
         const done = l.paidCount >= l.installments;
         const pct = l.installments ? Math.round(l.paidCount / l.installments * 100) : 0;
@@ -2044,19 +2372,25 @@ const DineroApp = (function () {
         body.parentElement.querySelector('#dv2LClose').onclick = closeModal;
         body.parentElement.querySelector('#dv2LEdit').onclick = () => { closeModal(); openLoanModal(l.id); };
         const payBtn = body.parentElement.querySelector('#dv2LPay');
-        if (payBtn) payBtn.onclick = () => {
-            payLoanInstallment(l.id);
-            App.notifyModuleChange && App.notifyModuleChange('mi-dinero', { reason: 'loan-paid', loanId: l.id });
-            closeModal();
-        };
+        if (payBtn) {
+            payBtn.onclick = () => {
+                payLoanInstallment(l.id);
+                App.notifyModuleChange && App.notifyModuleChange('mi-dinero', { reason: 'loan-paid', loanId: l.id });
+                closeModal();
+            };
+        }
     }
 
-    /* --- GOAL MODAL (MODIFICADO CON TROCEO) --- */
+    /* --- GOAL MODAL (Con troceo) --- */
     function openGoalModal(editId) {
         const g = editId ? data.goals.find(x => x.id === editId) : null;
-        const freqs = [{ v: 'none', l: 'Sin aportación' }, { v: 'weekly', l: 'Semanal' }, { v: 'biweekly', l: 'Quincenal' }, { v: 'monthly', l: 'Mensual' }];
+        const freqs = [
+            { v: 'none', l: 'Sin aportación' }, { v: 'weekly', l: 'Semanal' },
+            { v: 'biweekly', l: 'Quincenal' }, { v: 'monthly', l: 'Mensual' }
+        ];
+        const accOpts = getAccounts().map(a => ({ v: a.id, l: a.name }));
         const isTripFund = g && g.id === 'g-trip-fund';
-        let plannedSplits = g && g.plannedSplits ? JSON.parse(JSON.stringify(g.plannedSplits)) : [];
+        const plannedSplits = g && g.plannedSplits ? clone(g.plannedSplits) : [];
 
         const body = openModal(
             `<span class="dv2-badge" style="background:#10b981">${g ? renderIcon(g.emoji, 16) : '🎯'}</span> ${g ? 'Editar objetivo' : 'Nuevo objetivo'}`,
@@ -2072,7 +2406,10 @@ const DineroApp = (function () {
                 ${f('fg4', 'Frecuencia', sel('dv2GFreq', freqs, g ? g.frequency : 'monthly'))}
                 ${f('fg5', 'Por aportación (€)', inp('dv2GContrib', { type: 'number', step: '0.01', min: '0', value: g ? g.contribution : '' }))}
             </div>
-            ${f('fg6', 'Próxima aportación', inp('dv2GNext', { type: 'date', value: g ? g.nextDate || '' : todayISO() }))}
+            <div class="dv2-row2">
+                ${f('fg6', 'Próxima aportación', inp('dv2GNext', { type: 'date', value: g ? g.nextDate || '' : todayISO() }))}
+                ${f('fgAcc', 'Cuenta asociada', sel('dv2GAcc', [{ v: '', l: '— Sin cuenta —' }].concat(accOpts), g ? (g.accountId || '') : ''))}
+            </div>
 
             <div class="dv2-budget-block">
                 <label class="dv2-budget-switch-row">
@@ -2088,9 +2425,7 @@ const DineroApp = (function () {
                     
                     <div style="margin-top:12px; border-top:1px dashed var(--border); padding-top:12px;">
                         <div style="font-size:11.5px; font-weight:700; color:var(--text-muted); margin-bottom:6px;">TROCEO DE APORTACIONES (Opcional)</div>
-                        <div id="dv2GSplitsList" style="display:flex; flex-direction:column; gap:6px; margin-bottom:8px;">
-                            <!-- Se rellena con JS -->
-                        </div>
+                        <div id="dv2GSplitsList" style="display:flex; flex-direction:column; gap:6px; margin-bottom:8px;"></div>
                         <div style="display:flex; gap:8px;">
                             <button type="button" class="dv2-mini-btn" id="dv2GAddSplit"><i class="fas fa-plus"></i> Añadir Mes</button>
                             <button type="button" class="dv2-mini-btn" id="dv2GSplitEven" style="color:var(--primary)">Equidistar</button>
@@ -2104,25 +2439,38 @@ const DineroApp = (function () {
             `${g && !isTripFund ? '<button class="dv2-danger-link" id="dv2GDel">Eliminar</button>' : ''}<button class="btn btn-secondary" id="dv2GCancel">Cancelar</button><button class="btn btn-primary" id="dv2GSave"><i class="fas fa-save"></i> Guardar</button>`
         );
         bindEmojiPicker(body, 'dv2GEmoji');
-        bindSubcatEditor(body, g || { subcategories: [] });
+        bindSubcatEditor(body);
 
         const gTgl = body.querySelector('#dv2GInclBudget');
         const gWrap = body.querySelector('#dv2GBudgetAmtWrap');
         gTgl.addEventListener('change', () => { gWrap.style.display = gTgl.checked ? 'block' : 'none'; });
 
-        // Lógica del Troceo
+        const splitsListEl = body.querySelector('#dv2GSplitsList');
         function renderSplits() {
-            const list = body.querySelector('#dv2GSplitsList');
-            list.innerHTML = plannedSplits.map((s, i) => `
-                <div style="display:flex; gap:6px; align-items:center;">
-                    <input type="month" class="dv2-input" style="flex:1;" value="${s.month}" onchange="window.updateGSplit(${i}, 'month', this.value)">
-                    <input type="number" class="dv2-input" style="width:100px;" value="${s.amount}" onchange="window.updateGSplit(${i}, 'amount', this.value)">
-                    <button type="button" class="dv2-mini-btn" style="color:var(--danger)" onclick="window.removeGSplit(${i})"><i class="fas fa-times"></i></button>
+            splitsListEl.innerHTML = plannedSplits.map((s, i) => `
+                <div style="display:flex; gap:6px; align-items:center;" data-split-idx="${i}">
+                    <input type="month" class="dv2-input" style="flex:1;" data-split-field="month" value="${escapeHtml(s.month)}">
+                    <input type="number" step="0.01" class="dv2-input" style="width:100px;" data-split-field="amount" value="${Number(s.amount || 0)}">
+                    <button type="button" class="dv2-mini-btn" style="color:var(--danger)" data-split-del="${i}"><i class="fas fa-times"></i></button>
                 </div>
             `).join('');
         }
-        window.updateGSplit = (i, key, val) => { plannedSplits[i][key] = val; };
-        window.removeGSplit = (i) => { plannedSplits.splice(i, 1); renderSplits(); };
+        splitsListEl.addEventListener('input', (e) => {
+            const row = e.target.closest('[data-split-idx]');
+            if (!row) return;
+            const i = Number(row.dataset.splitIdx);
+            const field = e.target.dataset.splitField;
+            if (plannedSplits[i] && field) {
+                plannedSplits[i][field] = field === 'amount' ? round2(parseFloat(e.target.value) || 0) : e.target.value;
+            }
+        });
+        splitsListEl.addEventListener('click', (e) => {
+            const delBtn = e.target.closest('[data-split-del]');
+            if (delBtn) {
+                plannedSplits.splice(Number(delBtn.dataset.splitDel), 1);
+                renderSplits();
+            }
+        });
 
         body.querySelector('#dv2GAddSplit').onclick = () => {
             plannedSplits.push({ month: currentMonthKey(), amount: 0 });
@@ -2130,9 +2478,11 @@ const DineroApp = (function () {
         };
         body.querySelector('#dv2GSplitEven').onclick = () => {
             const total = parseFloat(body.querySelector('#dv2GTarget').value) || 0;
-            const n = plannedSplits.length || 2;
-            const per = round2(total / n);
-            plannedSplits.forEach(s => s.amount = per);
+            if (plannedSplits.length === 0) {
+                plannedSplits.push({ month: currentMonthKey(), amount: 0 }, { month: addMonths(todayISO(), 1).slice(0, 7), amount: 0 });
+            }
+            const per = round2(total / plannedSplits.length);
+            plannedSplits.forEach(s => { s.amount = per; });
             renderSplits();
         };
         renderSplits();
@@ -2148,41 +2498,54 @@ const DineroApp = (function () {
             const subcats = collectSubcatsFromEditor(body, g || { subcategories: [] });
             const contrib = round2(parseFloat(body.querySelector('#dv2GContrib').value) || 0);
 
-            let budgetAmount;
-            if (subcats.length > 0) {
-                budgetAmount = subcats.reduce((s, sc) => s + Number(sc.budgetAmount || 0), 0);
-            } else {
-                budgetAmount = incl && amtRaw && parseFloat(amtRaw) > 0 ? round2(parseFloat(amtRaw)) : (incl ? contrib : 0);
-            }
+            const budgetAmount = subcats.length > 0
+                ? round2(subcats.reduce((s, sc) => s + Number(sc.budgetAmount || 0), 0))
+                : (incl && amtRaw && parseFloat(amtRaw) > 0 ? round2(parseFloat(amtRaw)) : (incl ? contrib : 0));
 
-            const versions = g ? (g.versions || {}) : {};
+            const versions = g ? { ...(g.versions || {}) } : {};
             if (!versions[mk]) versions[mk] = {};
             versions[mk].budgetAmount = budgetAmount;
             versions[mk].subcategories = subcats.map(s => ({ id: s.id, name: s.name, icon: s.icon, budgetAmount: s.budgetAmount }));
 
             const obj = {
-                id: g ? g.id : uid('g'), emoji: pickedEmoji(body, 'dv2GEmoji'), name,
+                id: g ? g.id : uid('g'),
+                emoji: pickedEmoji(body, 'dv2GEmoji'),
+                name,
                 target: targetRaw === '' ? null : round2(parseFloat(targetRaw)),
                 saved: round2(parseFloat(body.querySelector('#dv2GSaved').value) || 0),
                 frequency: body.querySelector('#dv2GFreq').value,
                 contribution: contrib,
                 nextDate: body.querySelector('#dv2GNext').value || '',
-                includeInBudget: incl, budgetAmount, versions, subcategories: subcats,
-                plannedSplits: plannedSplits.filter(s => s.amount > 0), // AÑADIDO
+                accountId: body.querySelector('#dv2GAcc').value || null,
+                includeInBudget: incl,
+                budgetAmount,
+                versions,
+                subcategories: subcats,
+                plannedSplits: plannedSplits.filter(s => Number(s.amount) > 0),
                 contributions: g ? g.contributions : []
             };
-            if (g) Object.assign(g, obj); else data.goals.push(obj);
-            saveData(); closeModal(); renderAll(); toast(g ? 'Objetivo actualizado' : 'Objetivo creado');
+            if (g) Object.assign(g, obj);
+            else data.goals.push(obj);
+            saveData();
+            closeModal();
+            renderAll();
+            toast(g ? 'Objetivo actualizado' : 'Objetivo creado');
         };
+
         const delBtn = body.parentElement.querySelector('#dv2GDel');
-        if (g && delBtn) delBtn.onclick = () => confirmDelete(`¿Eliminar el objetivo «${g.name}»?`, () => {
-            data.goals = data.goals.filter(x => x.id !== g.id);
-            saveData(); closeModal(); renderAll();
-        });
+        if (g && delBtn) {
+            delBtn.onclick = () => confirmDelete(`¿Eliminar el objetivo «${g.name}»?`, () => {
+                data.goals = data.goals.filter(x => x.id !== g.id);
+                saveData();
+                closeModal();
+                renderAll();
+            });
+        }
     }
 
     function openGoalDetailModal(id) {
-        const g = data.goals.find(x => x.id === id); if (!g) return;
+        const g = data.goals.find(x => x.id === id);
+        if (!g) return;
         const pct = g.target ? Math.min(100, Math.round(g.saved / g.target * 100)) : null;
         const movs = [...(g.contributions || [])].sort((a, b) => b.date.localeCompare(a.date));
         const body = openModal(
@@ -2221,7 +2584,7 @@ const DineroApp = (function () {
                 ${f('fc1', 'Importe (€)', inp('dv2GAmt', { type: 'number', step: '0.01', min: '0', value: gn.contribution || '' }))}
                 ${f('fc2', 'Fecha', inp('dv2GDate', { type: 'date', value: todayISO() }))}
             </div>
-            ${f('fcAcc', 'Vincular a cuenta (descuenta el saldo real)', sel('dv2GAcc', [{v:'', l:'— Sin efecto en saldo —'}].concat(getAccounts().map(a => ({ v: a.id, l: `${a.icon || '🏦'} ${a.name}` }))), ''))}`,
+            ${f('fcAcc', 'Vincular a cuenta (descuenta el saldo real)', sel('dv2GAcc', [{ v: '', l: '— Sin efecto en saldo —' }].concat(getAccounts().map(a => ({ v: a.id, l: `${a.icon || '🏦'} ${a.name}` }))), gn.accountId || ''))}`,
             `<button class="btn btn-secondary" id="dv2GACancel">Cancelar</button><button class="btn btn-primary" id="dv2GASave"><i class="fas fa-plus"></i> Registrar</button>`
         );
         body.parentElement.querySelector('#dv2GACancel').onclick = closeModal;
@@ -2239,17 +2602,31 @@ const DineroApp = (function () {
                 gn.nextDate = nd;
             }
             const accId = body.querySelector('#dv2GAcc').value;
-            if (accId) registerMovement({ date, concept: `Aportación · ${gn.name}`, amount: -amt, type: 'out', accountId: accId, module: 'Objetivos', category: gn.name, link: { kind: 'goal', id: gn.id } });
-            else { saveData(); renderAll(); }
-            closeModal(); toast('Aportación registrada');
+            if (accId) {
+                registerMovement({
+                    date, concept: `Aportación · ${gn.name}`, amount: -amt, type: 'out',
+                    accountId: accId, module: 'Objetivos', category: gn.name,
+                    link: { kind: 'goal', id: gn.id }
+                });
+            } else {
+                saveData();
+                renderAll();
+            }
+            closeModal();
+            toast('Aportación registrada');
         };
     }
 
     /* --- RECURRING MODAL --- */
     function openRecurringModal(editId) {
         const r = editId ? data.recurring.find(x => x.id === editId) : null;
-        const periods = [['weekly', 'Semanal'], ['monthly', 'Mensual'], ['quarterly', 'Trimestral'], ['semiannual', 'Semestral'], ['annual', 'Anual']].map(([v, l]) => ({ v, l }));
+        const periods = [
+            ['weekly', 'Semanal'], ['monthly', 'Mensual'], ['quarterly', 'Trimestral'],
+            ['semiannual', 'Semestral'], ['annual', 'Anual']
+        ].map(([v, l]) => ({ v, l }));
         const accNames = getAccounts().map(a => ({ v: a.name, l: `${a.icon || '🏦'} ${a.name}` }));
+        const currentAccName = r ? getAccountName(r) : ((accNames[0] || {}).v || '');
+
         const body = openModal(
             `<span class="dv2-badge" style="background:#0ea5e9">${r ? renderIcon(r.emoji, 16) : '🔁'}</span> ${r ? 'Editar pago recurrente' : 'Nuevo pago recurrente'}`,
             '#0ea5e9',
@@ -2262,7 +2639,7 @@ const DineroApp = (function () {
             </div>
             <div class="dv2-row2">
                 ${f('fr4', 'Próximo cobro', inp('dv2RNext', { type: 'date', value: r ? r.nextDate || '' : todayISO() }))}
-                ${f('fr5', 'Cuenta', sel('dv2RAcc', accNames, r ? r.accountName : (accNames[0] || {}).v))}
+                ${f('fr5', 'Cuenta', sel('dv2RAcc', accNames, currentAccName))}
             </div>
             <div class="dv2-field"><label>Estado</label>
                 <div class="dv2-seg" id="dv2RActive" style="--dv2-accent:#0ea5e9">
@@ -2290,11 +2667,12 @@ const DineroApp = (function () {
             `${r ? '<button class="dv2-danger-link" id="dv2RDel">Eliminar</button>' : ''}<button class="btn btn-secondary" id="dv2RCancel">Cancelar</button><button class="btn btn-primary" id="dv2RSave"><i class="fas fa-save"></i> Guardar</button>`
         );
         bindEmojiPicker(body, 'dv2REmoji');
-        bindSubcatEditor(body, r || { subcategories: [] });
+        bindSubcatEditor(body);
 
         let active = r ? r.active : true;
         body.querySelector('#dv2RActive').addEventListener('click', (e) => {
-            const b = e.target.closest('[data-active]'); if (!b) return;
+            const b = e.target.closest('[data-active]');
+            if (!b) return;
             active = b.dataset.active === '1';
             body.querySelectorAll('#dv2RActive button').forEach(x => x.classList.toggle('sel', x === b));
         });
@@ -2313,37 +2691,55 @@ const DineroApp = (function () {
             const mk = currentMonthKey();
             const subcats = collectSubcatsFromEditor(body, r || { subcategories: [] });
 
-            let budgetAmount;
-            if (subcats.length > 0) {
-                budgetAmount = subcats.reduce((s, sc) => s + Number(sc.budgetAmount || 0), 0);
-            } else {
-                budgetAmount = incl && amtRaw && parseFloat(amtRaw) > 0 ? round2(parseFloat(amtRaw)) : (incl ? amount : 0);
-            }
+            const budgetAmount = subcats.length > 0
+                ? round2(subcats.reduce((s, sc) => s + Number(sc.budgetAmount || 0), 0))
+                : (incl && amtRaw && parseFloat(amtRaw) > 0 ? round2(parseFloat(amtRaw)) : (incl ? amount : 0));
 
-            const versions = r ? (r.versions || {}) : {};
+            const versions = r ? { ...(r.versions || {}) } : {};
             if (!versions[mk]) versions[mk] = {};
             versions[mk].budgetAmount = budgetAmount;
             versions[mk].subcategories = subcats.map(s => ({ id: s.id, name: s.name, icon: s.icon, budgetAmount: s.budgetAmount }));
 
+            const selectedAccName = body.querySelector('#dv2RAcc').value;
+            const matchedAcc = getAccounts().find(a => a.name === selectedAccName);
+
             const obj = {
-                id: r ? r.id : uid('r'), emoji: pickedEmoji(body, 'dv2REmoji'),
-                name, amount, period: body.querySelector('#dv2RPeriod').value,
+                id: r ? r.id : uid('r'),
+                emoji: pickedEmoji(body, 'dv2REmoji'),
+                name,
+                amount,
+                period: body.querySelector('#dv2RPeriod').value,
                 nextDate: body.querySelector('#dv2RNext').value || null,
-                accountName: body.querySelector('#dv2RAcc').value,
-                active, includeInBudget: incl, budgetAmount, versions, subcategories: subcats,
+                accountId: matchedAcc ? matchedAcc.id : null,
+                accountName: selectedAccName,
+                active,
+                includeInBudget: incl,
+                budgetAmount,
+                versions,
+                subcategories: subcats,
                 history: r ? r.history : []
             };
-            if (r) Object.assign(r, obj); else data.recurring.push(obj);
-            saveData(); closeModal(); renderAll(); toast(r ? 'Pago actualizado' : 'Pago creado');
+            if (r) Object.assign(r, obj);
+            else data.recurring.push(obj);
+            saveData();
+            closeModal();
+            renderAll();
+            toast(r ? 'Pago actualizado' : 'Pago creado');
         };
-        if (r) body.parentElement.querySelector('#dv2RDel').onclick = () => confirmDelete(`¿Eliminar «${r.name}»?`, () => {
-            data.recurring = data.recurring.filter(x => x.id !== r.id);
-            saveData(); closeModal(); renderAll();
-        });
+
+        if (r) {
+            body.parentElement.querySelector('#dv2RDel').onclick = () => confirmDelete(`¿Eliminar «${r.name}»?`, () => {
+                data.recurring = data.recurring.filter(x => x.id !== r.id);
+                saveData();
+                closeModal();
+                renderAll();
+            });
+        }
     }
 
     function openRecurringDetailModal(id) {
-        const r = data.recurring.find(x => x.id === id); if (!r) return;
+        const r = data.recurring.find(x => x.id === id);
+        if (!r) return;
         const movs = [...(r.history || [])].sort((a, b) => b.date.localeCompare(a.date));
         const body = openModal(
             `<span class="dv2-badge" style="background:#0ea5e9">${renderIcon(r.emoji, 16)}</span> ${escapeHtml(r.name)}`,
@@ -2358,7 +2754,7 @@ const DineroApp = (function () {
         body.parentElement.querySelector('#dv2REdit').onclick = () => { closeModal(); openRecurringModal(r.id); };
     }
 
-    /* --- COMMITMENT MODAL (solo interno; sin botón público) --- */
+    /* --- COMMITMENT MODAL --- */
     function openCommitmentModal(editId) {
         const c = editId ? data.commitments.find(x => x.id === editId) : null;
         const accOpts = getAccounts().map(a => ({ v: a.id, l: a.name }));
@@ -2387,21 +2783,35 @@ const DineroApp = (function () {
                 executed: c ? c.executed : false,
                 note: body.querySelector('#dv2CNote').value.trim()
             };
-            if (c) { const idx = data.commitments.findIndex(x => x.id === c.id); data.commitments[idx] = obj; }
-            else data.commitments.push(obj);
-            saveData(); closeModal(); renderAll(); toast(c ? 'Compromiso actualizado' : 'Compromiso añadido');
+            if (c) {
+                const idx = data.commitments.findIndex(x => x.id === c.id);
+                data.commitments[idx] = obj;
+            } else {
+                data.commitments.push(obj);
+            }
+            saveData();
+            closeModal();
+            renderAll();
+            toast(c ? 'Compromiso actualizado' : 'Compromiso añadido');
         };
-        if (c) body.parentElement.querySelector('#dv2CDel').onclick = () => confirmDelete(`¿Eliminar «${c.name}»?`, () => {
-            data.commitments = data.commitments.filter(x => x.id !== c.id);
-            saveData(); renderAll();
-        });
+        if (c) {
+            body.parentElement.querySelector('#dv2CDel').onclick = () => confirmDelete(`¿Eliminar «${c.name}»?`, () => {
+                data.commitments = data.commitments.filter(x => x.id !== c.id);
+                saveData();
+                renderAll();
+            });
+        }
     }
 
     /* --- MOVEMENT MODAL --- */
     function openMovementModal(editId) {
         const mv = editId ? data.movements.find(x => x.id === editId) : null;
-        const types = [['out', 'Salida (gasto)'], ['in', 'Entrada (ingreso)'], ['transfer-out', 'Transferencia (salida)'], ['transfer-in', 'Transferencia (entrada)']].map(([v, l]) => ({ v, l }));
+        const types = [
+            ['out', 'Salida (gasto)'], ['in', 'Entrada (ingreso)'],
+            ['transfer-out', 'Transferencia (salida)'], ['transfer-in', 'Transferencia (entrada)']
+        ].map(([v, l]) => ({ v, l }));
         const accOpts = getAccounts().map(a => ({ v: a.id, l: a.name }));
+
         const body = openModal(
             `<span class="dv2-badge" style="background:#64748b">${mv ? '✏️' : '↕️'}</span> ${mv ? 'Editar movimiento' : 'Nuevo movimiento'}`,
             '#64748b',
@@ -2421,16 +2831,21 @@ const DineroApp = (function () {
              <button class="btn btn-primary" id="dv2MSave"><i class="fas fa-save"></i> Guardar</button>`
         );
         body.parentElement.querySelector('#dv2MCancel').onclick = closeModal;
+
         if (mv) {
             body.parentElement.querySelector('#dv2MDelete').onclick = () => {
                 confirmDelete('¿Eliminar este movimiento?', () => {
                     const acc = getAccounts().find(a => a.id === mv.accountId);
-                    if (acc) acc.balance = round2(acc.balance - mv.amount);
+                    if (acc) acc.balance = round2(Number(acc.balance || 0) - mv.amount);
                     data.movements = data.movements.filter(x => x.id !== mv.id);
-                    App.saveData(); saveData(); closeModal(); renderAll();
+                    App.saveData();
+                    saveData();
+                    closeModal();
+                    renderAll();
                 });
             };
         }
+
         body.parentElement.querySelector('#dv2MSave').onclick = () => {
             const concept = body.querySelector('#dv2MConcept').value.trim();
             const rawAmount = round2(parseFloat(body.querySelector('#dv2MAmt').value));
@@ -2438,19 +2853,35 @@ const DineroApp = (function () {
             const accountId = body.querySelector('#dv2MAcc').value;
             if (!concept || isNaN(rawAmount) || rawAmount <= 0) { toast('Datos incompletos', 'error'); return; }
             const amount = type === 'in' || type === 'transfer-in' ? rawAmount : -rawAmount;
+
             if (mv) {
                 const oldAcc = getAccounts().find(a => a.id === mv.accountId);
-                if (oldAcc) oldAcc.balance = round2(oldAcc.balance - mv.amount);
-                Object.assign(mv, { concept, amount, date: body.querySelector('#dv2MDate').value, type, accountId, currency: body.querySelector('#dv2MCur').value });
+                if (oldAcc) oldAcc.balance = round2(Number(oldAcc.balance || 0) - mv.amount);
+                Object.assign(mv, {
+                    concept, amount, date: body.querySelector('#dv2MDate').value,
+                    type, accountId, currency: body.querySelector('#dv2MCur').value
+                });
             } else {
-                data.movements.unshift({ id: uid('mv'), concept, amount, type, date: body.querySelector('#dv2MDate').value, accountId, currency: body.querySelector('#dv2MCur').value });
+                data.movements.unshift({
+                    id: uid('mv'), concept, amount, type,
+                    date: body.querySelector('#dv2MDate').value, accountId,
+                    currency: body.querySelector('#dv2MCur').value
+                });
             }
+
             const newAcc = getAccounts().find(a => a.id === accountId);
-            if (newAcc && ['in', 'out', 'transfer-in', 'transfer-out'].includes(type)) newAcc.balance = round2(newAcc.balance + amount);
-            App.saveData(); saveData(); closeModal(); renderAll(); toast('Movimiento guardado');
+            if (newAcc && ['in', 'out', 'transfer-in', 'transfer-out'].includes(type)) {
+                newAcc.balance = round2(Number(newAcc.balance || 0) + amount);
+            }
+            App.saveData();
+            saveData();
+            closeModal();
+            renderAll();
+            toast('Movimiento guardado');
         };
     }
 
+    /* Modales de confirmación no bloqueantes (sin window.confirm) */
     function confirmDelete(message, onYes) {
         const body = openModal(
             '<span class="dv2-badge" style="background:#ef4444">⚠️</span> Confirmar',
@@ -2461,12 +2892,23 @@ const DineroApp = (function () {
         body.parentElement.querySelector('#dv2ConfNo').onclick = closeModal;
         body.parentElement.querySelector('#dv2ConfYes').onclick = () => { closeModal(); onYes(); };
     }
+
+    function confirmSubAction(message, actionLabel, accentColor, onYes) {
+        const body = openSubModal(
+            `<span class="dv2-badge" style="background:${accentColor}">⚠️</span> Confirmar`,
+            `<div style="font-size:13px">${escapeHtml(message)}</div>`,
+            `<button class="btn btn-secondary" id="dv2SubConfNo">Cancelar</button><button class="btn" id="dv2SubConfYes" style="background:${accentColor};color:#fff;border-color:${accentColor}">${escapeHtml(actionLabel)}</button>`
+        );
+        body.parentElement.querySelector('#dv2SubConfNo').onclick = closeSubModal;
+        body.parentElement.querySelector('#dv2SubConfYes').onclick = () => { closeSubModal(); onYes(); };
+    }
+
     function toast(msg, type = 'success') {
         if (window.App && App.showToast) App.showToast(msg, type);
     }
 
     /* =========================================================
-       LISTENER app:module-changed
+       LISTENER DE CAMBIOS ENTRE MÓDULOS
        ========================================================= */
     let _dineroBound = false;
     function bindModuleChange() {
@@ -2489,6 +2931,7 @@ const DineroApp = (function () {
         bindModuleChange();
         try { checkAndResetWalletsForNewMonth(); } catch (e) { console.warn('[DineroApp] init close:', e); }
     }
+
     function onThemeChange() {}
 
     function getTripFundGoal() {
@@ -2530,26 +2973,38 @@ const DineroApp = (function () {
     }
 
     function distributeExtraIncome(payload) {
-        const { amount, savingsPct = 0, tripsPct = 0, personalPct = 0, date = todayISO(), concept = 'Reparto de extra', accountId } = payload || {};
+        const { amount, savingsPct = 0, tripsPct = 0, date = todayISO(), concept = 'Reparto de extra', accountId } = payload || {};
         const total = round2(Number(amount) || 0);
         if (total <= 0) return null;
         const accId = accountId || (getAccounts()[0] || {}).id;
-        const mv = registerMovement({ date, concept, amount: total, type: 'in', accountId: accId, module: 'Ingresos', category: concept, link: { kind: 'income', id: 'extra-' + uid('x') } });
+        const mv = registerMovement({
+            date, concept, amount: total, type: 'in', accountId: accId,
+            module: 'Ingresos', category: concept,
+            link: { kind: 'income', id: 'extra-' + uid('x') }
+        });
+
         const savingsAmt = round2(total * savingsPct / 100);
         if (savingsAmt > 0) {
             const savingsAcc = getAccounts().find(a => a.id === 'acc-tr') || getAccounts().find(a => a.type === 'inversion');
             if (savingsAcc && accId) {
-                registerMovement({ date, concept: `${concept} → Ahorro`, amount: -savingsAmt, type: 'transfer-out', accountId: accId, module: 'Ingresos', category: 'Ahorro' });
-                registerMovement({ date, concept: `${concept} → Ahorro`, amount: savingsAmt, type: 'transfer-in', accountId: savingsAcc.id, module: 'Ingresos', category: 'Ahorro' });
+                registerMovement({
+                    date, concept: `${concept} → Ahorro`, amount: -savingsAmt,
+                    type: 'transfer-out', accountId: accId, module: 'Ingresos', category: 'Ahorro'
+                });
+                registerMovement({
+                    date, concept: `${concept} → Ahorro`, amount: savingsAmt,
+                    type: 'transfer-in', accountId: savingsAcc.id, module: 'Ingresos', category: 'Ahorro'
+                });
             }
         }
+
         const tripsAmt = round2(total * tripsPct / 100);
         if (tripsAmt > 0) {
             const g = getTripFundGoal();
             if (g) {
                 g.contributions = g.contributions || [];
                 g.contributions.push({ id: uid('sc'), date, amount: tripsAmt, note: `${concept} → Viajes` });
-                g.saved = g.contributions.reduce((s, c) => s + c.amount, 0);
+                g.saved = round2(g.contributions.reduce((s, c) => s + c.amount, 0));
             }
         }
         saveData();
@@ -2565,11 +3020,18 @@ const DineroApp = (function () {
             if (exists) return exists;
         }
         const accId = payload.accountId || (getAccounts()[0] || {}).id;
-        const mv = { id: uid('mv'), date: payload.date || todayISO(), concept: payload.concept || 'Ingreso', amount: amt, type: 'in', accountId: accId, module: payload.module || 'Ingresos', category: payload.category || '', link };
+        const mv = {
+            id: uid('mv'), date: payload.date || todayISO(),
+            concept: payload.concept || 'Ingreso', amount: amt, type: 'in',
+            accountId: accId, module: payload.module || 'Ingresos',
+            category: payload.category || '', link
+        };
         data.movements.unshift(mv);
         const acc = getAccounts().find(a => a.id === accId);
-        if (acc) acc.balance = round2(acc.balance + amt);
-        App.saveData(); saveData(); renderAll();
+        if (acc) acc.balance = round2(Number(acc.balance || 0) + amt);
+        App.saveData();
+        saveData();
+        renderAll();
         return mv;
     }
 
@@ -2582,11 +3044,18 @@ const DineroApp = (function () {
             if (exists) return exists;
         }
         const accId = payload.accountId || (getAccounts()[0] || {}).id;
-        const mv = { id: uid('mv'), date: payload.date || todayISO(), concept: payload.concept || 'Gasto', amount: -amt, type: 'out', accountId: accId, module: payload.module || 'Gastos', category: payload.category || '', link };
+        const mv = {
+            id: uid('mv'), date: payload.date || todayISO(),
+            concept: payload.concept || 'Gasto', amount: -amt, type: 'out',
+            accountId: accId, module: payload.module || 'Gastos',
+            category: payload.category || '', link
+        };
         data.movements.unshift(mv);
         const acc = getAccounts().find(a => a.id === accId);
-        if (acc) acc.balance = round2(acc.balance - amt);
-        App.saveData(); saveData(); renderAll();
+        if (acc) acc.balance = round2(Number(acc.balance || 0) - amt);
+        App.saveData();
+        saveData();
+        renderAll();
         return mv;
     }
 
@@ -2595,7 +3064,9 @@ const DineroApp = (function () {
         return g ? {
             goalTotal: g.target,
             saved: g.saved,
-            contributions: (g.contributions || []).map(c => ({ id: c.id, date: c.date, amount: c.amount, payer: c.payer || '', note: c.note || '' }))
+            contributions: (g.contributions || []).map(c => ({
+                id: c.id, date: c.date, amount: c.amount, payer: c.payer || '', note: c.note || ''
+            }))
         } : { goalTotal: 0, saved: 0, contributions: [] };
     }
 
@@ -2605,9 +3076,13 @@ const DineroApp = (function () {
         const amt = Number(amount) || 0;
         if (amt <= 0) return null;
         g.contributions = g.contributions || [];
-        g.contributions.push({ id: uid('sc'), date: date || todayISO(), amount: amt, payer: payer || '', note: note || 'Aportación' });
-        g.saved = g.contributions.reduce((s, c) => s + c.amount, 0);
-        saveData(); renderAll();
+        g.contributions.push({
+            id: uid('sc'), date: date || todayISO(), amount: amt,
+            payer: payer || '', note: note || 'Aportación'
+        });
+        g.saved = round2(g.contributions.reduce((s, c) => s + c.amount, 0));
+        saveData();
+        renderAll();
         return g;
     }
 
@@ -2625,33 +3100,69 @@ const DineroApp = (function () {
         addTripSavingsContribution,
 
         /* Fase 2 · API */
-        getState: () => JSON.parse(JSON.stringify(data)),
+        getState: () => clone(data),
 
         /* Fase 5 · Integración con Presupuesto Común */
         getBudgetItems: () => {
             const items = [];
             const mk = currentMonthKey();
+            const accIndex = buildAccountIndex();
 
             data.debts.filter(d => d.includeInBudget && d.returned < d.total).forEach(d => {
-                items.push({ id: d.id, type: 'debt', name: d.name, icon: d.emoji, budgetAmount: getEffectiveAmount(d, mk) || Math.max(0, d.total - d.returned), spentAmount: (d.history || []).filter(h => String(h.date).startsWith(mk)).reduce((s, h) => s + Number(h.amount || 0), 0), accountId: d.accountId, includeInBudget: true });
+                const acc = resolveAccount(d, accIndex);
+                items.push({
+                    id: d.id, type: 'debt', name: d.name, icon: d.emoji,
+                    budgetAmount: getEffectiveAmount(d, mk) || Math.max(0, round2(d.total - d.returned)),
+                    spentAmount: round2((d.history || []).filter(h => String(h.date).startsWith(mk)).reduce((s, h) => s + Number(h.amount || 0), 0)),
+                    accountId: acc ? acc.id : d.accountId,
+                    includeInBudget: true
+                });
             });
 
             data.wallets.filter(w => w.includeInBudget).forEach(w => {
-                items.push({ id: w.id, type: 'wallet', name: w.name, icon: w.emoji, budgetAmount: getEffectiveAmount(w, mk), spentAmount: (w.movements || []).filter(m => m.type === 'out' && String(m.date).startsWith(mk)).reduce((s, m) => s + Number(m.amount || 0), 0), accountId: w.accountId, includeInBudget: true });
+                const acc = resolveAccount(w, accIndex);
+                items.push({
+                    id: w.id, type: 'wallet', name: w.name, icon: w.emoji,
+                    budgetAmount: getEffectiveAmount(w, mk),
+                    spentAmount: round2((w.movements || []).filter(m => m.type === 'out' && String(m.date).startsWith(mk)).reduce((s, m) => s + Number(m.amount || 0), 0)),
+                    accountId: acc ? acc.id : w.accountId,
+                    includeInBudget: true
+                });
             });
 
             data.loans.filter(l => l.includeInBudget && l.paidCount < l.installments).forEach(l => {
-                const acc = getAccounts().find(a => a.name === l.accountName);
-                items.push({ id: l.id, type: 'loan', name: l.name, icon: l.emoji, budgetAmount: getEffectiveAmount(l, mk) || Number(l.installmentAmount || 0), spentAmount: (l.payments || []).filter(p => String(p.date).startsWith(mk)).reduce((s, p) => s + Number(p.amount || 0), 0), accountId: acc ? acc.id : null, accountName: l.accountName, includeInBudget: true });
+                const acc = resolveAccount(l, accIndex);
+                items.push({
+                    id: l.id, type: 'loan', name: l.name, icon: l.emoji,
+                    budgetAmount: getEffectiveAmount(l, mk) || Number(l.installmentAmount || 0),
+                    spentAmount: round2((l.payments || []).filter(p => String(p.date).startsWith(mk)).reduce((s, p) => s + Number(p.amount || 0), 0)),
+                    accountId: acc ? acc.id : null,
+                    accountName: acc ? acc.name : l.accountName,
+                    includeInBudget: true
+                });
             });
 
             data.goals.filter(g => g.includeInBudget && (g.target == null || g.saved < g.target)).forEach(g => {
-                items.push({ id: g.id, type: 'goal', name: g.name, icon: g.emoji, budgetAmount: getEffectiveAmount(g, mk) || Number(g.contribution || 0), spentAmount: (g.contributions || []).filter(c => String(c.date).startsWith(mk)).reduce((s, c) => s + Number(c.amount || 0), 0), accountId: g.accountId, includeInBudget: true });
+                const acc = resolveAccount(g, accIndex);
+                items.push({
+                    id: g.id, type: 'goal', name: g.name, icon: g.emoji,
+                    budgetAmount: getEffectiveAmount(g, mk) || Number(g.contribution || 0),
+                    spentAmount: round2((g.contributions || []).filter(c => String(c.date).startsWith(mk)).reduce((s, c) => s + Number(c.amount || 0), 0)),
+                    accountId: acc ? acc.id : (g.accountId || null),
+                    includeInBudget: true
+                });
             });
 
             data.recurring.filter(r => r.active && r.includeInBudget).forEach(r => {
-                const acc = getAccounts().find(a => a.name === r.accountName);
-                items.push({ id: r.id, type: 'recurring', name: r.name, icon: r.emoji, budgetAmount: getEffectiveAmount(r, mk) || Number(r.amount || 0), spentAmount: (r.history || []).filter(h => String(h.date).startsWith(mk)).reduce((s, h) => s + Math.abs(Number(h.amount || 0)), 0), accountId: acc ? acc.id : null, accountName: r.accountName, includeInBudget: true });
+                const acc = resolveAccount(r, accIndex);
+                items.push({
+                    id: r.id, type: 'recurring', name: r.name, icon: r.emoji,
+                    budgetAmount: getEffectiveAmount(r, mk) || Number(r.amount || 0),
+                    spentAmount: round2((r.history || []).filter(h => String(h.date).startsWith(mk)).reduce((s, h) => s + Math.abs(Number(h.amount || 0)), 0)),
+                    accountId: acc ? acc.id : null,
+                    accountName: acc ? acc.name : r.accountName,
+                    includeInBudget: true
+                });
             });
 
             return items;
@@ -2678,12 +3189,16 @@ const DineroApp = (function () {
                     d.returned = round2(d.returned + amt);
                     d.history = d.history || [];
                     d.history.push({ id: uid('dh'), date: todayISO(), amount: amt, note: 'Pago desde Presupuesto' });
-                    if (d.accountId) registerMovement({
-                        date: todayISO(), concept: `Deuda: ${d.name}`,
-                        amount: d.kind === 'pay' ? -amt : amt,
-                        type: d.kind === 'pay' ? 'out' : 'in',
-                        accountId: d.accountId, module: 'Deudas', category: d.name, link: { kind: 'debt', id: d.id }
-                    });
+                    const acc = resolveAccount(d);
+                    if (acc) {
+                        registerMovement({
+                            date: todayISO(), concept: `Deuda: ${d.name}`,
+                            amount: d.kind === 'pay' ? -amt : amt,
+                            type: d.kind === 'pay' ? 'out' : 'in',
+                            accountId: acc.id, module: 'Deudas', category: d.name,
+                            link: { kind: 'debt', id: d.id }
+                        });
+                    }
                 }
             } else if (type === 'loan') {
                 payLoanInstallment(id);
@@ -2692,11 +3207,15 @@ const DineroApp = (function () {
                 const w = data.wallets.find(x => x.id === id);
                 if (w) {
                     w.movements.push({ id: uid('wm'), date: todayISO(), concept: 'Aportación desde Presupuesto', amount: amt, type: 'in' });
-                    if (w.accountId) registerMovement({
-                        date: todayISO(), concept: `Monedero: ${w.name}`,
-                        amount: -amt, type: 'out', accountId: w.accountId,
-                        module: 'Wallets', category: w.name, link: { kind: 'wallet', id: w.id }
-                    });
+                    const acc = resolveAccount(w);
+                    if (acc) {
+                        registerMovement({
+                            date: todayISO(), concept: `Monedero: ${w.name}`,
+                            amount: -amt, type: 'out', accountId: acc.id,
+                            module: 'Wallets', category: w.name,
+                            link: { kind: 'wallet', id: w.id }
+                        });
+                    }
                 }
             } else if (type === 'goal') {
                 const g = data.goals.find(x => x.id === id);
@@ -2704,33 +3223,44 @@ const DineroApp = (function () {
                     g.saved = round2(g.saved + amt);
                     g.contributions = g.contributions || [];
                     g.contributions.push({ id: uid('gc'), date: todayISO(), amount: amt });
-                    if (g.accountId) registerMovement({
-                        date: todayISO(), concept: `Objetivo: ${g.name}`,
-                        amount: -amt, type: 'out', accountId: g.accountId,
-                        module: 'Objetivos', category: g.name, link: { kind: 'goal', id: g.id }
-                    });
+                    const acc = resolveAccount(g);
+                    if (acc) {
+                        registerMovement({
+                            date: todayISO(), concept: `Objetivo: ${g.name}`,
+                            amount: -amt, type: 'out', accountId: acc.id,
+                            module: 'Objetivos', category: g.name,
+                            link: { kind: 'goal', id: g.id }
+                        });
+                    }
                 }
             } else if (type === 'recurring') {
                 const r = data.recurring.find(x => x.id === id);
                 if (r && r.active) {
                     r.history = r.history || [];
                     r.history.push({ id: uid('rh'), date: todayISO(), amount: amt, note: 'Pago desde Presupuesto' });
-                    const accKey = String(r.accountName || '').toLowerCase().split(' ')[0];
-                    const acc = getAccounts().find(a => (a.name || '').toLowerCase().includes(accKey));
-                    if (acc) registerMovement({
-                        date: todayISO(), concept: r.name,
-                        amount: -amt, type: 'out', accountId: acc.id,
-                        module: 'Recurrentes', category: r.name, link: { kind: 'recurring', id: r.id }
-                    });
+                    const acc = resolveAccount(r);
+                    if (acc) {
+                        registerMovement({
+                            date: todayISO(), concept: r.name,
+                            amount: -amt, type: 'out', accountId: acc.id,
+                            module: 'Recurrentes', category: r.name,
+                            link: { kind: 'recurring', id: r.id }
+                        });
+                    }
                     if (r.nextDate) {
-                        const stepDays = r.period === 'weekly' ? 7 : r.period === 'quarterly' ? 91 : r.period === 'semiannual' ? 182 : r.period === 'annual' ? 365 : 30;
+                        const stepDays = r.period === 'weekly' ? 7
+                            : r.period === 'quarterly' ? 91
+                            : r.period === 'semiannual' ? 182
+                            : r.period === 'annual' ? 365 : 30;
                         let nd = r.nextDate;
                         while (nd <= todayISO()) nd = addDays(nd, stepDays);
                         r.nextDate = nd;
                     }
                 }
             }
-            App.saveData(); saveData(); renderAll();
+            App.saveData();
+            saveData();
+            renderAll();
         },
 
         registerExternalIncome,
@@ -2743,17 +3273,21 @@ const DineroApp = (function () {
         getSavings: () => {
             const byGoal = {};
             data.goals.forEach(g => { byGoal[g.name] = g.saved; });
-            return { total: data.goals.reduce((s, g) => s + g.saved, 0), byGoal };
+            return { total: round2(data.goals.reduce((s, g) => s + g.saved, 0)), byGoal };
         },
         getRealBalance: realBalance,
-        getAvailable: () => ({ now: availableNow(viewFilters.accountId), global: availableGlobal(viewFilters.accountId), horizon: data.settings.horizonDays }),
+        getAvailable: () => ({
+            now: availableNow(viewFilters.accountId),
+            global: availableGlobal(viewFilters.accountId),
+            horizon: data.settings.horizonDays
+        }),
         resetDemo: () => {
             data = clone(DEFAULT_MOCK);
             saveData();
             renderAll();
         },
 
-        /* EXPONER MODALES PARA PRESUPUESTO */
+        /* Modales públicos para Presupuesto */
         openWalletModal,
         openDebtModal,
         openLoanModal,
@@ -2765,10 +3299,15 @@ const DineroApp = (function () {
             if (!w) return;
             const wm = { id: uid('wm'), date: date || todayISO(), concept, amount, type };
             w.movements.push(wm);
-            const mv = { id: uid('mv'), date: date || todayISO(), concept, amount: type === 'out' ? -amount : amount, type, accountId: w.accountId, module: 'Wallets', category: w.name };
+            const mv = {
+                id: uid('mv'), date: date || todayISO(), concept,
+                amount: type === 'out' ? -amount : amount, type,
+                accountId: w.accountId, module: 'Wallets', category: w.name
+            };
             data.movements.unshift(mv);
-            saveData(); renderAll();
-        },
+            saveData();
+            renderAll();
+        }
     };
 })();
 
