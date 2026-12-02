@@ -1,5 +1,5 @@
 /* =============================================================================
-   INGRESOS-PERSONALES.JS · v13 — Bucle Cerrado Solo Cuentas Comunes
+   INGRESOS-PERSONALES.JS · v13 — Bucle Cerrado Solo Cuentas Comunes + Firestore
    -----------------------------------------------------------------------------
    Cambios clave respecto a v12:
      · getPcNeeds(mk) conectado directamente a BudgetApp.getPcSummary(mk) con
@@ -11,6 +11,7 @@
      · Pagas extras: sin cuentas personales; abona directamente la parte común
        de Ahorro (cuenta inversión/ahorro) y Viajes (fondo viajes).
      · Sustituidos todos los confirm() nativos por modal propio.
+     · Conectado a DataService (Cloud Firestore) manteniendo todas las funciones.
    ============================================================================= */
 const IngresosModulo = (function () {
     'use strict';
@@ -101,13 +102,22 @@ const IngresosModulo = (function () {
     function ensureState() { if (!state) state = loadState(); return state; }
     function loadState() {
         try {
-            const raw = JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null');
+            const raw = (window.DataService && typeof DataService.loadStored === 'function')
+                ? DataService.loadStored(STORAGE_KEY, null)
+                : JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null');
             const def = defaultState();
-            if (!raw || typeof raw !== 'object' || raw.version !== 11) return def;
+            if (!raw || typeof raw !== 'object' || Number(raw.version) !== 11) return def;
             return Object.assign(def, raw);
         } catch (e) { return defaultState(); }
     }
-    function save() { try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch (e) {} }
+    function save() {
+        try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch (e) {}
+        if (window.DataService && typeof DataService.saveStored === 'function') {
+            DataService.saveStored(STORAGE_KEY, state);
+        } else if (window.App && typeof App.saveStored === 'function') {
+            App.saveStored(STORAGE_KEY, state);
+        }
+    }
     function notify(detail) {
         save();
         if (window.App && typeof App.notifyModuleChange === 'function') App.notifyModuleChange(MODULE, detail || {});
@@ -1952,6 +1962,13 @@ const IngresosModulo = (function () {
         document.addEventListener('app:module-changed', (e) => {
             const src = e.detail && e.detail.source;
             if (!src || src === MODULE) return;
+            const cont = document.querySelector('#sec-ingresos-personales');
+            if (cont && cont.isConnected && cont.innerHTML.trim()) {
+                try { render(cont); } catch (err) { /* noop */ }
+            }
+        });
+        document.addEventListener('app:data-refreshed', () => {
+            state = loadState();
             const cont = document.querySelector('#sec-ingresos-personales');
             if (cont && cont.isConnected && cont.innerHTML.trim()) {
                 try { render(cont); } catch (err) { /* noop */ }
