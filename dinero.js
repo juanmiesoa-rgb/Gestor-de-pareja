@@ -3228,6 +3228,48 @@ const DineroApp = (function () {
                 const acc = resolveAccount(r, accIndex);
                 items.push({
                     id: r.id, type: 'recurring', name: r.name, icon: r.emoji,
+                    budgetAmount: getEffectiveAmount(r, mk) || Number(r.amount || 0),
+                    spentAmount: round2((r.history || []).filter(h => String(h.date).startsWith(mk)).reduce((s, h) => s + Number(h.amount || 0), 0)),
+                    accountId: acc ? acc.id : (r.accountId || null),
+                    accountName: acc ? acc.name : r.accountName,
+                    includeInBudget: true
+                });
+            });
+
+            return items;
+        },
+
+        updateBudgetItemAmount: (id, type, amount, period) => {
+            const amt = round2(Math.abs(Number(amount) || 0));
+            const collectionMap = {
+                debt: data.debts,
+                loan: data.loans,
+                wallet: data.wallets,
+                goal: data.goals,
+                recurring: data.recurring
+            };
+            const list = collectionMap[type] || [];
+            let target = list.find(x => x.id === id);
+            if (!target) {
+                for (const candidate of list) {
+                    const sub = (candidate.subcategories || []).find(s => s.id === id);
+                    if (sub) {
+                        target = sub;
+                        break;
+                    }
+                }
+            }
+            if (!target) return;
+            const mk = period || currentMonthKey();
+            setVersionBudget(target, mk, amt);
+            if (target !== list.find(x => x.id === target.id)) {
+                const parent = list.find(p => (p.subcategories || []).some(s => s.id === target.id));
+                if (parent) recalcParentBudget(parent);
+            }
+            saveData('budget-item-updated');
+            renderAll();
+        },
+
         payBudgetItem: (id, type, amount, subcategory) => {
             const amt = round2(Math.abs(Number(amount) || 0));
             const collectionMap = {
