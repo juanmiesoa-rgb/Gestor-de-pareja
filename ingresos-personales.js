@@ -208,31 +208,131 @@ const IngresosModulo = (function () {
             distribution[id] = { savingsPct: 20 };
         });
         return {
-            version: 11, profiles, distribution,
+            version: 11,
+            updatedAt: null,
+            profiles,
+            distribution,
+            monthlyDistribution: {},
             extraDistribution: { savings: 50, trips: 20 },
-            monthlyControl: {}, individualExpenses: {}, extraPayments: {},
+            monthlyControl: {},
+            individualExpenses: {},
+            extraPayments: {},
             drafts: []
         };
+    }
+
+    /** Limpia valores undefined/NaN antes de enviar a Firestore (Firestore rechaza undefined) */
+    function sanitizeForFirestore(obj) {
+        if (obj === null || obj === undefined) return null;
+        if (typeof obj === 'number') return Number.isFinite(obj) ? obj : 0;
+        if (typeof obj !== 'object') return obj;
+        if (Array.isArray(obj)) return obj.map(item => sanitizeForFirestore(item));
+        const out = {};
+        Object.keys(obj).forEach(k => {
+            const v = obj[k];
+            if (v !== undefined) {
+                out[k] = sanitizeForFirestore(v);
+            }
+        });
+        return out;
+    }
+
+    /** Normaliza cualquier estado cargado desde Firestore o localStorage sin perder datos */
+    function normalizeState(raw) {
+        const def = defaultState();
+        if (!raw || typeof raw !== 'object') return def;
+
+        const merged = Object.assign({}, def, raw);
+        merged.version = 11;
+        merged.profiles = Object.assign({}, def.profiles, (raw.profiles && typeof raw.profiles === 'object') ? raw.profiles : {});
+        merged.distribution = Object.assign({}, def.distribution, (raw.distribution && typeof raw.distribution === 'object') ? raw.distribution : {});
+        merged.monthlyDistribution = (raw.monthlyDistribution && typeof raw.monthlyDistribution === 'object') ? raw.monthlyDistribution : {};
+        merged.extraDistribution = Object.assign({ savings: 50, trips: 20 }, (raw.extraDistribution && typeof raw.extraDistribution === 'object') ? raw.extraDistribution : {});
+        merged.monthlyControl = (raw.monthlyControl && typeof raw.monthlyControl === 'object') ? raw.monthlyControl : {};
+        merged.individualExpenses = (raw.individualExpenses && typeof raw.individualExpenses === 'object') ? raw.individualExpenses : {};
+        merged.extraPayments = (raw.extraPayments && typeof raw.extraPayments === 'object') ? raw.extraPayments : {};
+        merged.drafts = Array.isArray(raw.drafts) ? raw.drafts : [];
+
+        /* Garantiza que cada persona activa tenga su perfil y distribución completos */
+        const allIds = new Set([...people(), ...Object.keys(merged.profiles)]);
+        allIds.forEach(pid => {
+            const baseP = defaultProfile();
+            const curP = (merged.profiles[pid] && typeof merged.profiles[pid] === 'object') ? merged.profiles[pid] : {};
+            merged.profiles[pid] = Object.assign({}, baseP, curP);
+            merged.profiles[pid].extraDates = Array.isArray(curP.extraDates)
+                ? curP.extraDates.map(d => String(d).trim().slice(0, 2).padStart(2, '0')).filter(d => /^(0[1-9]|1[0-2])$/.test(d))
+                : [];
+            merged.profiles[pid].bonuses = Array.isArray(curP.bonuses) ? curP.bonuses : [];
+            merged.profiles[pid].deductions = Array.isArray(curP.deductions) ? curP.deductions : [];
+
+            const curD = (merged.distribution[pid] && typeof merged.distribution[pid] === 'object') ? merged.distribution[pid] : {};
+            merged.distribution[pid] = Object.assign({ savingsPct: 20 }, curD);
+        });
+
+        return merged;
+    }
+
+    function ensurePersonState(pid) {
+        ensureState();
+        if (!state.profiles[pid]) state.profiles[pid] = defaultProfile();
+        if (!Array.isArray(state.profiles[pid].extraDates)) state.profiles[pid].extraDates = [];
+        if (!Array.isArray(state.profiles[pid].bonuses)) state.profiles[pid].bonuses = [];
+        if (!Array.isArray(state.profiles[pid].deductions)) state.profiles[pid].deductions = [];
+        if (!state.distribution[pid]) state.distribution[pid] = { savingsPct: 20 };
+        if (!state.monthlyDistribution) state.monthlyDistribution = {};
+        if (!Array.isArray(state.drafts)) state.drafts = [];
+    }
+
+    function parseRawCandidate(candidate) {
+        if (!candidate) return null;
+        if (typeof candidate === 'string') {
+            try { return JSON.parse(candidate); } catch (e) { return null; }
+        }
+        return (typeof candidate === 'object') ? candidate : null;
     }
 
     let state = null;
     function ensureState() { if (!state) state = loadState(); return state; }
     function loadState() {
         try {
-            const raw = (window.DataService && typeof DataService.loadStored === 'function')
-                ? DataService.loadStored(STORAGE_KEY, null)
-                : JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null');
-            const def = defaultState();
-            if (!raw || typeof raw !== 'object' || Number(raw.version) !== 11) return def;
-            return Object.assign(def, raw);
+            let raw = null;
+            if (window.DataService && typeof DataService.loadStored === 'function') {
+                raw = parseRawCandidate(DataService.loadStored(STORAGE_KEY, null));
+            }
+            if (!raw && window.App && typeof App.loadStored === 'function') {
+                raw = parseRawCandidate(App.loadStored(STORAGE_KEY, null));
+            }
+            if (!raw) {
+                raw = parseRawCandidate(localStorage.getItem(STORAGE_KEY));
+            }
+            if (!raw || typeof raw !== 'object') return defaultState();
+            return normalizeState(raw);
         } catch (e) { return defaultState(); }
     }
     function save() {
-        try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch (e) {}
+        ensureState();
+        state.version = 11;
+        state.updatedAt = new Date().toISOString();
+        const clean = sanitizeForFirestore(state);
+
+        try {
+            localStorage.setItem(STORAGE_KEY, JSON.stringify(clean));
+        } catch (e) { /* noop */ }
+
         if (window.DataService && typeof DataService.saveStored === 'function') {
-            DataService.saveStored(STORAGE_KEY, state);
-        } else if (window.App && typeof App.saveStored === 'function') {
-            App.saveStored(STORAGE_KEY, state);
+            try {
+                const res = DataService.saveStored(STORAGE_KEY, clean);
+                if (res && typeof res.catch === 'function') {
+                    res.catch(err => console.warn('[IngresosModulo] Error sincronizando con Firestore:', err));
+                }
+            } catch (e) {
+                console.warn('[IngresosModulo] Error al llamar a DataService.saveStored:', e);
+            }
+        }
+        if (window.App && typeof App.saveStored === 'function' && (!window.DataService || App.saveStored !== DataService.saveStored)) {
+            try {
+                App.saveStored(STORAGE_KEY, clean);
+            } catch (e) { /* noop */ }
         }
     }
     function notify(detail) {
@@ -363,14 +463,47 @@ const IngresosModulo = (function () {
         const a = Math.max(0, num(amount, 0));
         return ({ quarterly: a / 3, semiannual: a / 6, annual: a / 12 }[freq]) || a;
     }
+    /** Obtiene los gastos individuales de una persona en un mes concreto (heredando el último mes configurado <= mk sin mutarlo) */
     function getIndividualExpenses(pid, mk) {
+        ensureState();
         mk = mk || ui.month;
-        const keys = Object.keys(state.individualExpenses || {}).filter(k => k <= mk).sort().reverse();
-        if (!keys.length) return [];
-        return state.individualExpenses[keys[0]][pid] || [];
+        const allMonths = Object.keys(state.individualExpenses || {}).filter(k => k <= mk).sort().reverse();
+        for (const k of allMonths) {
+            const monthObj = state.individualExpenses[k];
+            if (monthObj && Array.isArray(monthObj[pid])) {
+                return monthObj[pid].map(item => Object.assign({}, item));
+            }
+        }
+        return [];
+    }
+    /** Garantiza una lista propia para (mk, pid) clonando la heredada si aún no existe en ese mes */
+    function ensureMonthExpensesList(pid, mk) {
+        ensureState();
+        mk = mk || ui.month;
+        if (!state.individualExpenses[mk] || typeof state.individualExpenses[mk] !== 'object') {
+            state.individualExpenses[mk] = {};
+        }
+        if (!Array.isArray(state.individualExpenses[mk][pid])) {
+            state.individualExpenses[mk][pid] = getIndividualExpenses(pid, mk);
+        }
+        return state.individualExpenses[mk][pid];
     }
     function individualExpensesTotal(pid, mk) {
         return round2(getIndividualExpenses(pid, mk).filter(e => e.active !== false).reduce((s, e) => s + normalizeMonthly(e.amount, e.frequency), 0));
+    }
+
+    /** Obtiene el % de ahorro personal configurado para un mes concreto (o el valor base por defecto) */
+    function getMonthSavingsPct(pid, mk) {
+        ensurePersonState(pid);
+        mk = mk || ui.month;
+        const mDist = state.monthlyDistribution && state.monthlyDistribution[mk] && state.monthlyDistribution[mk][pid];
+        if (mDist && mDist.savingsPct != null) return clamp(mDist.savingsPct, 0, 100);
+        const prevKeys = Object.keys(state.monthlyDistribution || {}).filter(k => k < mk).sort().reverse();
+        for (const k of prevKeys) {
+            const prev = state.monthlyDistribution[k] && state.monthlyDistribution[k][pid];
+            if (prev && prev.savingsPct != null) return clamp(prev.savingsPct, 0, 100);
+        }
+        return state.distribution[pid] ? clamp(state.distribution[pid].savingsPct, 0, 100) : 20;
     }
 
     function monthlyIncome(pid, mk) {
@@ -431,7 +564,7 @@ const IngresosModulo = (function () {
         const remaining = round2(monthlyIncome(pid, mk) - individualExpensesTotal(pid, mk));
         const eq = getEquity(mk);
         const share = eq.shares[pid] ? eq.shares[pid].pct : 50;
-        const savingsPct = state.distribution[pid] ? clamp(state.distribution[pid].savingsPct, 0, 100) : 20;
+        const savingsPct = getMonthSavingsPct(pid, mk);
         const pc = getPcNeeds(mk);
         const shared = pc && pc.total > 0 ? round2(pc.total * share / 100) : round2(remaining * share / 100);
         const savings = round2(remaining * savingsPct / 100);
@@ -612,6 +745,7 @@ const IngresosModulo = (function () {
     }
 
     function generateHistoryData() {
+        ensureState();
         const now = new Date();
         const historyData = {};
         people().forEach(pid => { historyData[pid] = []; });
@@ -621,32 +755,32 @@ const IngresosModulo = (function () {
             const mk = monthKey(d);
             const ex = getExtraDistribution();
 
-            people().forEach((pid, index) => {
+            people().forEach(pid => {
                 const p = state.profiles[pid] || defaultProfile();
-                const isCurrent = i === 0;
+                const items = getMonthExtras(pid, mk);
+                const overrides = state.extraPayments[mk]?.[pid]?.realItems || {};
 
                 let equiparacion = 0, extraordinaria = 0, bonus = 0;
-                if (isCurrent) {
-                    getMonthExtras(pid, mk).forEach(e => {
-                        if (e.type === 'equiparacion') equiparacion += e.amount;
-                        if (e.type === 'extraordinaria') extraordinaria += e.amount;
-                        if (e.type === 'bonus') bonus += e.amount;
-                    });
-                } else {
-                    const base = index === 0 ? 48000 : 30800;
-                    const bdMock = computeSalary({ grossAnnual: base, paysPerYear: 14, socialSecurityPct: 6.5, irpfMode: 'auto' });
-                    equiparacion = bdMock.proratedExtra;
-                    if ((p.extraDates || []).includes(mk.slice(5))) extraordinaria = bdMock.netPerExtra;
-                }
+                items.forEach(e => {
+                    const amt = overrides[e.id] != null ? num(overrides[e.id], 0) : e.amount;
+                    if (e.type === 'equiparacion') equiparacion += amt;
+                    if (e.type === 'extraordinaria') extraordinaria += amt;
+                    if (e.type === 'bonus') bonus += amt;
+                });
 
-                const total = equiparacion + extraordinaria + bonus;
+                const total = round2(equiparacion + extraordinaria + bonus);
+                const realMonthIncome = state.monthlyControl[mk]?.real?.[pid];
+                const monthly = realMonthIncome != null ? num(realMonthIncome, 0) : computeSalary(p).netPerPay;
+
                 historyData[pid].push({
                     mk,
-                    equiparacion, extraordinaria, bonus,
+                    equiparacion: round2(equiparacion),
+                    extraordinaria: round2(extraordinaria),
+                    bonus: round2(bonus),
                     savings: round2(total * ex.savings / 100),
                     trips: round2(total * ex.trips / 100),
                     personal: round2(total * ex.personal / 100),
-                    monthly: computeSalary(p).netPerPay
+                    monthly: round2(monthly)
                 });
             });
         }
@@ -1043,13 +1177,17 @@ const IngresosModulo = (function () {
             <div class="ip-control-grid-2">
                 ${monthExtras.map(({ pid, items }) => {
                     const person = getPerson(pid);
-                    const totalTeorico = items.reduce((s, e) => s + e.amount, 0);
-                    const s = round2(totalTeorico * ex.savings / 100);
-                    const t = round2(totalTeorico * ex.trips / 100);
-                    const p = round2(totalTeorico * ex.personal / 100);
+                    const realItems = state.extraPayments[ui.month]?.[pid]?.realItems || {};
+                    const totalEfectivo = items.reduce((sumAcc, e) => {
+                        const val = realItems[e.id] != null ? num(realItems[e.id], 0) : e.amount;
+                        return sumAcc + val;
+                    }, 0);
+                    const s = round2(totalEfectivo * ex.savings / 100);
+                    const t = round2(totalEfectivo * ex.trips / 100);
+                    const p = round2(totalEfectivo * ex.personal / 100);
 
                     const rows = items.filter(e => e.type !== 'equiparacion').map(e => {
-                        const ov = (state.extraPayments[ui.month]?.[pid]?.realItems || {})[e.id];
+                        const ov = realItems[e.id];
                         return `<div class="ip-confirm-row">
                             <div class="ip-confirm-label">${esc(e.label)}</div>
                             <div class="ip-confirm-theo">${fmtEur(e.amount)}</div>
@@ -1125,9 +1263,12 @@ const IngresosModulo = (function () {
                 const items = getMonthExtras(pid, mk);
                 if (items.length) hasAny = true;
 
-                const totalTeorico = items.reduce((s, e) => s + e.amount, 0);
                 const overrides = state.extraPayments[mk]?.[pid] || {};
-                const realVal = overrides.realTotal != null ? overrides.realTotal : null;
+                const realItems = overrides.realItems || {};
+                const totalTeorico = items.reduce((s, e) => s + e.amount, 0);
+                const hasAnyReal = items.some(e => realItems[e.id] != null);
+                const totalFinal = items.reduce((s, e) => s + (realItems[e.id] != null ? num(realItems[e.id], 0) : e.amount), 0);
+                const realVal = hasAnyReal ? round2(totalFinal) : (overrides.realTotal != null ? overrides.realTotal : null);
                 const valFinal = realVal != null ? realVal : totalTeorico;
 
                 rowData.theoretical[pid] = totalTeorico;
@@ -1135,7 +1276,9 @@ const IngresosModulo = (function () {
                 rowData.savings[pid] = round2(valFinal * ex.savings / 100);
                 rowData.trips[pid] = round2(valFinal * ex.trips / 100);
                 rowData.personal[pid] = round2(valFinal * ex.personal / 100);
-                rowData.breakdown[pid] = items;
+                rowData.breakdown[pid] = items.map(e => Object.assign({}, e, {
+                    effectiveAmount: realItems[e.id] != null ? num(realItems[e.id], 0) : e.amount
+                }));
             });
             if (hasAny) monthsData.push(rowData);
         }
@@ -1217,8 +1360,7 @@ const IngresosModulo = (function () {
                                     ids.forEach(id => {
                                         const b = (row.breakdown[id] || []).find(x => x.label === label);
                                         if (b) {
-                                            const isReal = row.real[id] != null;
-                                            totalVal += isReal ? (b.amount / (row.theoretical[id] || 1)) * row.real[id] : b.amount;
+                                            totalVal += b.effectiveAmount != null ? b.effectiveAmount : b.amount;
                                         }
                                     });
                                     html += `
@@ -1235,8 +1377,7 @@ const IngresosModulo = (function () {
                                         const b = (row.breakdown[id] || []).find(x => x.label === label);
                                         let val = 0;
                                         if (b) {
-                                            const isReal = row.real[id] != null;
-                                            const rawVal = isReal ? (b.amount / (row.theoretical[id] || 1)) * row.real[id] : b.amount;
+                                            const rawVal = b.effectiveAmount != null ? b.effectiveAmount : b.amount;
                                             if (colKey === 'extra') val = rawVal;
                                             else val = round2(rawVal * ex[colKey] / 100);
                                         }
@@ -1543,12 +1684,12 @@ const IngresosModulo = (function () {
     }
 
     function openExpenseModal(pid, expId) {
-        const existing = expId ? getIndividualExpenses(pid).find(x => x.id === expId) : null;
+        const existing = expId ? getIndividualExpenses(pid, ui.month).find(x => x.id === expId) : null;
         closeModal();
         modalRoot = document.createElement('div');
         modalRoot.className = 'ip-modal-overlay active';
         modalRoot.innerHTML = `<div class="ip-modal">
-            <div class="ip-modal-header"><h3 class="ip-modal-title">${existing ? 'Editar' : 'Nuevo'} Gasto</h3><button class="ip-modal-close" data-action="close-modal">×</button></div>
+            <div class="ip-modal-header"><h3 class="ip-modal-title">${existing ? 'Editar' : 'Nuevo'} Gasto (${monthLabel(ui.month)})</h3><button class="ip-modal-close" data-action="close-modal">×</button></div>
             <div class="ip-modal-body">
                 <div class="ip-input-group"><label class="ip-input-label">Concepto</label><input class="ip-input" id="eName" value="${existing ? esc(existing.name) : ''}"></div>
                 <div class="ip-input-group"><label class="ip-input-label">Importe (€)</label><input class="ip-input" id="eAmount" type="number" step="0.01" value="${existing ? existing.amount : ''}"></div>
@@ -1565,11 +1706,14 @@ const IngresosModulo = (function () {
         modalRoot.addEventListener('click', e => {
             if (e.target === modalRoot || e.target.closest('[data-action="close-modal"]')) closeModal();
             if (e.target.closest('[data-action="del-exp-modal"]')) {
-                const exp = getIndividualExpenses(pid).find(x => x.id === expId);
-                if (exp) { exp.active = false; saveIndividualExpense(pid, exp); closeModal(); render(); }
+                const list = ensureMonthExpensesList(pid, ui.month);
+                state.individualExpenses[ui.month][pid] = list.filter(x => x.id !== expId);
+                closeModal();
+                notify({ reason: 'expense-deleted', month: ui.month });
+                render();
             }
             if (e.target.closest('[data-action="save-exp"]')) {
-                const exp = existing || { id: null, active: true };
+                const exp = existing ? Object.assign({}, existing) : { id: null, active: true };
                 exp.name = modalRoot.querySelector('#eName').value.trim() || 'Gasto';
                 exp.amount = Math.max(0, num(modalRoot.querySelector('#eAmount').value));
                 exp.frequency = modalRoot.querySelector('#eFreq').value;
@@ -1579,9 +1723,7 @@ const IngresosModulo = (function () {
     }
 
     function saveIndividualExpense(pid, exp) {
-        if (!state.individualExpenses[ui.month]) state.individualExpenses[ui.month] = {};
-        if (!state.individualExpenses[ui.month][pid]) state.individualExpenses[ui.month][pid] = [];
-        const list = state.individualExpenses[ui.month][pid];
+        const list = ensureMonthExpensesList(pid, ui.month);
         if (exp.id) {
             const idx = list.findIndex(x => x.id === exp.id);
             if (idx !== -1) list[idx] = exp;
@@ -1590,7 +1732,7 @@ const IngresosModulo = (function () {
             exp.id = uid('exp');
             list.push(exp);
         }
-        notify({ reason: 'expense-saved' });
+        notify({ reason: 'expense-saved', month: ui.month });
     }
 
     function openDeductionModal(pid, dedId) {
@@ -1636,13 +1778,14 @@ const IngresosModulo = (function () {
 
     function openExtraConfigModal(pid) {
         ensurePickerStyles();
-        const p = state.profiles[pid] || defaultProfile();
+        ensurePersonState(pid);
+        const p = state.profiles[pid];
         const pays = Math.max(12, int(p.paysPerYear, 12));
         const expectedExtras = Math.max(0, pays - 12);
 
         const selectedSet = new Set(
             (p.extraDates || [])
-                .map(s => String(s).trim().padStart(2, '0'))
+                .map(s => String(s).trim().slice(0, 2).padStart(2, '0'))
                 .filter(s => /^(0[1-9]|1[0-2])$/.test(s))
         );
 
@@ -1826,6 +1969,7 @@ const IngresosModulo = (function () {
     }
 
     function openDraftModal(pid, draftId) {
+        ensurePersonState(pid);
         const existing = draftId ? (state.drafts || []).find(d => d.id === draftId) : null;
         const base = existing ? Object.assign({}, state.profiles[pid] || defaultProfile(), existing.profile || {}) : (state.profiles[pid] || defaultProfile());
         const defDate = existing ? existing.startDate : (addMonths(monthKey(new Date()), 1) + '-01');
@@ -1836,12 +1980,13 @@ const IngresosModulo = (function () {
             <div class="ip-modal-header"><h3 class="ip-modal-title">${existing ? 'Modificar' : 'Nuevo'} Escenario</h3><button class="ip-modal-close" data-action="close-modal">×</button></div>
             <div class="ip-modal-body">
                 <div class="ip-input-group"><label class="ip-input-label">Etiqueta</label><input class="ip-input" id="dLabel" value="${esc(existing ? existing.label : '')}" placeholder="Ej. Nuevo trabajo"></div>
-                <div class="ip-input-group"><label class="ip-input-label">Fecha de inicio</label><input class="ip-input" id="dStart" type="date" value="${defDate}" min="${todayISO()}"></div>
+                <div class="ip-input-group"><label class="ip-input-label">Fecha de inicio</label><input class="ip-input" id="dStart" type="date" value="${defDate}"></div>
                 <div class="ip-fields-grid">
                     <div class="ip-input-group"><label class="ip-input-label">Bruto anual (€)</label><input class="ip-input" id="dGross" type="number" value="${num(base.grossAnnual)}" step="100"></div>
                     <div class="ip-input-group"><label class="ip-input-label">Nº pagas</label><select class="ip-input" id="dPays">${[12, 14, 15, 16].map(n => `<option value="${n}" ${int(base.paysPerYear, 12) === n ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
                     <div class="ip-input-group"><label class="ip-input-label">SS %</label><input class="ip-input" id="dSS" type="number" value="${num(base.socialSecurityPct, 6.5)}" step="0.01"></div>
-                    <div class="ip-input-group"><label class="ip-input-label">IRPF %</label><input class="ip-input" id="dIrpf" type="number" value="${num(base.irpfPercent, 15)}" step="0.1"></div>
+                    <div class="ip-input-group"><label class="ip-input-label">Modo IRPF</label><select class="ip-input" id="dIrpfMode"><option value="auto" ${(base.irpfMode || 'auto') === 'auto' ? 'selected' : ''}>Automático</option><option value="manual" ${base.irpfMode === 'manual' ? 'selected' : ''}>Manual (%)</option></select></div>
+                    <div class="ip-input-group"><label class="ip-input-label">IRPF % (si manual)</label><input class="ip-input" id="dIrpf" type="number" value="${num(base.irpfPercent, 15)}" step="0.1"></div>
                 </div>
             </div>
             <div class="ip-modal-footer">
@@ -1854,16 +1999,17 @@ const IngresosModulo = (function () {
             if (e.target === modalRoot || e.target.closest('[data-action="close-modal"]')) closeModal();
             const btn = e.target.closest('[data-action="save-draft"]');
             if (btn) {
-                const label = modalRoot.querySelector('#dLabel').value.trim();
-                const startDate = modalRoot.querySelector('#dStart').value;
-                if (!label || !startDate) return;
+                const count = (state.drafts || []).filter(d => d.personId === pid).length;
+                const label = modalRoot.querySelector('#dLabel').value.trim() || `Escenario ${count + 1}`;
+                const startDate = modalRoot.querySelector('#dStart').value || defDate;
                 const profile = {
                     grossAnnual: Math.max(0, num(modalRoot.querySelector('#dGross').value)),
                     paysPerYear: int(modalRoot.querySelector('#dPays').value, 12),
                     socialSecurityPct: clamp(modalRoot.querySelector('#dSS').value, 0, 100),
-                    irpfPercent: clamp(modalRoot.querySelector('#dIrpf').value, 0, 100),
-                    irpfMode: 'manual'
+                    irpfMode: modalRoot.querySelector('#dIrpfMode').value || 'manual',
+                    irpfPercent: clamp(modalRoot.querySelector('#dIrpf').value, 0, 100)
                 };
+                if (!Array.isArray(state.drafts)) state.drafts = [];
                 if (existing) { existing.label = label; existing.startDate = startDate; existing.profile = profile; }
                 else { state.drafts.push({ id: uid('dr'), personId: pid, label, startDate, profile, applied: false }); }
                 closeModal(); notify({ reason: 'draft-saved' }); render();
@@ -1899,6 +2045,7 @@ const IngresosModulo = (function () {
     }
 
     function distributeCommonExtra(pid, mk, itemId, amount) {
+        ensurePersonState(pid);
         const val = Math.max(0, round2(num(amount)));
         if (!state.extraPayments[mk]) state.extraPayments[mk] = {};
         if (!state.extraPayments[mk][pid]) state.extraPayments[mk][pid] = { realItems: {}, transferredItems: {} };
@@ -1907,15 +2054,19 @@ const IngresosModulo = (function () {
 
         state.extraPayments[mk][pid].realItems[itemId] = val;
 
+        const items = getMonthExtras(pid, mk);
+        state.extraPayments[mk][pid].realTotal = round2(
+            items.reduce((sumAcc, it) => sumAcc + (state.extraPayments[mk][pid].realItems[it.id] != null ? num(state.extraPayments[mk][pid].realItems[it.id], 0) : it.amount), 0)
+        );
+
         if (state.extraPayments[mk][pid].transferredItems[itemId]) {
-            toast('Esta paga extra ya se distribuyó en las cuentas comunes', 'info');
+            toast('Importe actualizado para esta paga extra', 'info');
             return;
         }
 
         const profile = state.profiles[pid] || defaultProfile();
         const day = String(profile.extraPayDay || 15).padStart(2, '0');
         const person = getPerson(pid);
-        const items = getMonthExtras(pid, mk);
         const item = items.find(x => x.id === itemId);
         const date = `${mk}-${day}`;
         const linkId = `extra-${pid}-${mk}-${itemId}`;
@@ -2148,6 +2299,7 @@ const IngresosModulo = (function () {
         if (!target) return;
         if (target.dataset.action === 'change-field') {
             const pid = target.dataset.person, field = target.dataset.field;
+            ensurePersonState(pid);
             const p = state.profiles[pid];
             if (!p) return;
             let val = target.value;
@@ -2163,11 +2315,18 @@ const IngresosModulo = (function () {
 
     function applyNumericField(field, pid, val) {
         ensureState();
+        if (pid) ensurePersonState(pid);
         switch (field) {
             case 'grossAnnual': state.profiles[pid].grossAnnual = Math.max(0, num(val)); break;
             case 'socialSecurityPct': state.profiles[pid].socialSecurityPct = clamp(val, 0, 100); break;
             case 'irpfPercent': state.profiles[pid].irpfMode = 'manual'; state.profiles[pid].irpfPercent = clamp(val, 0, 100); break;
-            case 'savingsPct': state.distribution[pid].savingsPct = clamp(val, 0, 100); break;
+            case 'savingsPct': {
+                const pct = clamp(val, 0, 100);
+                state.distribution[pid].savingsPct = pct;
+                if (!state.monthlyDistribution[ui.month]) state.monthlyDistribution[ui.month] = {};
+                state.monthlyDistribution[ui.month][pid] = { savingsPct: pct };
+                break;
+            }
             case 'monthlyReal': {
                 confirmMonthlySalaryAndTransfer(pid, ui.month, val);
                 break;
@@ -2189,6 +2348,13 @@ const IngresosModulo = (function () {
 
     /* ========================== LISTENER app:module-changed ========================== */
     let _ingresosBound = false;
+    function syncFromCloudAndRerender() {
+        state = loadState();
+        const cont = document.querySelector('#sec-ingresos-personales');
+        if (cont && cont.isConnected && cont.innerHTML.trim()) {
+            try { render(cont); } catch (err) { /* noop */ }
+        }
+    }
     function bindModuleChange() {
         if (_ingresosBound) return;
         document.addEventListener('app:module-changed', (e) => {
@@ -2199,21 +2365,31 @@ const IngresosModulo = (function () {
                 try { render(cont); } catch (err) { /* noop */ }
             }
         });
-        document.addEventListener('app:data-refreshed', () => {
-            state = loadState();
-            const cont = document.querySelector('#sec-ingresos-personales');
-            if (cont && cont.isConnected && cont.innerHTML.trim()) {
-                try { render(cont); } catch (err) { /* noop */ }
-            }
+        ['app:data-refreshed', 'dataservice:ready', 'dataservice:updated', 'firestore:synced'].forEach(evtName => {
+            document.addEventListener(evtName, syncFromCloudAndRerender);
+        });
+        window.addEventListener('storage', (e) => {
+            if (e.key === STORAGE_KEY) syncFromCloudAndRerender();
         });
         _ingresosBound = true;
     }
 
     function init(container) {
         if (container) containerEl = container;
-        state = ensureState();
-        save();
+        state = loadState();
         bindModuleChange();
+
+        /* Rehidrata si Firestore termina de conectar instantes después de montar el módulo, sin sobrescribir datos remotos */
+        [800, 2200].forEach(delay => {
+            setTimeout(() => {
+                if (window.DataService && typeof DataService.loadStored === 'function') {
+                    const remote = parseRawCandidate(DataService.loadStored(STORAGE_KEY, null));
+                    if (remote && (!state.updatedAt || (remote.updatedAt && remote.updatedAt > state.updatedAt))) {
+                        syncFromCloudAndRerender();
+                    }
+                }
+            }, delay);
+        });
     }
     function onThemeChange() {}
 
