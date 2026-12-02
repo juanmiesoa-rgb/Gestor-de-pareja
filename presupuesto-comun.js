@@ -1,5 +1,6 @@
 /* =============================================================================
-   PRESUPUESTO-COMUN.JS · v26 — Tablas por módulo, Cuenta Dinámica y Arrastres
+   PRESUPUESTO-COMUN.JS · v27 — Sincronización total con Dinero, Ticks en
+   categorías/subcategorías y Cuadre Inteligente de Saldo para Groceries
    ============================================================================= */
 const BudgetApp = (function () {
     'use strict';
@@ -8,11 +9,26 @@ const BudgetApp = (function () {
 
     function data() { return App.data; }
 
-    const _now = new Date();
-    let currentPeriod = `${_now.getFullYear()}-${String(_now.getMonth() + 1).padStart(2, '0')}`;
+    function round2(n) {
+        return Math.round((Number(n) || 0) * 100) / 100;
+    }
+
+    function localTodayISO() {
+        const d = new Date();
+        const p = x => String(x).padStart(2, '0');
+        return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+    }
+
+    function currentMk() {
+        const d = new Date();
+        return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+    }
+
+    let currentPeriod = currentMk();
     if (currentPeriod < FIRST_MONTH) currentPeriod = FIRST_MONTH;
 
     let containerEl = null;
+    let _moduleChangeBound = false;
 
     /* =========================================================
        HELPERS BÁSICOS
@@ -21,22 +37,36 @@ const BudgetApp = (function () {
         if (!inp) return;
         requestAnimationFrame(() => { inp.focus(); inp.select(); });
     }
-    function esc(s) { return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
-    function fmt(n) { return App.formatCurrency(Number(n) || 0); }
-    function badge(text, cls) { return `<span class="pc-badge ${cls || 'pc-badge-gray'}">${text}</span>`; }
+
+    function esc(s) {
+        return String(s == null ? '' : s)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;');
+    }
+
+    function fmt(n) {
+        return App.formatCurrency(Number(n) || 0);
+    }
+
+    function badge(text, cls) {
+        return `<span class="pc-badge ${cls || 'pc-badge-gray'}">${text}</span>`;
+    }
+
     function shortDate(iso) {
         if (!iso) return '—';
         const clean = String(iso).slice(0, 10);
         const d = new Date(clean + 'T00:00:00');
         return isNaN(d) ? '—' : d.toLocaleDateString('es-ES', { day: '2-digit', month: 'short' });
     }
-    function currentMk() {
-        const d = new Date();
-        return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
-    }
+
     function getAccounts() {
-        return (window.App && typeof App.getAccounts === 'function') ? App.getAccounts() : (data().accounts || []);
+        return (window.App && typeof App.getAccounts === 'function')
+            ? App.getAccounts()
+            : (data().accounts || []);
     }
+
     function renderIcon(icon, size) {
         if (icon == null || icon === '') return '';
         const s = String(icon).trim();
@@ -47,14 +77,41 @@ const BudgetApp = (function () {
         return esc(s);
     }
 
-    /* =========================================================
-       ACCESO A DINERO
-       ========================================================= */
-    function getDinero() {
-        return (window.App && typeof App.getDineroData === 'function') ? App.getDineroData() : null;
+    /* Resuelve si un ítem de Dinero pertenece a una cuenta concreta */
+    function resolveItemAccount(item) {
+        if (!item) return null;
+        const accounts = getAccounts();
+        if (item.accountId) {
+            const byId = accounts.find(a => a.id === item.accountId);
+            if (byId) return byId;
+        }
+        if (item.accountName) {
+            const needle = String(item.accountName).trim().toLowerCase();
+            const exact = accounts.find(a => String(a.name || '').trim().toLowerCase() === needle);
+            if (exact) return exact;
+            const firstWord = needle.split(' ')[0];
+            if (firstWord) {
+                return accounts.find(a => String(a.name || '').toLowerCase().includes(firstWord)) || null;
+            }
+        }
+        return null;
     }
 
-    /** Versión efectiva de un item para el mes (herencia) */
+    function itemBelongsToAccount(item, accId) {
+        const acc = resolveItemAccount(item);
+        return !!(acc && acc.id === accId);
+    }
+
+    /* =========================================================
+       ACCESO A DINERO Y CÁLCULO DE VERSIONES / GASTOS
+       ========================================================= */
+    function getDinero() {
+        return (window.App && typeof App.getDineroData === 'function')
+            ? App.getDineroData()
+            : null;
+    }
+
+    /** Versión efectiva de un item para el mes (con herencia y soporte para plannedSplits) */
     function effectiveVersion(item, mk) {
         mk = mk || currentPeriod;
         if (!item || !item.versions) return { budgetAmount: Number(item?.budgetAmount || 0) };
@@ -65,46 +122,106 @@ const BudgetApp = (function () {
     }
 
     function effectiveBudget(item, mk) {
-        return Number(effectiveVersion(item, mk).budgetAmount || 0);
+        mk = mk || currentPeriod;
+        if (!item) return 0;
+        if (Array.isArray(item.plannedSplits) && item.plannedSplits.length > 0) {
+            const split = item.plannedSplits.find(s => s.month === mk);
+            if (split) return round2(Number(split.amount || 0));
+            if (item.versions && item.versions[mk] && item.versions[mk]._manualOverride) {
+                return round2(Number(item.versions[mk].budgetAmount || 0));
+            }
+            return 0;
+        }
+        return round2(Number(effectiveVersion(item, mk).budgetAmount || 0));
     }
 
-    /** Gastos reales del mes para un item */
+    /** Determina si un movimiento de wallet es un ajuste de saldo (reembolso) y no una aportación */
+    function isWalletBalanceRefund(m) {
+        if (!m || m.type !== 'in') return false;
+        const c = String(m.concept || '').toLowerCase();
+        return c.includes('ajuste groceries') || c.includes('ajuste de saldo') || c.includes('devolución compra');
+    }
+
+    /** Gastos reales del mes para un item padre */
     function spentFor(type, item, mk) {
         mk = mk || currentPeriod;
+        if (!item) return 0;
+
         if (type === 'wallet') {
-            return (item.movements || [])
-                .filter(m => m.type === 'out' && String(m.date || '').startsWith(mk))
-                .reduce((s, m) => s + Number(m.amount || 0), 0);
+            return round2((item.movements || [])
+                .filter(m => String(m.date || '').startsWith(mk))
+                .reduce((s, m) => {
+                    if (m.type === 'out') return s + Number(m.amount || 0);
+                    if (isWalletBalanceRefund(m)) return s - Number(m.amount || 0);
+                    return s;
+                }, 0));
         }
         if (type === 'recurring') {
-            return (item.history || [])
+            return round2((item.history || [])
                 .filter(h => String(h.date || '').startsWith(mk))
-                .reduce((s, h) => s + Math.abs(Number(h.amount || 0)), 0);
+                .reduce((s, h) => s + Math.abs(Number(h.amount || 0)), 0));
         }
         if (type === 'loan') {
-            return (item.payments || [])
+            return round2((item.payments || [])
                 .filter(p => String(p.date || '').startsWith(mk))
-                .reduce((s, p) => s + Number(p.amount || 0), 0);
+                .reduce((s, p) => s + Number(p.amount || 0), 0));
         }
         if (type === 'goal') {
-            return (item.contributions || [])
+            return round2((item.contributions || [])
                 .filter(c => String(c.date || '').startsWith(mk))
-                .reduce((s, c) => s + Number(c.amount || 0), 0);
+                .reduce((s, c) => s + Number(c.amount || 0), 0));
         }
         if (type === 'debt') {
-            return (item.history || [])
+            return round2((item.history || [])
                 .filter(h => String(h.date || '').startsWith(mk))
-                .reduce((s, h) => s + Number(h.amount || 0), 0);
+                .reduce((s, h) => s + Number(h.amount || 0), 0));
         }
         return 0;
     }
 
-    /** Construye filas por módulo */
-    function getMoneyRows() {
+    /** Gastos reales del mes para una subcategoría concreta */
+    function spentForSubcat(type, parentItem, sub, mk) {
+        mk = mk || currentPeriod;
+        if (!parentItem || !sub) return 0;
+        const subName = String(sub.name || '').trim().toLowerCase();
+        if (!subName) return 0;
+
+        const matchesSub = (entry) => {
+            if (!entry) return false;
+            if (entry.subcategory && String(entry.subcategory).trim().toLowerCase() === subName) return true;
+            const noteOrConcept = String(entry.note || entry.concept || '').toLowerCase();
+            return noteOrConcept.includes(`(${subName})`);
+        };
+
+        if (type === 'wallet') {
+            return round2((parentItem.movements || [])
+                .filter(m => String(m.date || '').startsWith(mk) && matchesSub(m))
+                .reduce((s, m) => s + Number(m.amount || 0), 0));
+        }
+        if (type === 'recurring') {
+            return round2((parentItem.history || [])
+                .filter(h => String(h.date || '').startsWith(mk) && matchesSub(h))
+                .reduce((s, h) => s + Math.abs(Number(h.amount || 0)), 0));
+        }
+        if (type === 'goal') {
+            return round2((parentItem.contributions || [])
+                .filter(c => String(c.date || '').startsWith(mk) && matchesSub(c))
+                .reduce((s, c) => s + Number(c.amount || 0), 0));
+        }
+        if (type === 'debt') {
+            return round2((parentItem.history || [])
+                .filter(h => String(h.date || '').startsWith(mk) && matchesSub(h))
+                .reduce((s, h) => s + Number(h.amount || 0), 0));
+        }
+        return 0;
+    }
+
+    /** Construye filas por módulo sincronizadas con Dinero */
+    function getMoneyRows(mk) {
         const d = getDinero();
         const empty = { recurring: [], wallets: [], loans: [], goals: [], debts: [] };
         if (!d) return empty;
-        const mk = currentPeriod;
+        mk = mk || currentPeriod;
 
         const recurring = (d.recurring || [])
             .filter(r => r.active && r.includeInBudget)
@@ -112,7 +229,7 @@ const BudgetApp = (function () {
             .map(r => ({
                 id: r.id, type: 'recurring',
                 icon: r.emoji, name: r.name,
-                budget: effectiveBudget(r, mk),
+                budget: effectiveBudget(r, mk) || Number(r.amount || 0),
                 spent: spentFor('recurring', r, mk),
                 subcats: r.subcategories || [],
                 raw: r
@@ -156,7 +273,7 @@ const BudgetApp = (function () {
             .map(x => ({
                 id: x.id, type: 'debt',
                 icon: x.emoji, name: x.name,
-                budget: effectiveBudget(x, mk) || Math.max(0, Number(x.total) - Number(x.returned)),
+                budget: effectiveBudget(x, mk) || Math.max(0, round2(Number(x.total) - Number(x.returned))),
                 spent: spentFor('debt', x, mk),
                 subcats: x.subcategories || [],
                 raw: x
@@ -165,43 +282,165 @@ const BudgetApp = (function () {
         return { recurring, wallets, loans, goals, debts };
     }
 
+    function findRowOrSubcat(type, id, mk) {
+        const rows = getMoneyRows(mk);
+        const key = type === 'recurring' ? 'recurring' : type + 's';
+        const list = rows[key] || [];
+
+        const direct = list.find(r => r.id === id);
+        if (direct) return { isSub: false, row: direct, parent: direct, sub: null };
+
+        for (const r of list) {
+            const sub = (r.subcats || []).find(s => s.id === id);
+            if (sub) {
+                const subBudget = effectiveBudget(sub, mk);
+                const subSpent = spentForSubcat(type, r.raw, sub, mk);
+                return {
+                    isSub: true,
+                    row: {
+                        id: sub.id,
+                        type,
+                        icon: sub.icon || '·',
+                        name: sub.name,
+                        budget: subBudget,
+                        spent: subSpent,
+                        raw: sub
+                    },
+                    parent: r,
+                    sub
+                };
+            }
+        }
+        return null;
+    }
+
     /* =========================================================
-       CUENTAS
+       ANÁLISIS FINANCIERO DE CUENTAS (Compromisos y Reservas)
        ========================================================= */
-    function computeAccountBudget(accId) {
+    function getGroceriesWallet() {
+        const d = getDinero();
+        if (!d) return null;
+        return (d.wallets || []).find(w =>
+            w.id === 'w-groceries' ||
+            /groceries/i.test(String(w.name || ''))
+        ) || null;
+    }
+
+    function getAccountBreakdown(accId, mk) {
+        mk = mk || currentPeriod;
         const account = getAccounts().find(a => a.id === accId);
-        if (!account) return 0;
-        const accName = String(account.name || '').toLowerCase().trim();
-        const rows = getMoneyRows();
-        let totalSpent = 0;
-        
-        const allRows = [].concat(rows.recurring, rows.wallets, rows.loans, rows.goals, rows.debts);
-        allRows.forEach(r => {
-            const item = r.raw;
-            if (item.accountId === accId || (item.accountName && String(item.accountName).toLowerCase().trim() === accName)) {
-                totalSpent += r.spent; 
+        const balance = round2(Number(account ? account.balance : 0) || 0);
+        const rows = getMoneyRows(mk);
+        const gw = getGroceriesWallet();
+        const gwBelongs = !!(gw && itemBelongsToAccount(gw, accId));
+
+        const breakdown = {
+            account,
+            balance,
+            hasGroceries: gwBelongs,
+            groceries: null,
+            otherWallets: [],
+            pendingLoans: [],
+            pendingRecurring: [],
+            pendingGoals: [],
+            pendingDebts: [],
+            totalPendingOthers: 0,
+            totalOtherWalletsReserved: 0,
+            totalCommittedOthers: 0,
+            groceriesPending: 0,
+            totalPendingAll: 0,
+            availableAfterPending: balance
+        };
+
+        const addPending = (list, targetArr) => {
+            list.forEach(r => {
+                if (!itemBelongsToAccount(r.raw, accId)) return;
+                const pending = round2(Math.max(0, r.budget - r.spent));
+                if (pending > 0.005) {
+                    targetArr.push({ id: r.id, name: r.name, icon: r.icon, pending, budget: r.budget, spent: r.spent });
+                    breakdown.totalPendingOthers = round2(breakdown.totalPendingOthers + pending);
+                }
+            });
+        };
+
+        addPending(rows.recurring, breakdown.pendingRecurring);
+        addPending(rows.loans, breakdown.pendingLoans);
+        addPending(rows.goals, breakdown.pendingGoals);
+        addPending(rows.debts, breakdown.pendingDebts);
+
+        /* Wallets vinculados a esta cuenta */
+        const d = getDinero();
+        const allWallets = (d && d.wallets) || [];
+        allWallets.forEach(w => {
+            if (!itemBelongsToAccount(w, accId)) return;
+            const wBudget = effectiveBudget(w, mk);
+            const wSpent = spentFor('wallet', w, mk);
+            const wPending = round2(Math.max(0, wBudget - wSpent));
+            const wBalance = round2((w.movements || []).reduce((s, m) => s + (m.type === 'out' ? -Number(m.amount || 0) : Number(m.amount || 0)), 0));
+
+            if (gw && w.id === gw.id) {
+                breakdown.groceries = {
+                    id: w.id,
+                    name: w.name,
+                    budget: wBudget,
+                    spent: wSpent,
+                    pending: wPending,
+                    walletBalance: wBalance
+                };
+                breakdown.groceriesPending = wPending;
+            } else {
+                /* Para otros wallets en esta misma tarjeta: reservamos lo que queda por gastar del mes
+                   o el saldo positivo acumulado en ese monedero si es mayor */
+                const reserved = w.includeInBudget
+                    ? round2(Math.max(wPending, Math.max(0, wBalance)))
+                    : round2(Math.max(0, wBalance));
+                if (reserved > 0.005) {
+                    breakdown.otherWallets.push({
+                        id: w.id,
+                        name: w.name,
+                        icon: w.emoji || '👛',
+                        reserved,
+                        pending: wPending,
+                        walletBalance: wBalance
+                    });
+                    breakdown.totalOtherWalletsReserved = round2(breakdown.totalOtherWalletsReserved + reserved);
+                }
             }
         });
-        return totalSpent;
+
+        breakdown.totalCommittedOthers = round2(breakdown.totalPendingOthers + breakdown.totalOtherWalletsReserved);
+        breakdown.totalPendingAll = round2(breakdown.totalCommittedOthers + breakdown.groceriesPending);
+        breakdown.availableAfterPending = round2(balance - breakdown.totalPendingAll);
+
+        return breakdown;
     }
 
     function accountsPanelHtml() {
         const accounts = getAccounts();
         const html = accounts.map(a => {
-            const realVal = Number(a.balance) || 0;
-            const budgeted = computeAccountBudget(a.id);
-            const available = realVal - budgeted; // Real - Gastado Real;
+            const bd = getAccountBreakdown(a.id, currentPeriod);
             const iconHtml = renderIcon(a.icon || '🏦', 18);
+            const gwTag = bd.hasGroceries
+                ? `<span style="font-size:10px;background:color-mix(in srgb, #10b981 14%, transparent);color:#10b981;padding:1px 6px;border-radius:999px;font-weight:700;margin-left:6px;">🛒 Groceries</span>`
+                : '';
+            const pendingNote = bd.totalPendingAll > 0.005
+                ? `Pendiente mes: ${fmt(bd.totalPendingAll)}`
+                : 'Sin pendientes este mes';
 
             return `<div class="pc-account-row">
-                <div style="display:flex; align-items:center; cursor:pointer;" onclick="BudgetApp.openEditAccountModal('${a.id}')" title="Editar cuenta">
+                <div style="display:flex; align-items:center; cursor:pointer; min-width:0;" onclick="BudgetApp.openEditAccountModal('${a.id}')" title="Editar cuenta">
                     <div class="pc-account-icon">${iconHtml}</div>
-                    <div><b>${esc(a.name)}</b></div>
+                    <div style="min-width:0;">
+                        <div style="display:flex;align-items:center;flex-wrap:wrap;">
+                            <b>${esc(a.name)}</b>${gwTag}
+                        </div>
+                        <div style="font-size:10.5px;color:var(--text-muted);">${pendingNote}</div>
+                    </div>
                 </div>
-                <div style="text-align:right; cursor:pointer;" onclick="BudgetApp.openUpdateBalanceModal('${a.id}')" title="Actualizar saldo">
-                    <div class="pc-num" style="font-size:15px;font-weight:800;color:var(--text)">${fmt(realVal)}</div>
-                    <div style="font-size:11px;color:${available < 0 ? 'var(--pc-neg)' : 'var(--text-muted)'};">
-                        Disponible: ${fmt(available)}
+                <div style="text-align:right; cursor:pointer; flex-shrink:0;" onclick="BudgetApp.openUpdateBalanceModal('${a.id}')" title="Actualizar saldo real de esta cuenta">
+                    <div class="pc-num" style="font-size:15px;font-weight:800;color:var(--text)">${fmt(bd.balance)}</div>
+                    <div style="font-size:11px;color:${bd.availableAfterPending < 0 ? 'var(--pc-neg)' : 'var(--text-muted)'};">
+                        Libre: ${fmt(bd.availableAfterPending)}
                     </div>
                 </div>
             </div>`;
@@ -219,15 +458,6 @@ const BudgetApp = (function () {
     /* =========================================================
        SEMANAS · DERIVADAS DE GROCERIES
        ========================================================= */
-    function getGroceriesWallet() {
-        const d = getDinero();
-        if (!d) return null;
-        return (d.wallets || []).find(w =>
-            w.id === 'w-groceries' ||
-            /groceries/i.test(String(w.name || ''))
-        ) || null;
-    }
-
     function getWeekCount(mk) {
         mk = mk || currentPeriod;
         const cfg = (data().pcWeekConfig && data().pcWeekConfig[mk]) || {};
@@ -249,7 +479,7 @@ const BudgetApp = (function () {
     function getWeekBaseBudget(mk) {
         const gw = getGroceriesBudget(mk);
         const n = getWeekCount(mk);
-        return n > 0 ? Math.round((gw / n) * 100) / 100 : 0;
+        return n > 0 ? round2(gw / n) : 0;
     }
 
     function getWeekRanges(mk) {
@@ -268,11 +498,31 @@ const BudgetApp = (function () {
         return ranges;
     }
 
+    function getActiveWeekIdx(mk) {
+        mk = mk || currentPeriod;
+        const ranges = getWeekRanges(mk);
+        const today = localTodayISO();
+        const hit = ranges.find(r => today >= r.start && today <= r.end);
+        if (hit) return hit.idx;
+        if (today < ranges[0].start) return 1;
+        return ranges[ranges.length - 1].idx;
+    }
+
+    function getDateInsideWeek(idx, mk) {
+        mk = mk || currentPeriod;
+        const range = getWeekRanges(mk).find(r => r.idx === Number(idx));
+        const today = localTodayISO();
+        if (!range) return today;
+        if (today >= range.start && today <= range.end) return today;
+        return range.end;
+    }
+
     function getTransfersForMonth(mk) {
         mk = mk || currentPeriod;
         const list = data().pcWeekTransfers || [];
         return list.filter(t => String(t.period || '').slice(0, 7) === mk);
     }
+
     function getReleasesForMonth(mk) {
         mk = mk || currentPeriod;
         const list = data().pcReleases || [];
@@ -290,27 +540,34 @@ const BudgetApp = (function () {
         releases.forEach(r => {
             if (Number(r.weekIdx) === idx) delta -= Number(r.amount || 0);
         });
-        return delta;
+        return round2(delta);
     }
 
     function getWeekEffectiveBudget(idx, mk) {
-        return getWeekBaseBudget(mk) + getWeekTransferDelta(idx, mk);
+        return round2(getWeekBaseBudget(mk) + getWeekTransferDelta(idx, mk));
     }
 
     function getWeekSpent(idx, mk) {
         const ranges = getWeekRanges(mk);
         const r = ranges.find(x => x.idx === idx);
         if (!r) return 0;
-        
+
         const gw = getGroceriesWallet();
-        if (gw && gw.movements) {
-            return gw.movements
-                .filter(m => String(m.date || '') >= r.start && String(m.date || '') <= r.end)
-                .reduce((s, m) => s + (m.type === 'out' ? Number(m.amount || 0) : -Number(m.amount || 0)), 0);
+        if (gw && Array.isArray(gw.movements)) {
+            return round2(gw.movements
+                .filter(m => {
+                    const d = String(m.date || '').slice(0, 10);
+                    return d >= r.start && d <= r.end;
+                })
+                .reduce((s, m) => {
+                    if (m.type === 'out') return s + Number(m.amount || 0);
+                    if (isWalletBalanceRefund(m)) return s - Number(m.amount || 0);
+                    return s;
+                }, 0));
         }
-        
-        // Fallback por si no hay cartera (compatibilidad)
-        return (data().expenses || [])
+
+        // Fallback por si no hay cartera Groceries (compatibilidad)
+        return round2((data().expenses || [])
             .filter(e => {
                 if (e.status === 'archivado' || e.status === 'aportacion') return false;
                 if (e.pcWeekId && String(e.pcWeekId).startsWith('wk-' + mk)) {
@@ -320,12 +577,12 @@ const BudgetApp = (function () {
                 const d = String(e.date || '').slice(0, 10);
                 return d >= r.start && d <= r.end;
             })
-            .reduce((s, e) => s + Number(e.amount || 0), 0);
+            .reduce((s, e) => s + Number(e.amount || 0), 0));
     }
 
     function addWeekTransfer(fromIdx, toIdx, amount, mk) {
         mk = mk || currentPeriod;
-        const amt = Number(amount) || 0;
+        const amt = round2(Number(amount) || 0);
         if (amt <= 0 || fromIdx === toIdx) return false;
 
         const fromBudget = getWeekEffectiveBudget(fromIdx, mk);
@@ -339,7 +596,7 @@ const BudgetApp = (function () {
             fromWeekIdx: Number(fromIdx),
             toWeekIdx: Number(toIdx),
             amount: amt,
-            date: new Date().toISOString().slice(0, 10),
+            date: localTodayISO(),
             period: mk
         });
         App.saveData();
@@ -354,17 +611,17 @@ const BudgetApp = (function () {
         if (!others.length) return;
 
         if (delta < 0) {
-            const per = Math.round((-delta / others.length) * 100) / 100;
-            const remainder = Math.round((-delta - per * others.length) * 100) / 100;
+            const per = round2(-delta / others.length);
+            const remainder = round2(-delta - per * others.length);
             others.forEach((o, i) => {
-                const amt = per + (i === 0 ? remainder : 0);
+                const amt = round2(per + (i === 0 ? remainder : 0));
                 if (amt > 0) addWeekTransfer(fromIdx, o, amt, mk);
             });
         } else if (delta > 0) {
-            const per = Math.round((delta / others.length) * 100) / 100;
-            const remainder = Math.round((delta - per * others.length) * 100) / 100;
+            const per = round2(delta / others.length);
+            const remainder = round2(delta - per * others.length);
             others.forEach((o, i) => {
-                const amt = per + (i === 0 ? remainder : 0);
+                const amt = round2(per + (i === 0 ? remainder : 0));
                 if (amt > 0) addWeekTransfer(o, fromIdx, amt, mk);
             });
         }
@@ -372,7 +629,7 @@ const BudgetApp = (function () {
 
     function releaseFromGroceries(idx, amount, mk) {
         mk = mk || currentPeriod;
-        const amt = Number(amount) || 0;
+        const amt = round2(Number(amount) || 0);
         if (amt <= 0) return false;
 
         const gw = getGroceriesWallet();
@@ -389,17 +646,18 @@ const BudgetApp = (function () {
             id: 'rel-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
             weekIdx: Number(idx),
             amount: amt,
-            date: new Date().toISOString().slice(0, 10),
+            date: localTodayISO(),
             period: mk
         });
 
-        if (!gw.versions) gw.versions = {};
-        if (!gw.versions[mk]) gw.versions[mk] = { budgetAmount: currentBudget };
-        gw.versions[mk].budgetAmount = Math.max(0, Math.round((currentBudget - amt) * 100) / 100);
-        if (mk === currentMk()) gw.budgetAmount = gw.versions[mk].budgetAmount;
+        /* Persistir el nuevo presupuesto en DineroApp (no sobre el clon local) */
+        const nextBudget = Math.max(0, round2(currentBudget - amt));
+        if (window.App && typeof App.updateBudgetItemAmount === 'function') {
+            App.updateBudgetItemAmount(gw.id, 'wallet', nextBudget, mk);
+        }
 
         const n = getWeekCount(mk);
-        const perOther = Math.round((amt / n) * 100) / 100;
+        const perOther = round2(amt / n);
         for (let i = 1; i <= n; i++) {
             if (i === idx) continue;
             if (perOther > 0) addWeekTransfer(i, idx, perOther, mk);
@@ -410,7 +668,7 @@ const BudgetApp = (function () {
                 App.registerIncomeMovement({
                     amount: amt,
                     concept: `Liberado de Groceries · Semana ${idx}`,
-                    date: new Date().toISOString().slice(0, 10),
+                    date: localTodayISO(),
                     accountId: gw.accountId,
                     link: { kind: 'groceries-release', id: 'rel-' + Date.now().toString(36) }
                 });
@@ -422,7 +680,7 @@ const BudgetApp = (function () {
     }
 
     /* =========================================================
-       RENDER · KPIs
+       RENDER · CABECERA Y KPIs
        ========================================================= */
     function headerHtml() {
         const [cy, cm] = currentPeriod.split('-').map(Number);
@@ -440,11 +698,11 @@ const BudgetApp = (function () {
     function kpisHtml() {
         const rows = getMoneyRows();
         const allRows = [].concat(rows.recurring, rows.wallets, rows.loans, rows.goals, rows.debts);
-        const presup = allRows.reduce((s, r) => s + r.budget, 0);
-        const gastos = allRows.reduce((s, r) => s + r.spent, 0);
-        const disponible = presup - gastos;
-        const saldos = getAccounts().reduce((s, a) => s + Number(a.balance || 0), 0);
-        const desv = gastos - presup;
+        const presup = round2(allRows.reduce((s, r) => s + r.budget, 0));
+        const gastos = round2(allRows.reduce((s, r) => s + r.spent, 0));
+        const disponible = round2(presup - gastos);
+        const saldos = round2(getAccounts().reduce((s, a) => s + Number(a.balance || 0), 0));
+        const desv = round2(gastos - presup);
 
         return `<div class="pc-kpis-v4" style="grid-template-columns: repeat(3, 1fr); margin-bottom: 20px;">
             <div class="pc-kpi-card" style="--kpi-accent:var(--primary)">
@@ -455,9 +713,9 @@ const BudgetApp = (function () {
             </div>
             <div class="pc-kpi-card" style="--kpi-accent:${disponible >= 0 ? 'var(--success)' : 'var(--danger)'}">
                 <span class="pc-kpi-icon">💶</span>
-                <div class="pc-kpi-label">Dinero Disponible</div>
+                <div class="pc-kpi-label">Restante Presupuesto</div>
                 <div class="pc-kpi-big ${disponible >= 0 ? 'pc-pos' : 'pc-neg'}">${fmt(disponible)}</div>
-                <div class="pc-kpi-note">Desviación: <b class="pc-num ${desv <= 0 ? 'pc-pos' : 'pc-neg'}">${desv > 0 ? '+' : ''}${fmt(desv)}</b></div>
+                <div class="pc-kpi-note">Gastado: <b>${fmt(gastos)}</b> · Desv: <b class="pc-num ${desv <= 0 ? 'pc-pos' : 'pc-neg'}">${desv > 0 ? '+' : ''}${fmt(desv)}</b></div>
             </div>
             <div class="pc-kpi-card" style="--kpi-accent:#8b5cf6">
                 <span class="pc-kpi-icon">🏦</span>
@@ -474,18 +732,19 @@ const BudgetApp = (function () {
     function weeksPanelHtml() {
         const mk = currentPeriod;
         const gw = getGroceriesWallet();
+        const gwAcc = gw ? resolveItemAccount(gw) : null;
         const gBudget = getGroceriesBudget(mk);
         const n = getWeekCount(mk);
         const base = getWeekBaseBudget(mk);
         const ranges = getWeekRanges(mk);
-        const today = new Date().toISOString().slice(0, 10);
+        const today = localTodayISO();
 
         const rows = ranges.map(r => {
             const eff = getWeekEffectiveBudget(r.idx, mk);
             const spent = getWeekSpent(r.idx, mk);
-            const remaining = eff - spent;
+            const remaining = round2(eff - spent);
             let spentColor = 'pc-pos';
-            if (remaining < 0) spentColor = 'pc-neg';
+            if (remaining < -0.005) spentColor = 'pc-neg';
             else if (eff > 0 && remaining < eff * 0.2) spentColor = 'pc-warn';
 
             let cls = '';
@@ -501,25 +760,32 @@ const BudgetApp = (function () {
                 <div class="pc-week-name-col"><span>${esc(r.label)}</span></div>
                 <div class="pc-week-date-col">${shortDate(r.start)} → ${shortDate(r.end)}</div>
                 <div class="pc-week-budget-col pc-num" onclick="event.stopPropagation();BudgetApp.openWeekBudgetModal(${r.idx})" title="Editar presupuesto de esta semana">${fmt(eff)}${badgeDelta}</div>
-                <div class="pc-week-spent-col pc-num ${spentColor}" onclick="event.stopPropagation();BudgetApp.openWeekSpentModal(${r.idx})" title="Ver gasto / tickets">${fmt(spent)}</div>
+                <div class="pc-week-spent-col pc-num ${spentColor}" onclick="event.stopPropagation();BudgetApp.openWeekSpentModal(${r.idx})" title="Ver gasto / movimientos">${fmt(spent)}</div>
                 <div class="pc-week-transfer-col">
                     <button class="pc-transfer-btn" onclick="event.stopPropagation();BudgetApp.openTransferBudgetModal(${r.idx})" title="Mover presupuesto">↪️</button>
                 </div>
             </div>`;
         }).join('');
 
-        const totalEffective = ranges.reduce((s, r) => s + getWeekEffectiveBudget(r.idx, mk), 0);
+        const totalEffective = round2(ranges.reduce((s, r) => s + getWeekEffectiveBudget(r.idx, mk), 0));
+        const syncCardBtn = gwAcc
+            ? `<button class="btn btn-ghost btn-sm" onclick="BudgetApp.openUpdateBalanceModal('${gwAcc.id}')" style="padding:2px 8px; font-size:11px; border:1px solid color-mix(in srgb, #10b981 40%, var(--border)); color:#10b981; font-weight:700;" title="Actualizar saldo de ${esc(gwAcc.name)} para calcular el gasto semanal">💳 Saldo tarjeta</button>`
+            : '';
 
         return `<div class="pc-panel pc-panel--accent" style="--panel-accent:#10b981; display: flex; flex-direction: column;">
-            <div class="pc-panel-title" style="margin-bottom: 12px;">
+            <div class="pc-panel-title" style="margin-bottom: 12px; flex-wrap: wrap; gap: 6px;">
                 <span class="pc-dot"></span>
                 <span>🛒 Groceries &amp; Leisure</span>
-                <button class="btn btn-ghost btn-sm" onclick="BudgetApp.openWeekCountModal()" style="margin-left:auto; padding:2px 6px; font-size:14px;" title="Configurar nº de semanas">⚙️</button>
-                <button class="btn btn-ghost btn-sm" onclick="BudgetApp.openMonthTransfersModal()" style="padding:2px 6px; font-size:14px;" title="Ver todos los arrastres del mes">📋</button>
-                <span style="margin-left:8px;">${badge('Total ' + fmt(totalEffective), 'pc-badge-blue')}</span>
+                <div style="margin-left:auto; display:flex; align-items:center; gap:4px;">
+                    ${syncCardBtn}
+                    <button class="btn btn-ghost btn-sm" onclick="BudgetApp.openWeekCountModal()" style="padding:2px 6px; font-size:14px;" title="Configurar nº de semanas">⚙️</button>
+                    <button class="btn btn-ghost btn-sm" onclick="BudgetApp.openMonthTransfersModal()" style="padding:2px 6px; font-size:14px;" title="Ver todos los arrastres del mes">📋</button>
+                    <span>${badge('Total ' + fmt(totalEffective), 'pc-badge-blue')}</span>
+                </div>
             </div>
             <div style="font-size:11.5px;color:var(--text-muted);margin-bottom:10px;">
                 Presupuesto de Groceries: <b>${fmt(gBudget)}</b> ÷ ${n} semanas = <b>${fmt(base)}</b>/semana
+                ${gwAcc ? ` · Tarjeta: <b>${esc(gwAcc.name)}</b>` : ''}
             </div>
             <div class="pc-week-list">
                 <div class="pc-week-row pc-week-header">
@@ -535,64 +801,65 @@ const BudgetApp = (function () {
     }
 
     /* =========================================================
-       RENDER · TABLAS DINERO (Diseño idéntico a la imagen)
+       RENDER · TABLAS DINERO (Con ticks en padre y subcategorías)
        ========================================================= */
     function renderMoneyTable(config) {
         const { icon, title, accent, rows } = config;
         if (!rows || !rows.length) return '';
-        const totalBudget = rows.reduce((s, r) => s + r.budget, 0);
-        const totalSpent = rows.reduce((s, r) => s + r.spent, 0);
+        const totalBudget = round2(rows.reduce((s, r) => s + r.budget, 0));
+        const totalSpent = round2(rows.reduce((s, r) => s + r.spent, 0));
 
         const rowsHtml = rows.map(r => {
             const pct = r.budget > 0 ? Math.min(100, Math.round(r.spent / r.budget * 100)) : (r.spent > 0 ? 100 : 0);
-            const done = r.budget > 0 && Math.abs(r.budget - r.spent) < 0.005;
-            
-            // DISPONIBLE REAL
+            const done = r.budget > 0 && r.spent >= r.budget - 0.005;
+
+            /* Disponible / Pendiente según naturaleza de la entidad */
             let avail = 0;
             if (r.type === 'wallet') {
-                avail = (r.raw.movements || []).reduce((s, m) => s + (m.type === 'out' ? -m.amount : m.amount), 0);
+                avail = round2(r.budget - r.spent);
             } else if (r.type === 'debt') {
-                avail = Math.max(0, r.raw.total - r.raw.returned);
+                avail = Math.max(0, round2(Number(r.raw.total || 0) - Number(r.raw.returned || 0)));
             } else if (r.type === 'loan') {
-                avail = (r.raw.installments - r.raw.paidCount) * r.raw.installmentAmount;
+                avail = round2((Number(r.raw.installments || 0) - Number(r.raw.paidCount || 0)) * Number(r.raw.installmentAmount || 0));
             } else if (r.type === 'goal') {
-                avail = r.raw.target ? Math.max(0, r.raw.target - r.raw.saved) : 0;
+                avail = r.raw.target != null ? Math.max(0, round2(Number(r.raw.target) - Number(r.raw.saved || 0))) : round2(r.budget - r.spent);
             } else {
-                avail = r.budget - r.spent;
+                avail = round2(r.budget - r.spent);
             }
 
             const hasSubcats = (r.subcats || []).length > 0;
-            const accId = r.raw.accountId || (r.raw.accountName ? (getAccounts().find(a => a.name === r.raw.accountName)||{}).id : null);
-            const accIcon = accId ? (getAccounts().find(a => a.id === accId)||{}).icon : '';
+            const acc = resolveItemAccount(r.raw);
+            const accIcon = acc ? (acc.icon || '🏦') : '';
+            const accTitle = acc ? `Cuenta: ${acc.name}` : 'Sin cuenta vinculada';
 
             let html = `<tr class="pc-row-cat" style="--cat-accent:${accent}">
                 <td class="pc-td-cat">
-                    ${hasSubcats ? `<button class="pc-expand-arrow" data-expand="${r.type}-${r.id}">▶</button>` : ''}
-                    <button class="pc-tick-btn ${done ? 'done' : ''}" data-mtick="${r.type}::${r.id}" title="Registrar pago"></button>
+                    ${hasSubcats ? `<button class="pc-expand-arrow" data-expand="${r.type}-${r.id}" title="Ver subcategorías">▶</button>` : ''}
+                    <button class="pc-tick-btn ${done ? 'done' : ''}" data-mtick="${r.type}::${r.id}" title="${done ? 'Pagado este mes' : 'Marcar como pagado'}"></button>
                     <div class="pc-title-bar" style="--fill:${pct}%;--fill-col:color-mix(in srgb, ${accent} 30%, transparent);border:none">
                         <span class="pc-title-inner" style="padding:4px 8px;font-size:13px; text-transform:uppercase;">
-                            ${renderIcon(r.icon, 16)} <span class="pc-cat-name" data-mname="${r.type}::${r.id}">${esc(r.name)}</span>
+                            ${renderIcon(r.icon, 16)} <span class="pc-cat-name" data-mname="${r.type}::${r.id}" style="cursor:pointer;">${esc(r.name)}</span>
                         </span>
                         <b class="pc-title-pct pc-num">${pct}%</b>
                     </div>
                 </td>
-                <td class="pc-td-num"><span class="pc-cell-edit" data-mbudget="${r.type}::${r.id}">${r.budget > 0 ? fmt(r.budget) : '—'}</span></td>
-                <td class="pc-td-num"><span class="pc-cell-edit" data-mspent="${r.type}::${r.id}">${fmt(r.spent)}</span></td>
+                <td class="pc-td-num"><span class="pc-cell-edit" data-mbudget="${r.type}::${r.id}" title="Editar presupuesto del mes">${r.budget > 0 ? fmt(r.budget) : '—'}</span></td>
+                <td class="pc-td-num"><span class="pc-cell-edit" data-mspent="${r.type}::${r.id}" title="Ver detalle y movimientos">${fmt(r.spent)}</span></td>
                 <td class="pc-td-num ${avail < 0 ? 'pc-neg' : (avail > 0 ? 'pc-pos' : '')}">${fmt(avail)}</td>
-                <td class="pc-td-num" style="width:40px;text-align:center;">${renderIcon(accIcon, 16)}</td>
+                <td class="pc-td-num" style="width:40px;text-align:center;" title="${esc(accTitle)}">${renderIcon(accIcon, 16)}</td>
             </tr>`;
 
             if (hasSubcats) {
                 r.subcats.forEach(sub => {
-                    const subBudget = Number(effectiveVersion(sub, currentPeriod).budgetAmount || 0);
-                    const subSpent = 0;
-                    const subPct = subBudget > 0 ? Math.min(100, Math.round((subSpent / subBudget) * 100)) : 0;
-                    const subAvail = subBudget - subSpent;
-                    
-                    // TICK AÑADIDO A LAS SUBCATEGORÍAS
+                    const subBudget = effectiveBudget(sub, currentPeriod);
+                    const subSpent = spentForSubcat(r.type, r.raw, sub, currentPeriod);
+                    const subPct = subBudget > 0 ? Math.min(100, Math.round((subSpent / subBudget) * 100)) : (subSpent > 0 ? 100 : 0);
+                    const subDone = subBudget > 0 && subSpent >= subBudget - 0.005;
+                    const subAvail = round2(subBudget - subSpent);
+
                     html += `<tr class="pc-row-sub" data-parent="${r.type}-${r.id}" style="--cat-accent:${accent};display:none">
                         <td class="pc-td-cat">
-                            <button class="pc-tick-btn" data-mtick="${r.type}::${sub.id}" title="Registrar pago"></button>
+                            <button class="pc-tick-btn ${subDone ? 'done' : ''}" data-mtick="${r.type}::${sub.id}" title="${subDone ? 'Pagado este mes' : 'Marcar subcategoría como pagada'}"></button>
                             <div class="pc-title-bar" style="--fill:${subPct}%;--fill-col:color-mix(in srgb, ${accent} 20%, transparent);border:none">
                                 <span class="pc-title-inner" style="padding:3px 6px;font-size:12px; text-transform:uppercase;">
                                     ${renderIcon(sub.icon || '·', 14)} ${esc(sub.name)}
@@ -600,9 +867,9 @@ const BudgetApp = (function () {
                                 <b class="pc-title-pct pc-num">${subPct}%</b>
                             </div>
                         </td>
-                        <td class="pc-td-num">${subBudget > 0 ? fmt(subBudget) : '—'}</td>
-                        <td class="pc-td-num">${fmt(subSpent)}</td>
-                        <td class="pc-td-num ${subAvail < 0 ? 'pc-neg' : ''}">${fmt(subAvail)}</td>
+                        <td class="pc-td-num"><span class="pc-cell-edit" data-mbudget="${r.type}::${sub.id}" title="Editar presupuesto de subcategoría">${subBudget > 0 ? fmt(subBudget) : '—'}</span></td>
+                        <td class="pc-td-num"><span class="pc-cell-edit" data-mspent="${r.type}::${r.id}" title="Ver movimientos">${fmt(subSpent)}</span></td>
+                        <td class="pc-td-num ${subAvail < 0 ? 'pc-neg' : (subAvail > 0 ? 'pc-pos' : '')}">${fmt(subAvail)}</td>
                         <td class="pc-td-num"></td>
                     </tr>`;
                 });
@@ -640,6 +907,7 @@ const BudgetApp = (function () {
             renderMoneyTable({ icon: '🎯', title: 'Objetivos de ahorro', accent: '#10b981', rows: rows.goals }),
             renderMoneyTable({ icon: '🔄', title: 'Deudas',              accent: '#ef4444', rows: rows.debts })
         ].filter(Boolean);
+
         if (!parts.length) {
             return `<div class="pc-panel" style="padding:24px;text-align:center;color:var(--text-muted);">
                 <div style="font-size:36px;margin-bottom:8px;">📋</div>
@@ -651,9 +919,10 @@ const BudgetApp = (function () {
     }
 
     /* =========================================================
-       RENDER PRINCIPAL
+       RENDER PRINCIPAL Y SINCRONIZACIÓN
        ========================================================= */
-    function render() {
+    function render(container) {
+        if (container) containerEl = container;
         if (!containerEl) return;
         containerEl.innerHTML = headerHtml() + kpisHtml() +
             `<div class="pc-layout-grid">
@@ -668,8 +937,20 @@ const BudgetApp = (function () {
         bind();
     }
 
+    function bindModuleChangeListener() {
+        if (_moduleChangeBound) return;
+        document.addEventListener('app:module-changed', (e) => {
+            const src = e.detail && e.detail.source;
+            if (!src || src === 'presupuesto-comun') return;
+            if (containerEl && containerEl.isConnected) {
+                try { render(); } catch (err) {}
+            }
+        });
+        _moduleChangeBound = true;
+    }
+
     /* =========================================================
-       BIND
+       EVENTOS DE INTERFAZ
        ========================================================= */
     function bind() {
         const $ = sel => containerEl.querySelector(sel);
@@ -682,6 +963,7 @@ const BudgetApp = (function () {
             currentPeriod = `${y}-${String(m).padStart(2, '0')}`;
             render();
         };
+
         const btnNext = $('#pcNextMonth');
         if (btnNext) btnNext.onclick = () => {
             let [y, m] = currentPeriod.split('-').map(Number);
@@ -693,89 +975,159 @@ const BudgetApp = (function () {
         if (!containerEl._moneyBound) {
             containerEl.addEventListener('click', e => {
                 const tick = e.target.closest('[data-mtick]');
-                if (tick) { e.stopPropagation(); const [t, id] = tick.dataset.mtick.split('::'); payMoneyRow(t, id); return; }
+                if (tick) {
+                    e.stopPropagation();
+                    const [t, id] = tick.dataset.mtick.split('::');
+                    payMoneyRow(t, id);
+                    return;
+                }
                 const bud = e.target.closest('[data-mbudget]');
-                if (bud) { e.stopPropagation(); const [t, id] = bud.dataset.mbudget.split('::'); openMoneyBudgetModal(t, id); return; }
+                if (bud) {
+                    e.stopPropagation();
+                    const [t, id] = bud.dataset.mbudget.split('::');
+                    openMoneyBudgetModal(t, id);
+                    return;
+                }
                 const sp = e.target.closest('[data-mspent]');
-                if (sp) { e.stopPropagation(); const [t, id] = sp.dataset.mspent.split('::'); openMoneySpentModal(t, id); return; }
+                if (sp) {
+                    e.stopPropagation();
+                    const [t, id] = sp.dataset.mspent.split('::');
+                    openMoneySpentModal(t, id);
+                    return;
+                }
                 const nm = e.target.closest('[data-mname]');
-                if (nm) { e.stopPropagation(); const [t, id] = nm.dataset.mname.split('::'); openMoneyModal(t, id); return; }
+                if (nm) {
+                    e.stopPropagation();
+                    const [t, id] = nm.dataset.mname.split('::');
+                    openMoneyModal(t, id);
+                    return;
+                }
                 const exp = e.target.closest('[data-expand]');
                 if (exp) {
                     e.stopPropagation();
                     const key = exp.dataset.expand;
                     const subs = containerEl.querySelectorAll(`[data-parent="${key}"]`);
                     const isHidden = subs.length && subs[0].style.display === 'none';
-                    subs.forEach(s => s.style.display = isHidden ? 'table-row' : 'none');
+                    subs.forEach(s => { s.style.display = isHidden ? 'table-row' : 'none'; });
                     exp.textContent = isHidden ? '▼' : '▶';
-                    return;
                 }
             });
             containerEl._moneyBound = true;
         }
     }
 
+    /* =========================================================
+       ACCIONES SOBRE FILAS DE DINERO (TICKS Y EDICIÓN)
+       ========================================================= */
     function payMoneyRow(type, id) {
-        if (type === 'loan') {
-            if (window.DineroApp && window.DineroApp.payLoanInstallment) window.DineroApp.payLoanInstallment(id);
-            setTimeout(() => render(), 100);
+        const found = findRowOrSubcat(type, id, currentPeriod);
+        if (!found) return;
+
+        if (type === 'loan' && !found.isSub) {
+            if (window.DineroApp && typeof window.DineroApp.payLoanInstallment === 'function') {
+                window.DineroApp.payLoanInstallment(id);
+                setTimeout(() => render(), 60);
+            }
             return;
         }
-        const rows = getMoneyRows();
-        const row = [].concat(rows[type === 'recurring' ? 'recurring' : type + 's']).find(r => r.id === id);
-        if (!row) return;
-        const diff = row.budget - row.spent;
-        if (diff > 0.005 && window.DineroApp && typeof window.DineroApp.payBudgetItem === 'function') {
-            window.DineroApp.payBudgetItem(id, type, diff);
-            setTimeout(() => render(), 100);
+
+        const diff = round2(found.row.budget - found.row.spent);
+        if (diff <= 0.005) {
+            if (window.App && App.showToast) {
+                App.showToast(`«${found.row.name}» ya está completado este mes`, 'info');
+            }
+            return;
+        }
+
+        if (window.DineroApp && typeof window.DineroApp.payBudgetItem === 'function') {
+            window.DineroApp.payBudgetItem(id, type, diff, found.isSub ? found.sub.name : undefined);
+            if (window.App && App.showToast) {
+                App.showToast(`Pagado: ${found.row.name} (${fmt(diff)})`, 'success');
+            }
+            setTimeout(() => render(), 60);
         }
     }
 
     function openMoneyBudgetModal(type, id) {
-        const rows = getMoneyRows();
-        const row = [].concat(rows[type === 'recurring' ? 'recurring' : type + 's']).find(r => r.id === id);
-        if (!row) return;
-        const cur = row.budget;
-        const val = prompt(`Presupuesto ${App.formatPeriod(currentPeriod)} · ${row.name}\n(Deja el valor para mantenerlo)`, cur);
-        if (val === null) return;
-        const n = parseFloat(val);
-        if (isNaN(n) || n < 0) return;
-        if (App.updateBudgetItemAmount) App.updateBudgetItemAmount(id, type, n, currentPeriod);
-        render();
+        const found = findRowOrSubcat(type, id, currentPeriod);
+        if (!found) return;
+
+        closeModal();
+        const cur = Number(found.row.budget || 0);
+        const label = found.isSub ? `${found.parent.name} · ${found.row.name}` : found.row.name;
+        const div = document.createElement('div');
+        div.className = 'pc-modal-backdrop show';
+        div.id = 'pcBackdrop';
+        div.innerHTML = `<div class="pc-modal">
+            <h3>✏️ Presupuesto · ${esc(App.formatPeriod(currentPeriod))}</h3>
+            <div style="font-size:13px;font-weight:700;margin-bottom:10px;color:var(--text-secondary);">
+                ${renderIcon(found.row.icon, 16)} ${esc(label)}
+            </div>
+            <div class="pc-field">
+                <label>Importe presupuestado (€)</label>
+                <input id="mbVal" type="number" step="0.01" min="0" value="${cur.toFixed(2)}">
+            </div>
+            <div style="font-size:11.5px;color:var(--text-muted);margin-top:6px;">
+                Se guardará como versión para <b>${esc(App.formatPeriod(currentPeriod))}</b> en Dinero.
+            </div>
+            <div class="pc-modal-actions">
+                <button class="pc-btn pc-btn-ghost" id="mbCancel">Cancelar</button>
+                <button class="pc-btn pc-btn-primary" id="mbSave">Guardar</button>
+            </div>
+        </div>`;
+        document.body.appendChild(div);
+        div.addEventListener('click', e => { if (e.target === div) closeModal(); });
+
+        const inp = div.querySelector('#mbVal');
+        focusInput(inp);
+        div.querySelector('#mbCancel').onclick = closeModal;
+
+        const save = () => {
+            const n = round2(parseFloat(inp.value));
+            if (isNaN(n) || n < 0) return;
+            if (window.App && typeof App.updateBudgetItemAmount === 'function') {
+                App.updateBudgetItemAmount(id, type, n, currentPeriod);
+            }
+            closeModal();
+            render();
+        };
+        div.querySelector('#mbSave').onclick = save;
+        inp.addEventListener('keydown', e => { if (e.key === 'Enter') save(); });
     }
 
     function openMoneyModal(type, id) {
-        if (type === 'wallet' && window.DineroApp) window.DineroApp.openWalletModal(id);
-        else if (type === 'debt' && window.DineroApp) window.DineroApp.openDebtModal(id);
-        else if (type === 'loan' && window.DineroApp) window.DineroApp.openLoanModal(id);
-        else if (type === 'goal' && window.DineroApp) window.DineroApp.openGoalModal(id);
-        else if (type === 'recurring' && window.DineroApp) window.DineroApp.openRecurringModal(id);
+        if (!window.DineroApp) return;
+        if (type === 'wallet' && window.DineroApp.openWalletModal) window.DineroApp.openWalletModal(id);
+        else if (type === 'debt' && window.DineroApp.openDebtModal) window.DineroApp.openDebtModal(id);
+        else if (type === 'loan' && window.DineroApp.openLoanModal) window.DineroApp.openLoanModal(id);
+        else if (type === 'goal' && window.DineroApp.openGoalModal) window.DineroApp.openGoalModal(id);
+        else if (type === 'recurring' && window.DineroApp.openRecurringModal) window.DineroApp.openRecurringModal(id);
     }
 
     function openMoneySpentModal(type, id) {
-        // Reutilizamos el modal completo de edición de Dinero para poder ver y añadir movimientos
-        openMoneyModal(type, id);
-    }
-
-    function openMoneyModal(type, id) {
-        // Llamada directa a los modales de Dinero, sin pasar por App.getModule
-        if (type === 'wallet' && window.DineroApp) window.DineroApp.openWalletModal(id);
-        else if (type === 'debt' && window.DineroApp) window.DineroApp.openDebtModal(id);
-        else if (type === 'loan' && window.DineroApp) window.DineroApp.openLoanModal(id);
-        else if (type === 'goal' && window.DineroApp) window.DineroApp.openGoalModal(id);
-        else if (type === 'recurring' && window.DineroApp) window.DineroApp.openRecurringModal(id);
+        if (!window.DineroApp) return;
+        if (type === 'wallet' && window.DineroApp.openWalletDetailModal) window.DineroApp.openWalletDetailModal(id);
+        else if (type === 'debt' && window.DineroApp.openDebtDetailModal) window.DineroApp.openDebtDetailModal(id);
+        else if (type === 'loan' && window.DineroApp.openLoanDetailModal) window.DineroApp.openLoanDetailModal(id);
+        else if (type === 'goal' && window.DineroApp.openGoalDetailModal) window.DineroApp.openGoalDetailModal(id);
+        else if (type === 'recurring' && window.DineroApp.openRecurringDetailModal) window.DineroApp.openRecurringDetailModal(id);
+        else openMoneyModal(type, id);
     }
 
     /* =========================================================
        MODALES DE SEMANA
        ========================================================= */
-    function closeModal() { const b = document.getElementById('pcBackdrop'); if (b) b.remove(); }
+    function closeModal() {
+        const b = document.getElementById('pcBackdrop');
+        if (b) b.remove();
+    }
 
     function openWeekCountModal() {
         closeModal();
         const cur = getWeekCount(currentPeriod);
         const div = document.createElement('div');
-        div.className = 'pc-modal-backdrop show'; div.id = 'pcBackdrop';
+        div.className = 'pc-modal-backdrop show';
+        div.id = 'pcBackdrop';
         div.innerHTML = `<div class="pc-modal"><h3>⚙️ Configurar Semanas · ${esc(App.formatPeriod(currentPeriod))}</h3>
             <div class="pc-field"><label>Número de semanas</label>
                 <select id="wcN">
@@ -794,7 +1146,9 @@ const BudgetApp = (function () {
         div.querySelector('#wcSave').onclick = () => {
             const n = Number(div.querySelector('#wcN').value);
             setWeekCount(currentPeriod, n);
-            App.saveData(); closeModal(); render();
+            App.saveData();
+            closeModal();
+            render();
         };
     }
 
@@ -804,9 +1158,15 @@ const BudgetApp = (function () {
         if (!range) return;
         const eff = getWeekEffectiveBudget(idx, mk);
         const spent = getWeekSpent(idx, mk);
-        
+
         const gw = getGroceriesWallet();
-        const movs = gw && gw.movements ? gw.movements.filter(m => String(m.date) >= range.start && String(m.date) <= range.end) : [];
+        const gwAcc = gw ? resolveItemAccount(gw) : null;
+        const movs = gw && Array.isArray(gw.movements)
+            ? gw.movements.filter(m => {
+                const d = String(m.date || '').slice(0, 10);
+                return d >= range.start && d <= range.end && (m.type === 'out' || isWalletBalanceRefund(m));
+            })
+            : [];
 
         const transfers = getTransfersForMonth(mk).filter(t => Number(t.fromWeekIdx) === idx || Number(t.toWeekIdx) === idx);
         const releases = getReleasesForMonth(mk).filter(r => Number(r.weekIdx) === idx);
@@ -831,13 +1191,14 @@ const BudgetApp = (function () {
             ? movs.map(m => `<div style="display:flex;justify-content:space-between;padding:8px 0;border-bottom:1px dashed var(--border-light);font-size:13px;">
                 <div><div style="font-weight:600;">${esc(m.concept)}</div>
                      <div style="font-size:11px;color:var(--text-muted);">${App.formatDate(m.date)}</div></div>
-                <b>${fmt(m.amount)}</b>
+                <b class="${m.type === 'out' ? 'pc-neg' : 'pc-pos'}">${m.type === 'out' ? '−' : '+'}${fmt(m.amount)}</b>
             </div>`).join('')
-            : '<div class="pc-empty" style="padding:10px;font-size:12px;">Sin tickets registrados</div>';
+            : '<div class="pc-empty" style="padding:10px;font-size:12px;">Sin movimientos registrados en esta semana</div>';
 
         closeModal();
         const div = document.createElement('div');
-        div.className = 'pc-modal-backdrop show'; div.id = 'pcBackdrop';
+        div.className = 'pc-modal-backdrop show';
+        div.id = 'pcBackdrop';
         div.innerHTML = `<div class="pc-modal" style="max-width:520px;">
             <h3>📅 Semana ${idx} · ${shortDate(range.start)} → ${shortDate(range.end)}</h3>
 
@@ -853,12 +1214,13 @@ const BudgetApp = (function () {
             </div>
 
             <div class="pc-wm-section">
-                <div class="pc-wm-title">🧾 Tickets / movimientos de esta semana</div>
+                <div class="pc-wm-title">🧾 Movimientos / ajustes de esta semana</div>
                 ${movsHtml}
             </div>
 
-            <div class="pc-modal-actions" style="margin-top:18px;border-top:1px solid var(--border);padding-top:14px;">
-                <button class="pc-btn pc-btn-ghost" id="wrmTransfer">↪️ Mover presupuesto</button>
+            <div class="pc-modal-actions" style="margin-top:18px;border-top:1px solid var(--border);padding-top:14px;flex-wrap:wrap;">
+                ${gwAcc ? `<button class="pc-btn pc-btn-ghost" id="wrmSyncCard">💳 Actualizar saldo</button>` : ''}
+                <button class="pc-btn pc-btn-ghost" id="wrmTransfer">↪️ Mover</button>
                 <button class="pc-btn pc-btn-ghost" id="wrmCancel">Cerrar</button>
                 <button class="pc-btn pc-btn-primary" id="wrmEdit">Editar presupuesto</button>
             </div>
@@ -868,6 +1230,10 @@ const BudgetApp = (function () {
         div.querySelector('#wrmCancel').onclick = closeModal;
         div.querySelector('#wrmTransfer').onclick = () => { closeModal(); openTransferBudgetModal(idx); };
         div.querySelector('#wrmEdit').onclick = () => { closeModal(); openWeekBudgetModal(idx); };
+        const syncBtn = div.querySelector('#wrmSyncCard');
+        if (syncBtn && gwAcc) {
+            syncBtn.onclick = () => { closeModal(); openUpdateBalanceModal(gwAcc.id, idx); };
+        }
     }
 
     function openWeekBudgetModal(idx) {
@@ -875,7 +1241,8 @@ const BudgetApp = (function () {
         const eff = getWeekEffectiveBudget(idx, mk);
         closeModal();
         const div = document.createElement('div');
-        div.className = 'pc-modal-backdrop show'; div.id = 'pcBackdrop';
+        div.className = 'pc-modal-backdrop show';
+        div.id = 'pcBackdrop';
         div.innerHTML = `<div class="pc-modal"><h3>Presupuesto · Semana ${idx}</h3>
             <div class="pc-field"><label>Presupuesto semanal (€)</label>
                 <input id="wbVal" type="number" step="0.01" value="${eff.toFixed(2)}"></div>
@@ -886,12 +1253,13 @@ const BudgetApp = (function () {
             <button class="pc-btn pc-btn-primary" id="wbSave">Guardar</button></div></div>`;
         document.body.appendChild(div);
         div.addEventListener('click', e => { if (e.target === div) closeModal(); });
-        const inp = div.querySelector('#wbVal'); focusInput(inp);
+        const inp = div.querySelector('#wbVal');
+        focusInput(inp);
         div.querySelector('#wbCancel').onclick = closeModal;
         const save = () => {
-            const newVal = Number(inp.value);
+            const newVal = round2(Number(inp.value));
             if (isNaN(newVal) || newVal < 0) return;
-            const delta = newVal - eff;
+            const delta = round2(newVal - eff);
             if (Math.abs(delta) < 0.005) { closeModal(); return; }
             redistributeFromWeek(idx, delta, mk);
             App.saveData();
@@ -918,7 +1286,8 @@ const BudgetApp = (function () {
 
         closeModal();
         const div = document.createElement('div');
-        div.className = 'pc-modal-backdrop show'; div.id = 'pcBackdrop';
+        div.className = 'pc-modal-backdrop show';
+        div.id = 'pcBackdrop';
         div.innerHTML = `<div class="pc-modal" style="max-width:460px">
             <h3>↪️ Gestionar presupuesto · Semana ${idx}</h3>
             <div class="pc-field" style="margin-bottom: 12px;">
@@ -964,7 +1333,8 @@ const BudgetApp = (function () {
             fCustom.style.display = sel.value === 'custom' ? 'block' : 'none';
             fRelease.style.display = sel.value === 'release' ? 'block' : 'none';
         };
-        sel.value = 'next'; sel.onchange();
+        sel.value = 'next';
+        sel.onchange();
 
         div.querySelector('#tbCancel').onclick = closeModal;
         div.querySelector('#tbSave').onclick = () => {
@@ -976,10 +1346,14 @@ const BudgetApp = (function () {
             } else if (action === 'custom') {
                 const toIdx = Number(div.querySelector('#tbCustomTo').value);
                 const amt = Number(div.querySelector('#tbCustomAmt').value);
-                addWeekTransfer(idx, toIdx, amt, mk); closeModal(); render();
+                addWeekTransfer(idx, toIdx, amt, mk);
+                closeModal();
+                render();
             } else if (action === 'release') {
                 const amt = Number(div.querySelector('#tbReleaseAmt').value);
-                releaseFromGroceries(idx, amt, mk); closeModal(); render();
+                releaseFromGroceries(idx, amt, mk);
+                closeModal();
+                render();
             }
         };
     }
@@ -994,7 +1368,8 @@ const BudgetApp = (function () {
 
         closeModal();
         const div = document.createElement('div');
-        div.className = 'pc-modal-backdrop show'; div.id = 'pcBackdrop';
+        div.className = 'pc-modal-backdrop show';
+        div.id = 'pcBackdrop';
         div.innerHTML = `<div class="pc-modal" style="max-width:520px;">
             <h3>📋 Arrastres y liberaciones · ${esc(App.formatPeriod(mk))}</h3>
             <div style="max-height:400px;overflow-y:auto;margin-top:14px;">
@@ -1015,47 +1390,228 @@ const BudgetApp = (function () {
     }
 
     /* =========================================================
-       CUENTAS · MODALES (Cuenta Dinámica)
+       CUENTAS · ACTUALIZACIÓN INTELIGENTE DE SALDO
+       Calcula el gasto de la semana (1..4/5) en Groceries
+       descontando otros wallets, préstamos, objetivos, deudas
+       y recurrentes vinculados a la misma tarjeta/cuenta.
        ========================================================= */
-    function openUpdateBalanceModal(accId) {
-        const acc = data().accounts.find(a => a.id === accId);
+    function openUpdateBalanceModal(accId, preselectedWeekIdx) {
+        const acc = getAccounts().find(a => a.id === accId);
         if (!acc) return;
-        const cur = Number(acc.balance) || 0;
+
+        const mk = currentPeriod;
+        const cur = round2(Number(acc.balance) || 0);
+        const bd = getAccountBreakdown(accId, mk);
+        const gw = bd.hasGroceries ? getGroceriesWallet() : null;
+        const ranges = getWeekRanges(mk);
+        const defaultWeekIdx = preselectedWeekIdx || getActiveWeekIdx(mk);
+
+        /* Construye resumen de otros elementos vinculados a esta misma tarjeta */
+        const linkedSummaryLines = [];
+        bd.pendingRecurring.forEach(x => linkedSummaryLines.push(`<span>🔄 ${esc(x.name)} (pendiente)</span><b>${fmt(x.pending)}</b>`));
+        bd.pendingLoans.forEach(x => linkedSummaryLines.push(`<span>🏦 ${esc(x.name)} (pendiente)</span><b>${fmt(x.pending)}</b>`));
+        bd.pendingGoals.forEach(x => linkedSummaryLines.push(`<span>🎯 ${esc(x.name)} (pendiente)</span><b>${fmt(x.pending)}</b>`));
+        bd.pendingDebts.forEach(x => linkedSummaryLines.push(`<span>🔄 ${esc(x.name)} (pendiente)</span><b>${fmt(x.pending)}</b>`));
+        bd.otherWallets.forEach(x => linkedSummaryLines.push(`<span>${renderIcon(x.icon, 13)} ${esc(x.name)} (reservado)</span><b>${fmt(x.reserved)}</b>`));
+
+        const linkedBoxHtml = linkedSummaryLines.length
+            ? `<div style="background:var(--bg);border:1px solid var(--border);border-radius:10px;padding:10px 12px;margin:10px 0;font-size:12px;">
+                <div style="font-weight:700;color:var(--text-secondary);margin-bottom:6px;display:flex;justify-content:space-between;">
+                    <span>🔒 Otros compromisos / wallets en esta tarjeta</span>
+                    <span>${fmt(bd.totalCommittedOthers)}</span>
+                </div>
+                <div style="display:flex;flex-direction:column;gap:4px;max-height:120px;overflow-y:auto;">
+                    ${linkedSummaryLines.map(l => `<div style="display:flex;justify-content:space-between;gap:8px;color:var(--text-muted);">${l}</div>`).join('')}
+                </div>
+               </div>`
+            : '';
+
+        const groceriesControlsHtml = gw ? `
+            <div style="background:color-mix(in srgb, #10b981 8%, var(--bg));border:1px solid color-mix(in srgb, #10b981 30%, var(--border));border-radius:10px;padding:12px;margin:10px 0;">
+                <label style="display:flex;align-items:center;gap:8px;font-weight:700;font-size:13px;cursor:pointer;margin-bottom:10px;">
+                    <input type="checkbox" id="eaApplyGroceries" checked>
+                    <span>🛒 Imputar gasto a Groceries &amp; Leisure</span>
+                </label>
+
+                <div id="eaGroceriesOptions">
+                    <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px;">
+                        <div class="pc-field" style="margin:0;">
+                            <label>Semana destino</label>
+                            <select id="eaWeekIdx" style="width:100%;">
+                                ${ranges.map(r => `<option value="${r.idx}" ${r.idx === defaultWeekIdx ? 'selected' : ''}>${esc(r.label)} (${shortDate(r.start)}–${shortDate(r.end)})</option>`).join('')}
+                            </select>
+                        </div>
+                        <div class="pc-field" style="margin:0;">
+                            <label>Modo de cálculo</label>
+                            <select id="eaCalcMode" style="width:100%;">
+                                <option value="reconcile" ${bd.totalCommittedOthers > 0 ? 'selected' : ''}>Cuadre tarjeta (descontando otros)</option>
+                                <option value="delta" ${bd.totalCommittedOthers === 0 ? 'selected' : ''}>Diferencia desde saldo anterior</option>
+                            </select>
+                        </div>
+                    </div>
+
+                    <div id="eaPreviewBox" style="font-size:12px;background:var(--bg-card);border:1px dashed var(--border);border-radius:8px;padding:8px 10px;line-height:1.5;"></div>
+                </div>
+            </div>` : '';
+
         closeModal();
         const div = document.createElement('div');
-        div.className = 'pc-modal-backdrop show'; div.id = 'pcBackdrop';
-        div.innerHTML = `<div class="pc-modal"><h3>Actualizar Saldo · ${esc(acc.name)}</h3>
-            <div class="pc-field"><label>Nuevo saldo en banco (€)</label>
-                <input id="eaVal" type="number" step="0.01" value="${cur.toFixed(2)}"></div>
-            <div style="font-size:11.5px;color:var(--text-muted);margin-bottom:8px;">
-                💡 Si es la cuenta de Groceries, la diferencia se aplicará automáticamente a la semana actual.
+        div.className = 'pc-modal-backdrop show';
+        div.id = 'pcBackdrop';
+        div.innerHTML = `<div class="pc-modal" style="max-width:500px;">
+            <h3>💳 Actualizar Saldo · ${esc(acc.name)}</h3>
+            <div style="font-size:12px;color:var(--text-muted);margin-bottom:10px;">
+                Saldo registrado actualmente: <b>${fmt(cur)}</b>
             </div>
-            <div class="pc-modal-actions"><button class="pc-btn pc-btn-ghost" id="eaCancel2">Cancelar</button>
-                <button class="pc-btn pc-btn-primary" id="eaSave2">Ajustar</button></div></div>`;
+            <div class="pc-field">
+                <label>Nuevo saldo real en banco / tarjeta (€)</label>
+                <input id="eaVal" type="number" step="0.01" value="${cur.toFixed(2)}">
+            </div>
+            ${linkedBoxHtml}
+            ${groceriesControlsHtml}
+            <div class="pc-modal-actions" style="margin-top:14px;">
+                <button class="pc-btn pc-btn-ghost" id="eaCancel2">Cancelar</button>
+                <button class="pc-btn pc-btn-primary" id="eaSave2">Guardar y ajustar</button>
+            </div>
+        </div>`;
+
         document.body.appendChild(div);
         div.addEventListener('click', e => { if (e.target === div) closeModal(); });
-        const inp = div.querySelector('#eaVal'); focusInput(inp);
+
+        const inp = div.querySelector('#eaVal');
+        const chkApply = div.querySelector('#eaApplyGroceries');
+        const optWrap = div.querySelector('#eaGroceriesOptions');
+        const selWeek = div.querySelector('#eaWeekIdx');
+        const selMode = div.querySelector('#eaCalcMode');
+        const previewBox = div.querySelector('#eaPreviewBox');
+
+        /**
+         * Calcula el ajuste a registrar en la semana seleccionada de Groceries:
+         * - Modo 'reconcile': Saldo real tarjeta - Otros compromisos/wallets = Restante real de Groceries.
+         *   Gasto total implícito del mes = Presupuesto Groceries - Restante real.
+         *   Gasto implícito de esta semana = Gasto total implícito - Gastado en otras semanas.
+         *   Ajuste a registrar = Gasto implícito semana - Ya registrado en esta semana.
+         * - Modo 'delta': Ajuste a registrar = Saldo anterior - Nuevo saldo.
+         * Devuelve un valor positivo si hay que registrar un GASTO ('out'),
+         * o negativo si hay que registrar una devolución/ajuste favorable ('in').
+         */
+        function computeGroceriesAdjustment() {
+            if (!gw || !chkApply || !chkApply.checked) {
+                return { shouldApply: false, expenseDelta: 0, weekIdx: defaultWeekIdx, newWeekSpent: 0, groceriesRemaining: 0 };
+            }
+            const newVal = round2(parseFloat(inp.value) || 0);
+            const weekIdx = Number(selWeek ? selWeek.value : defaultWeekIdx);
+            const mode = selMode ? selMode.value : 'delta';
+            const currentWeekSpent = getWeekSpent(weekIdx, mk);
+
+            if (mode === 'reconcile') {
+                const groceriesBudget = getGroceriesBudget(mk);
+                const groceriesRemaining = round2(newVal - bd.totalCommittedOthers);
+                const totalImpliedSpent = round2(groceriesBudget - groceriesRemaining);
+
+                let spentOtherWeeks = 0;
+                ranges.forEach(r => {
+                    if (r.idx !== weekIdx) spentOtherWeeks = round2(spentOtherWeeks + getWeekSpent(r.idx, mk));
+                });
+
+                const targetWeekSpent = round2(totalImpliedSpent - spentOtherWeeks);
+                const expenseDelta = round2(targetWeekSpent - currentWeekSpent);
+
+                return {
+                    shouldApply: Math.abs(expenseDelta) > 0.005,
+                    mode,
+                    weekIdx,
+                    expenseDelta,
+                    currentWeekSpent,
+                    newWeekSpent: targetWeekSpent,
+                    groceriesRemaining,
+                    groceriesBudget,
+                    spentOtherWeeks
+                };
+            }
+
+            /* Modo 'delta' */
+            const expenseDelta = round2(cur - newVal);
+            return {
+                shouldApply: Math.abs(expenseDelta) > 0.005,
+                mode: 'delta',
+                weekIdx,
+                expenseDelta,
+                currentWeekSpent,
+                newWeekSpent: round2(currentWeekSpent + expenseDelta),
+                groceriesRemaining: round2(newVal - bd.totalCommittedOthers)
+            };
+        }
+
+        function updatePreview() {
+            if (!gw || !previewBox) return;
+            if (!chkApply.checked) {
+                optWrap.style.display = 'none';
+                return;
+            }
+            optWrap.style.display = 'block';
+            const calc = computeGroceriesAdjustment();
+            const weekBudget = getWeekEffectiveBudget(calc.weekIdx, mk);
+            const signLabel = calc.expenseDelta > 0.005
+                ? `<b class="pc-neg">+${fmt(calc.expenseDelta)} de gasto</b>`
+                : calc.expenseDelta < -0.005
+                    ? `<b class="pc-pos">−${fmt(Math.abs(calc.expenseDelta))} (ajuste/reembolso)</b>`
+                    : `<b style="color:var(--text-muted)">Sin cambio (0,00 €)</b>`;
+
+            if (calc.mode === 'reconcile') {
+                previewBox.innerHTML = `
+                    <div>Saldo tarjeta tras otros compromisos: <b>${fmt(calc.groceriesRemaining)}</b> para Groceries</div>
+                    <div>Ajuste en <b>Semana ${calc.weekIdx}</b>: ${signLabel}</div>
+                    <div style="margin-top:4px;color:var(--text-muted);">
+                        Gastado Semana ${calc.weekIdx}: <b>${fmt(calc.currentWeekSpent)}</b> → <b class="${calc.newWeekSpent > weekBudget ? 'pc-neg' : 'pc-pos'}">${fmt(calc.newWeekSpent)}</b> (Presup: ${fmt(weekBudget)})
+                    </div>`;
+            } else {
+                previewBox.innerHTML = `
+                    <div>Diferencia de saldo: ${signLabel} en <b>Semana ${calc.weekIdx}</b></div>
+                    <div style="margin-top:4px;color:var(--text-muted);">
+                        Gastado Semana ${calc.weekIdx}: <b>${fmt(calc.currentWeekSpent)}</b> → <b class="${calc.newWeekSpent > weekBudget ? 'pc-neg' : 'pc-pos'}">${fmt(calc.newWeekSpent)}</b> (Presup: ${fmt(weekBudget)})
+                    </div>`;
+            }
+        }
+
+        if (chkApply) chkApply.addEventListener('change', updatePreview);
+        if (selWeek) selWeek.addEventListener('change', updatePreview);
+        if (selMode) selMode.addEventListener('change', updatePreview);
+        inp.addEventListener('input', updatePreview);
+        updatePreview();
+
+        focusInput(inp);
         div.querySelector('#eaCancel2').onclick = closeModal;
+
         const save = () => {
-            const newVal = Number(inp.value) || 0;
-            const delta = newVal - cur;
-            
-            if (Math.abs(delta) > 0.005) {
-                const gw = getGroceriesWallet();
-                if (gw && gw.accountId === acc.id && typeof App.addWalletMovement === 'function') {
-                    App.addWalletMovement(gw.id, Math.abs(delta), delta < 0 ? 'out' : 'in', 'Ajuste Groceries (Saldo)', new Date().toISOString().slice(0, 10));
+            const newVal = round2(parseFloat(inp.value));
+            if (isNaN(newVal)) return;
+
+            if (gw && chkApply && chkApply.checked) {
+                const calc = computeGroceriesAdjustment();
+                if (calc.shouldApply && typeof App.addWalletMovement === 'function') {
+                    const movType = calc.expenseDelta > 0 ? 'out' : 'in';
+                    const movAmt = round2(Math.abs(calc.expenseDelta));
+                    const movDate = getDateInsideWeek(calc.weekIdx, mk);
+                    const movConcept = `Ajuste Groceries (Saldo · S${calc.weekIdx})`;
+                    App.addWalletMovement(gw.id, movAmt, movType, movConcept, movDate);
                 }
             }
 
             const accToUpdate = data().accounts.find(a => a.id === acc.id);
             if (accToUpdate) accToUpdate.balance = newVal;
-            
+
             App.saveData();
             if (window.App && typeof App.notifyModuleChange === 'function') {
                 App.notifyModuleChange('presupuesto-comun', { reason: 'account-balance-updated', accountId: acc.id });
             }
-            closeModal(); render();
+            if (window.App && App.showToast) {
+                App.showToast(`Saldo de ${acc.name} actualizado a ${fmt(newVal)}`, 'success');
+            }
+            closeModal();
+            render();
         };
+
         div.querySelector('#eaSave2').onclick = save;
         inp.addEventListener('keydown', e => { if (e.key === 'Enter') save(); });
     }
@@ -1065,7 +1621,8 @@ const BudgetApp = (function () {
         if (!acc) return;
         closeModal();
         const div = document.createElement('div');
-        div.className = 'pc-modal-backdrop show'; div.id = 'pcBackdrop';
+        div.className = 'pc-modal-backdrop show';
+        div.id = 'pcBackdrop';
         div.innerHTML = `<div class="pc-modal"><h3>Editar Cuenta</h3>
             <div class="pc-field"><label>Nombre</label><input id="eaName" value="${esc(acc.name)}"></div>
             <div class="pc-field"><label>Icono (Emoji o URL)</label><input id="eaIcon" value="${esc(acc.icon || '')}"></div>
@@ -1090,21 +1647,36 @@ const BudgetApp = (function () {
             acc.name = div.querySelector('#eaName').value.trim() || acc.name;
             acc.icon = div.querySelector('#eaIcon').value.trim() || acc.icon;
             acc.type = div.querySelector('#eaType').value;
-            App.saveData(); App.notifyModuleChange('presupuesto-comun', { reason: 'account-updated' });
-            closeModal(); render();
+            App.saveData();
+            if (window.App && typeof App.notifyModuleChange === 'function') {
+                App.notifyModuleChange('presupuesto-comun', { reason: 'account-updated' });
+            }
+            closeModal();
+            render();
         };
         div.querySelector('#eaDel').onclick = () => {
-            App.showConfirm(`¿Eliminar la cuenta ${acc.name}?`, () => {
+            const doDelete = () => {
                 data().accounts = data().accounts.filter(a => a.id !== acc.id);
-                App.saveData(); closeModal(); render();
-            });
+                App.saveData();
+                if (window.App && typeof App.notifyModuleChange === 'function') {
+                    App.notifyModuleChange('presupuesto-comun', { reason: 'account-deleted' });
+                }
+                closeModal();
+                render();
+            };
+            if (window.App && typeof App.showConfirm === 'function') {
+                App.showConfirm(`¿Eliminar la cuenta ${acc.name}?`, doDelete);
+            } else {
+                doDelete();
+            }
         };
     }
 
     function openNewAccountModal() {
         closeModal();
         const div = document.createElement('div');
-        div.className = 'pc-modal-backdrop show'; div.id = 'pcBackdrop';
+        div.className = 'pc-modal-backdrop show';
+        div.id = 'pcBackdrop';
         div.innerHTML = `<div class="pc-modal"><h3>Nueva Cuenta</h3>
             <div class="pc-field"><label>Nombre</label><input id="naName" value=""></div>
             <div class="pc-field"><label>Icono (Emoji o URL)</label><input id="naIcon" value="🏦"></div>
@@ -1129,11 +1701,19 @@ const BudgetApp = (function () {
             if (!name) return;
             data().accounts.push({
                 id: 'acc-' + Date.now().toString(36),
-                name, icon: div.querySelector('#naIcon').value.trim() || '🏦',
+                name,
+                icon: div.querySelector('#naIcon').value.trim() || '🏦',
                 type: div.querySelector('#naType').value,
-                balance: 0, owners: ['ana', 'carlos'], color: '#2563eb'
+                balance: 0,
+                owners: ['ana', 'carlos'],
+                color: '#2563eb'
             });
-            App.saveData(); closeModal(); render();
+            App.saveData();
+            if (window.App && typeof App.notifyModuleChange === 'function') {
+                App.notifyModuleChange('presupuesto-comun', { reason: 'account-created' });
+            }
+            closeModal();
+            render();
         };
     }
 
@@ -1146,6 +1726,7 @@ const BudgetApp = (function () {
             if (!Array.isArray(data().pcWeekTransfers)) data().pcWeekTransfers = [];
             if (!Array.isArray(data().pcReleases)) data().pcReleases = [];
             if (!data().pcWeekConfig) data().pcWeekConfig = {};
+            bindModuleChangeListener();
         },
         render,
 
@@ -1181,11 +1762,12 @@ const BudgetApp = (function () {
             const all = [].concat(rows.recurring, rows.wallets, rows.loans, rows.goals, rows.debts);
             return {
                 period: currentPeriod,
-                total: all.reduce((s, r) => s + r.budget, 0),
-                spent: all.reduce((s, r) => s + r.spent, 0)
+                total: round2(all.reduce((s, r) => s + r.budget, 0)),
+                spent: round2(all.reduce((s, r) => s + r.spent, 0))
             };
         },
-        /* Stub para compatibilidad */
+
+        /* Stubs para compatibilidad */
         openExpenseModal: () => {},
         openCategoryModal: () => {},
         openMovementModal: () => {},
@@ -1196,5 +1778,8 @@ const BudgetApp = (function () {
         equalizeWeek: () => {}
     };
 })();
+
 window.BudgetApp = BudgetApp;
-if (window.App && typeof App.registerSection === 'function') App.registerSection('presupuesto-comun', BudgetApp);
+if (window.App && typeof App.registerSection === 'function') {
+    App.registerSection('presupuesto-comun', BudgetApp);
+}
