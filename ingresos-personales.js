@@ -1,14 +1,16 @@
 /* =============================================================================
-   INGRESOS-PERSONALES.JS · v12 — Puente App completo
+   INGRESOS-PERSONALES.JS · v13 — Bucle Cerrado Solo Cuentas Comunes
    -----------------------------------------------------------------------------
-   Cambios clave respecto a v11:
-     · getSalary(pid, mk), getIncomeForMonth(mk), getIndividualExpenses(pid, mk)
-       expuestos para el puente
-     · getSharedContributionRules() ampliado con salary y netMonthly por persona
-     · Botón "Confirmar cobro mensual" → App.registerIncomeMovement()
-     · Botón "Confirmar cobro extra/bonus" → App.registerIncomeMovement() +
-       distribución automática (ahorro → cuenta savings, viajes → fondo viajes)
-     · Listener app:module-changed → re-render automático
+   Cambios clave respecto a v12:
+     · getPcNeeds(mk) conectado directamente a BudgetApp.getPcSummary(mk) con
+       desglose real por cuentas comunes del mes seleccionado.
+     · Confirmar nómina (tick ✔ o importe Real) → traspaso automático e
+       idempotente a las cuentas comunes (según equidad) + abono proporcional
+       a cada Wallet presupuestado del mes (Groceries, Utilities, Others y
+       cualquier otro wallet con presupuesto).
+     · Pagas extras: sin cuentas personales; abona directamente la parte común
+       de Ahorro (cuenta inversión/ahorro) y Viajes (fondo viajes).
+     · Sustituidos todos los confirm() nativos por modal propio.
    ============================================================================= */
 const IngresosModulo = (function () {
     'use strict';
@@ -32,6 +34,7 @@ const IngresosModulo = (function () {
     const fmtEur = n => num(n, 0).toLocaleString('es-ES', { style: 'currency', currency: 'EUR' });
     const fmtPct = n => `${round2(num(n, 0))}%`;
     const MONTHS = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic'];
+
     function monthLabel(mk, short = false) {
         const [y, m] = String(mk).split('-').map(Number);
         if (!y || !m) return mk;
@@ -43,7 +46,13 @@ const IngresosModulo = (function () {
     }
     function uid(p) { return p + '-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7); }
 
-    /* ========================== PERSONAS ========================== */
+    function toast(msg, type) {
+        if (window.App && typeof App.showToast === 'function') {
+            App.showToast(msg, type || 'info');
+        }
+    }
+
+    /* ========================== PERSONAS Y CUENTAS COMUNES ========================== */
     function people() {
         const ids = ((window.App && App.data && App.data.profiles) || []).map(p => p.id);
         return ids.length ? ids : ['ana', 'carlos'];
@@ -52,13 +61,17 @@ const IngresosModulo = (function () {
         const list = (window.App && App.data && App.data.profiles) || [];
         return list.find(p => p.id === id) || { id, name: id, initial: '?', color: '#64748b' };
     }
-
-    /** FASE 3 · Cuenta por defecto según persona (para nóminas) */
-    function defaultAccountFor(pid) {
-        const map = { ana: 'acc-2', carlos: 'acc-3' };
-        const accId = map[pid];
-        const accounts = (window.App && typeof App.getAccounts === 'function') ? App.getAccounts() : [];
-        if (accounts.find(a => a.id === accId)) return accId;
+    function getCommonAccounts() {
+        return (window.App && typeof App.getAccounts === 'function')
+            ? App.getAccounts()
+            : ((window.App && App.data && App.data.accounts) || []);
+    }
+    function getSavingsAccountId() {
+        const accounts = getCommonAccounts();
+        const byId = accounts.find(a => a.id === 'acc-tr');
+        if (byId) return byId.id;
+        const byType = accounts.find(a => a.type === 'inversion' || /ahorro|trade/i.test(String(a.name || '')));
+        if (byType) return byType.id;
         return (accounts[0] || {}).id || null;
     }
 
@@ -101,7 +114,7 @@ const IngresosModulo = (function () {
         else document.dispatchEvent(new CustomEvent('app:module-changed', { detail: Object.assign({ source: MODULE }, detail || {}) }));
     }
 
-    /* ========================== CÁLCULOS ========================== */
+    /* ========================== CÁLCULOS NÓMINA ========================== */
     const IRPF_MINIMO_EXENTO = 5550;
     const IRPF_BRACKETS = [
         { limit: 12450, pct: 19 }, { limit: 20200, pct: 24 },
@@ -188,7 +201,7 @@ const IngresosModulo = (function () {
             list.push({ id: 'eq', type: 'equiparacion', label: 'Equiparación mensual', amount: bd.proratedExtra });
         }
 
-        const isExtraMonth = p.extraDates.some(d => mk.endsWith(d.slice(0, 2)));
+        const isExtraMonth = (p.extraDates || []).some(d => mk.endsWith(d.slice(0, 2)));
         if (isExtraMonth) {
             const [cy, cm] = mk.split('-').map(Number);
             const joinDate = new Date(p.joinDate + 'T00:00:00');
@@ -210,7 +223,7 @@ const IngresosModulo = (function () {
         }
 
         (p.bonuses || []).forEach(b => {
-            if (b.date.startsWith(mk)) {
+            if (String(b.date || '').startsWith(mk)) {
                 const net = num(b.amount) - num(b.irpfDiscount);
                 if (net > 0) list.push({ id: b.id, type: 'bonus', label: `Bonus: ${b.name}`, amount: net });
             }
@@ -248,9 +261,32 @@ const IngresosModulo = (function () {
         return computeSalary(state.profiles[pid] || defaultProfile()).normalizedMonthly;
     }
 
-    function getEquity() {
+    /* ========================== CONEXIÓN CON PRESUPUESTO COMÚN ========================== */
+    function getPcNeeds(mk) {
+        mk = mk || ui.month;
+        try {
+            let pc = null;
+            if (window.BudgetApp && typeof window.BudgetApp.getPcSummary === 'function') {
+                pc = window.BudgetApp.getPcSummary(mk);
+            } else if (window.App && typeof App.pcSummary === 'function') {
+                pc = App.pcSummary(mk);
+            }
+            if (!pc) return null;
+            const total = pc.total != null ? round2(num(pc.total, 0)) : round2(num(pc.fixed, 0) + num(pc.variable, 0));
+            return {
+                period: pc.period || mk,
+                total,
+                fixed: round2(num(pc.fixed, 0)),
+                variable: round2(num(pc.variable, 0)),
+                byAccount: pc.byAccount || {}
+            };
+        } catch (e) { return null; }
+    }
+
+    function getEquity(mk) {
+        mk = mk || ui.month;
         const ids = people(), rem = {};
-        ids.forEach(id => { rem[id] = round2(monthlyIncome(id) - individualExpensesTotal(id)); });
+        ids.forEach(id => { rem[id] = round2(monthlyIncome(id, mk) - individualExpensesTotal(id, mk)); });
         const positive = ids.reduce((s, id) => s + Math.max(0, rem[id]), 0);
         const shares = {};
         if (positive <= 1e-9) {
@@ -263,47 +299,155 @@ const IngresosModulo = (function () {
         return { shares, totalRemaining };
     }
 
-    function getPcNeeds() {
-        try {
-            const pc = (window.App && typeof App.pcSummary === 'function') ? App.pcSummary() : null;
-            if (!pc) return null;
-            return { total: round2(num(pc.fixed, 0) + num(pc.variable, 0)) };
-        } catch (e) { return null; }
-    }
-
-    function getDistributionAmounts(pid) {
-        const remaining = round2(monthlyIncome(pid) - individualExpensesTotal(pid));
-        const eq = getEquity();
+    function getDistributionAmounts(pid, mk) {
+        mk = mk || ui.month;
+        const remaining = round2(monthlyIncome(pid, mk) - individualExpensesTotal(pid, mk));
+        const eq = getEquity(mk);
         const share = eq.shares[pid] ? eq.shares[pid].pct : 50;
         const savingsPct = state.distribution[pid] ? clamp(state.distribution[pid].savingsPct, 0, 100) : 20;
-        const pc = getPcNeeds();
+        const pc = getPcNeeds(mk);
         const shared = pc && pc.total > 0 ? round2(pc.total * share / 100) : round2(remaining * share / 100);
         const savings = round2(remaining * savingsPct / 100);
         const free = round2(remaining - shared - savings);
-        return { remaining, share, shared, sharedPct: remaining > 0 ? round2(shared / remaining * 100) : 0, savings, savingsPct, free, freePct: remaining > 0 ? round2(free / remaining * 100) : 0 };
+
+        /* Desglose proporcional de lo que aporta esta persona a cada cuenta común */
+        const accountSplits = [];
+        if (pc && pc.byAccount) {
+            Object.values(pc.byAccount).forEach(group => {
+                if (!group || group.total <= 0) return;
+                accountSplits.push({
+                    accountId: group.accountId,
+                    accountName: group.accountName,
+                    amount: round2(group.total * share / 100),
+                    items: group.items || []
+                });
+            });
+        }
+
+        return {
+            remaining, share, shared,
+            sharedPct: remaining > 0 ? round2(shared / remaining * 100) : 0,
+            savings, savingsPct, free,
+            freePct: remaining > 0 ? round2(free / remaining * 100) : 0,
+            accountSplits
+        };
     }
 
-    /** FASE 2 · Ampliado con salary y netMonthly */
-    function getSharedContributionRules() {
-        const eq = getEquity(), out = {};
+    /** Traspaso automático a cuentas comunes y wallets al confirmar cobro de nómina */
+    function executeSharedContributionTransfer(pid, mk, opts) {
+        opts = opts || {};
+        ensureState();
+        mk = mk || ui.month;
+
+        if (!state.monthlyControl[mk]) state.monthlyControl[mk] = { theoretical: {}, real: {}, confirmed: {}, transferred: {} };
+        if (!state.monthlyControl[mk].transferred) state.monthlyControl[mk].transferred = {};
+
+        /* Evita duplicar traspasos si esta persona ya transfirió este mes */
+        if (state.monthlyControl[mk].transferred[pid] && !opts.force) {
+            return { alreadyTransferred: true, totalTransferred: 0, accountsCount: 0, walletsCount: 0 };
+        }
+
+        const person = getPerson(pid);
+        const profile = state.profiles[pid] || defaultProfile();
+        const day = String(profile.extraPayDay || 15).padStart(2, '0');
+        const date = `${mk}-${day}`;
+        const pc = getPcNeeds(mk);
+        const dist = getDistributionAmounts(pid, mk);
+        const shareFactor = dist.share / 100;
+
+        let totalTransferred = 0;
+        let accountsCount = 0;
+        let walletsCount = 0;
+
+        if (pc && pc.byAccount && Object.keys(pc.byAccount).length > 0) {
+            Object.values(pc.byAccount).forEach(group => {
+                if (!group || group.total <= 0) return;
+                const accAmt = round2(group.total * shareFactor);
+                if (accAmt <= 0) return;
+
+                /* 1 · Ingreso del aporte proporcional en la cuenta común */
+                if (group.accountId && window.App && typeof App.registerIncomeMovement === 'function') {
+                    try {
+                        App.registerIncomeMovement({
+                            amount: accAmt,
+                            date,
+                            concept: `Aporte común ${monthLabel(mk)} · ${person.name}`,
+                            accountId: group.accountId,
+                            link: { kind: 'shared-contribution', id: `contrib-${pid}-${mk}-${group.accountId}` }
+                        });
+                        totalTransferred = round2(totalTransferred + accAmt);
+                        accountsCount++;
+                    } catch (err) { /* noop */ }
+                }
+
+                /* 2 · Abono proporcional a cada Wallet presupuestado vinculado a esta cuenta */
+                (group.items || []).forEach(item => {
+                    if (item.type !== 'wallet' || item.budget <= 0) return;
+                    const walletAmt = round2(item.budget * shareFactor);
+                    if (walletAmt <= 0) return;
+                    if (window.App && typeof App.addWalletMovement === 'function') {
+                        try {
+                            App.addWalletMovement(
+                                item.id,
+                                walletAmt,
+                                'in',
+                                `Aporte presupuesto ${monthLabel(mk)} · ${person.name}`,
+                                date
+                            );
+                            walletsCount++;
+                        } catch (err) { /* noop */ }
+                    }
+                });
+            });
+        } else if (dist.shared > 0) {
+            /* Fallback: si todavía no hay cuentas asignadas en presupuesto, ingresa en la primera cuenta común */
+            const fallbackAcc = getCommonAccounts()[0];
+            if (fallbackAcc && window.App && typeof App.registerIncomeMovement === 'function') {
+                try {
+                    App.registerIncomeMovement({
+                        amount: dist.shared,
+                        date,
+                        concept: `Aporte común ${monthLabel(mk)} · ${person.name}`,
+                        accountId: fallbackAcc.id,
+                        link: { kind: 'shared-contribution', id: `contrib-${pid}-${mk}-${fallbackAcc.id}` }
+                    });
+                    totalTransferred = dist.shared;
+                    accountsCount = 1;
+                } catch (err) { /* noop */ }
+            }
+        }
+
+        state.monthlyControl[mk].transferred[pid] = {
+            date,
+            amount: totalTransferred,
+            share: dist.share,
+            accountsCount,
+            walletsCount
+        };
+
+        return { alreadyTransferred: false, totalTransferred, accountsCount, walletsCount };
+    }
+
+    function getSharedContributionRules(mk) {
+        mk = mk || ui.month;
+        const eq = getEquity(mk), out = {};
         people().forEach(id => {
-            const a = getDistributionAmounts(id);
+            const a = getDistributionAmounts(id, mk);
             const bd = computeSalary(state.profiles[id] || defaultProfile());
             out[id] = {
                 pct: eq.shares[id] ? eq.shares[id].pct : 50,
                 amount: a.shared,
                 remaining: a.remaining,
                 salary: bd.normalizedMonthly,
-                netMonthly: bd.monthlyNet
+                netMonthly: bd.monthlyNet,
+                accountSplits: a.accountSplits
             };
         });
         out.total = round2(people().reduce((s, id) => s + out[id].amount, 0));
         return out;
     }
 
-    /* ========================== FASE 2 · API DEL PUENTE ========================== */
-
-    /** Salario de una persona en un mes: teórico + real (si existe) */
+    /* ========================== API DEL PUENTE ========================== */
     function getSalary(pid, mk) {
         mk = mk || ui.month;
         const profile = state.profiles[pid] || defaultProfile();
@@ -324,7 +468,6 @@ const IngresosModulo = (function () {
         };
     }
 
-    /** Ingreso total del hogar para un mes */
     function getIncomeForMonth(mk) {
         mk = mk || ui.month;
         let total = 0;
@@ -366,7 +509,7 @@ const IngresosModulo = (function () {
                     const base = index === 0 ? 48000 : 30800;
                     const bdMock = computeSalary({ grossAnnual: base, paysPerYear: 14, socialSecurityPct: 6.5, irpfMode: 'auto' });
                     equiparacion = bdMock.proratedExtra;
-                    if (p.extraDates.includes(mk.slice(5))) extraordinaria = bdMock.netPerExtra;
+                    if ((p.extraDates || []).includes(mk.slice(5))) extraordinaria = bdMock.netPerExtra;
                 }
 
                 const total = equiparacion + extraordinaria + bonus;
@@ -395,7 +538,7 @@ const IngresosModulo = (function () {
         selectedChartMonth: null
     };
 
-    /* ========================== HELPERS ========================== */
+    /* ========================== HELPERS UI ========================== */
     function infoBtn(formula) {
         return `<span class="pc-info" tabindex="0">ⓘ<span class="pc-info-tip">${esc(formula)}</span></span>`;
     }
@@ -523,7 +666,7 @@ const IngresosModulo = (function () {
         for (let i = 0; i < 12; i++) {
             const d = new Date(today.getFullYear(), today.getMonth() + i, 1);
             const mk = monthKey(d);
-            const isExtraMonth = p.extraDates.some(ed => mk.endsWith(ed.slice(0, 2)));
+            const isExtraMonth = (p.extraDates || []).some(ed => mk.endsWith(ed.slice(0, 2)));
 
             if (isExtraMonth) {
                 const [cy, cm] = mk.split('-').map(Number);
@@ -539,7 +682,7 @@ const IngresosModulo = (function () {
                 const netExtraFinal = round2(nominaBase * factor);
 
                 if (netExtraFinal > 0) {
-                    upcoming.push({ date: `${mk}-${day}`, label: `Extraordinaria`, amount: netExtraFinal, icon: '💶' });
+                    upcoming.push({ date: `${mk}-${day}`, label: 'Extraordinaria', amount: netExtraFinal, icon: '💶' });
                 }
             }
         }
@@ -584,25 +727,16 @@ const IngresosModulo = (function () {
 
     /* ========================== TAB 2 · DISTRIBUCIÓN ========================== */
     function renderDist() {
-        const eq = getEquity();
-        const rules = getSharedContributionRules();
+        const eq = getEquity(ui.month);
+        const rules = getSharedContributionRules(ui.month);
+        const pc = getPcNeeds(ui.month);
         const aportePct = eq.totalRemaining > 0 ? round2((rules.total / eq.totalRemaining) * 100) : 0;
 
-        const cuentasDesglose = {};
-        const accounts = (window.App && typeof App.getAccounts === 'function') ? App.getAccounts() : [];
-        const budgetItems = (window.App && typeof window.DineroApp?.getBudgetItems === 'function') ? window.DineroApp.getBudgetItems() : [];
-        
-        accounts.forEach(acc => {
-            let totalAcc = 0;
-            budgetItems.forEach(item => {
-                if (item.accountId === acc.id) totalAcc += item.budgetAmount;
-            });
-            if (totalAcc > 0) cuentasDesglose[acc.name] = totalAcc;
-        });
-        
-        const desgloseTexto = Object.keys(cuentasDesglose).length > 0 
-            ? Object.entries(cuentasDesglose).map(([name, amount]) => `${name}: ${fmtEur(amount)}`).join(' · ')
-            : 'Sin asignación por cuentas';
+        /* Desglose exacto por cuentas comunes para el mes ui.month */
+        const byAccountList = pc && pc.byAccount ? Object.values(pc.byAccount).filter(g => g.total > 0) : [];
+        const desgloseTexto = byAccountList.length > 0
+            ? byAccountList.map(g => `${esc(g.accountName)}: ${fmtEur(g.total)}`).join(' · ')
+            : 'Sin asignación por cuentas en este mes';
 
         return `
         <div class="ip-period-bar">
@@ -614,12 +748,12 @@ const IngresosModulo = (function () {
         <div class="ip-kpis-row">
             <div class="ip-kpi ip-kpi-main" style="--pc:var(--primary); display: flex; align-items: center; justify-content: space-between; text-align: left;">
                 <div>
-                    <div class="ip-kpi-label">Aporte Común</div>
+                    <div class="ip-kpi-label">Aporte Común (${monthLabel(ui.month)})</div>
                     <div class="ip-kpi-value">${fmtEur(rules.total)}</div>
                     <div class="ip-kpi-sub">${fmtPct(aportePct)} del remanente</div>
                 </div>
                 <div style="text-align: right; border-left: 1px dashed var(--border); padding-left: 16px; margin-left: 16px;">
-                    <div style="font-size:10px; text-transform:uppercase; color:var(--text-muted); font-weight:800; margin-bottom:4px;">Reparto por Cuentas</div>
+                    <div style="font-size:10px; text-transform:uppercase; color:var(--text-muted); font-weight:800; margin-bottom:4px;">Reparto por Cuentas Comunes</div>
                     <div style="font-size:12px; color:var(--primary); font-weight:700;">
                         ${desgloseTexto}
                     </div>
@@ -640,15 +774,22 @@ const IngresosModulo = (function () {
 
     function renderControlTable() {
         const ids = people();
-        const ctrl = state.monthlyControl[ui.month] || { theoretical: {}, real: {}, confirmed: {} };
+        const ctrl = state.monthlyControl[ui.month] || { theoretical: {}, real: {}, confirmed: {}, transferred: {} };
         return `<div class="ip-control-card">
-            <div class="ip-ded-head"><strong>Control del Mes · ${monthLabel(ui.month)}</strong></div>
+            <div class="ip-ded-head">
+                <strong>Control del Mes · ${monthLabel(ui.month)}</strong>
+                <span style="font-size:11px;color:var(--text-muted);font-weight:500;">Pulsa ✔ al cobrar para traspasar a cuentas comunes y wallets</span>
+            </div>
             <div class="ip-control-grid-2">
                 ${ids.map(pid => {
                     const person = getPerson(pid);
-                    const theo = ctrl.theoretical[pid] != null ? ctrl.theoretical[pid] : theoreticalMonthly(pid, ui.month);
-                    const realVal = ctrl.real[pid] != null ? ctrl.real[pid] : null;
-                    const confirmed = !!ctrl.confirmed[pid];
+                    const theo = ctrl.theoretical && ctrl.theoretical[pid] != null ? ctrl.theoretical[pid] : theoreticalMonthly(pid, ui.month);
+                    const realVal = ctrl.real && ctrl.real[pid] != null ? ctrl.real[pid] : null;
+                    const confirmed = !!(ctrl.confirmed && ctrl.confirmed[pid]);
+                    const transferred = ctrl.transferred && ctrl.transferred[pid];
+                    const tickTitle = confirmed
+                        ? `Cobro confirmado (${transferred ? 'Traspasado: ' + fmtEur(transferred.amount) : 'Traspasado'})`
+                        : 'Confirmar cobro y traspasar aporte común a cuentas y wallets';
                     return `<div class="ip-control-row" style="--pc:${person.color}">
                         <div class="ip-control-name">
                             <span class="ip-avatar sm" style="background:${person.color}">${esc(person.initial || '?')}</span>
@@ -658,8 +799,8 @@ const IngresosModulo = (function () {
                             <div class="ip-kpi-label">Teórica</div>
                             <strong>${fmtEur(theo)}</strong>
                         </div>
-                        <button class="ip-tick-btn ${confirmed ? 'done' : ''}" data-action="tick-month" data-person="${pid}" title="Confirmar cobro y registrar en Dinero">✔</button>
-                        <div class="ip-control-real" data-action="edit-number" data-field="monthlyReal" data-person="${pid}" data-label="Cobro Real" data-value="${realVal != null ? realVal : ''}">
+                        <button class="ip-tick-btn ${confirmed ? 'done' : ''}" data-action="tick-month" data-person="${pid}" title="${esc(tickTitle)}">✔</button>
+                        <div class="ip-control-real" data-action="edit-number" data-field="monthlyReal" data-person="${pid}" data-label="Cobro Real (${esc(person.name)})" data-value="${realVal != null ? realVal : theo}">
                             <div class="ip-kpi-label">Real</div>
                             <span class="ip-numeric-value">${realVal != null ? fmtEur(realVal) : '—'}</span>
                         </div>
@@ -672,17 +813,23 @@ const IngresosModulo = (function () {
     function renderDistPerson(pid) {
         const person = getPerson(pid);
         const color = person.color || '#2563eb';
-        const income = monthlyIncome(pid);
-        const expenses = individualExpensesTotal(pid);
+        const income = monthlyIncome(pid, ui.month);
+        const expenses = individualExpensesTotal(pid, ui.month);
         const netAfterExpenses = round2(income - expenses);
-        const a = getDistributionAmounts(pid);
+        const a = getDistributionAmounts(pid, ui.month);
 
-        const expList = getIndividualExpenses(pid).map(e => `
+        const expList = getIndividualExpenses(pid, ui.month).map(e => `
             <div class="ip-exp-row" data-action="edit-exp" data-person="${pid}" data-id="${e.id}">
                 <span>${esc(e.name) || 'Gasto'}</span>
                 <span class="ip-exp-amt">${fmtEur(normalizeMonthly(e.amount, e.frequency))}</span>
                 <span class="ip-ded-del">✏️</span>
             </div>`).join('');
+
+        const splitsHtml = a.accountSplits.length > 0
+            ? `<div style="margin-top:6px;font-size:11px;color:var(--text-muted);display:flex;flex-wrap:wrap;gap:6px;">
+                ${a.accountSplits.map(s => `<span style="background:var(--bg);border:1px solid var(--border);padding:2px 7px;border-radius:999px;">🏦 ${esc(s.accountName)}: <b style="color:var(--text)">${fmtEur(s.amount)}</b></span>`).join('')}
+               </div>`
+            : '';
 
         return `<section class="ip-person" style="--pc:${color}">
             <header class="ip-person-head">
@@ -709,6 +856,7 @@ const IngresosModulo = (function () {
                             <span class="ip-dist-amt">${fmtEur(a.shared)}</span>
                         </div>
                         <div class="ip-bar"><div style="width:${Math.min(100, a.sharedPct)}%;background:var(--primary)"></div></div>
+                        ${splitsHtml}
                     </div>
                     <div class="ip-dist-block">
                         <div class="ip-dist-top">
@@ -768,19 +916,17 @@ const IngresosModulo = (function () {
             <div class="ip-control-grid-2">
                 ${monthExtras.map(({ pid, items }) => {
                     const person = getPerson(pid);
-                    const totalTeorico = items.reduce((s,e)=>s+e.amount,0);
-                    const totalForBars = totalTeorico;
-
-                    const s = round2(totalForBars * ex.savings / 100);
-                    const t = round2(totalForBars * ex.trips / 100);
-                    const p = round2(totalForBars * ex.personal / 100);
+                    const totalTeorico = items.reduce((s, e) => s + e.amount, 0);
+                    const s = round2(totalTeorico * ex.savings / 100);
+                    const t = round2(totalTeorico * ex.trips / 100);
+                    const p = round2(totalTeorico * ex.personal / 100);
 
                     const rows = items.filter(e => e.type !== 'equiparacion').map(e => {
                         const ov = (state.extraPayments[ui.month]?.[pid]?.realItems || {})[e.id];
                         return `<div class="ip-confirm-row">
                             <div class="ip-confirm-label">${esc(e.label)}</div>
                             <div class="ip-confirm-theo">${fmtEur(e.amount)}</div>
-                            <button class="ip-tick-btn sm ${ov != null ? 'done' : ''}" data-action="tick-extra-item" data-person="${pid}" data-item="${e.id}" data-theo="${e.amount}" title="Confirmar cobro y distribuir">✔</button>
+                            <button class="ip-tick-btn sm ${ov != null ? 'done' : ''}" data-action="tick-extra-item" data-person="${pid}" data-item="${e.id}" data-theo="${e.amount}" title="Confirmar cobro y abonar parte común (Ahorro y Viajes)">✔</button>
                             <div class="ip-confirm-real" data-action="edit-extra-item-real" data-person="${pid}" data-item="${e.id}" data-real="${ov != null ? ov : ''}">
                                 ${ov != null ? fmtEur(ov) : '—'}
                             </div>
@@ -852,7 +998,7 @@ const IngresosModulo = (function () {
                 const items = getMonthExtras(pid, mk);
                 if (items.length) hasAny = true;
 
-                const totalTeorico = items.reduce((s,e)=>s+e.amount,0);
+                const totalTeorico = items.reduce((s, e) => s + e.amount, 0);
                 const overrides = state.extraPayments[mk]?.[pid] || {};
                 const realVal = overrides.realTotal != null ? overrides.realTotal : null;
                 const valFinal = realVal != null ? realVal : totalTeorico;
@@ -906,10 +1052,10 @@ const IngresosModulo = (function () {
 
                         if (!isExpanded && !isExtraExpanded) {
                             html += `
-                                <td class="ip-td-total">${fmtEur(ids.reduce((s,id)=>s+(row.real[id]!=null?row.real[id]:row.theoretical[id]),0))}</td>
-                                <td>${fmtEur(ids.reduce((s,id)=>s+row.savings[id],0))}</td>
-                                <td>${fmtEur(ids.reduce((s,id)=>s+row.trips[id],0))}</td>
-                                <td>${fmtEur(ids.reduce((s,id)=>s+row.personal[id],0))}</td>
+                                <td class="ip-td-total">${fmtEur(ids.reduce((s, id) => s + (row.real[id] != null ? row.real[id] : row.theoretical[id]), 0))}</td>
+                                <td>${fmtEur(ids.reduce((s, id) => s + row.savings[id], 0))}</td>
+                                <td>${fmtEur(ids.reduce((s, id) => s + row.trips[id], 0))}</td>
+                                <td>${fmtEur(ids.reduce((s, id) => s + row.personal[id], 0))}</td>
                             `;
                         } else {
                             let colKey = isExtraExpanded ? 'extra' : ui.expCol;
@@ -921,8 +1067,8 @@ const IngresosModulo = (function () {
                             });
 
                             let totalVal = 0;
-                            if (colKey === 'extra') totalVal = ids.reduce((s,id)=>s+(row.real[id]!=null?row.real[id]:row.theoretical[id]),0);
-                            else totalVal = ids.reduce((s,id)=>s+row[colKey][id],0);
+                            if (colKey === 'extra') totalVal = ids.reduce((s, id) => s + (row.real[id] != null ? row.real[id] : row.theoretical[id]), 0);
+                            else totalVal = ids.reduce((s, id) => s + row[colKey][id], 0);
 
                             html += `<td class="ip-td-total">${fmtEur(totalVal)}</td>`;
                         }
@@ -945,7 +1091,7 @@ const IngresosModulo = (function () {
                                         const b = (row.breakdown[id] || []).find(x => x.label === label);
                                         if (b) {
                                             const isReal = row.real[id] != null;
-                                            totalVal += isReal ? (b.amount / (row.theoretical[id]||1)) * row.real[id] : b.amount;
+                                            totalVal += isReal ? (b.amount / (row.theoretical[id] || 1)) * row.real[id] : b.amount;
                                         }
                                     });
                                     html += `
@@ -963,7 +1109,7 @@ const IngresosModulo = (function () {
                                         let val = 0;
                                         if (b) {
                                             const isReal = row.real[id] != null;
-                                            const rawVal = isReal ? (b.amount / (row.theoretical[id]||1)) * row.real[id] : b.amount;
+                                            const rawVal = isReal ? (b.amount / (row.theoretical[id] || 1)) * row.real[id] : b.amount;
                                             if (colKey === 'extra') val = rawVal;
                                             else val = round2(rawVal * ex[colKey] / 100);
                                         }
@@ -1055,7 +1201,7 @@ const IngresosModulo = (function () {
                     <div class="ip-chart-container" style="min-width: ${w + 100}px;">
                         <div class="ip-chart-y-axis">
                             <span>${fmtEur(max)}</span>
-                            <span>${fmtEur(max/2)}</span>
+                            <span>${fmtEur(max / 2)}</span>
                             <span>0</span>
                         </div>
                         <div class="ip-chart-area">
@@ -1131,6 +1277,8 @@ const IngresosModulo = (function () {
             <div class="ip-person-body">
                 ${drafts.map(d => {
                     const pv = previewDraft(d);
+                    const curNet = previewDraft({ personId: pid, profile: {} }).netPerPay;
+                    const maxNet = Math.max(pv.netPerPay, curNet, 1);
                     return `<div class="ip-draft ${d.applied ? 'applied' : ''}">
                         <div class="ip-draft-head">
                             <strong>${esc(d.label)}</strong>
@@ -1148,12 +1296,12 @@ const IngresosModulo = (function () {
                         </div>
                         <div class="ip-sim-comparison">
                             <div class="ip-sim-bar-wrap">
-                                <div class="ip-sim-bar-label">Actual: ${fmtEur(previewDraft({personId: pid, profile: {}}).netPerPay)}</div>
-                                <div class="ip-bar-h"><div style="width:${(previewDraft({personId: pid, profile: {}}).netPerPay / Math.max(pv.netPerPay, previewDraft({personId: pid, profile: {}}).netPerPay)) * 100}%;background:var(--text-muted)"></div></div>
+                                <div class="ip-sim-bar-label">Actual: ${fmtEur(curNet)}</div>
+                                <div class="ip-bar-h"><div style="width:${(curNet / maxNet) * 100}%;background:var(--text-muted)"></div></div>
                             </div>
                             <div class="ip-sim-bar-wrap">
                                 <div class="ip-sim-bar-label" style="color:var(--primary)">Simulado: ${fmtEur(pv.netPerPay)}</div>
-                                <div class="ip-bar-h"><div style="width:${(pv.netPerPay / Math.max(pv.netPerPay, previewDraft({personId: pid, profile: {}}).netPerPay)) * 100}%;background:var(--primary)"></div></div>
+                                <div class="ip-bar-h"><div style="width:${(pv.netPerPay / maxNet) * 100}%;background:var(--primary)"></div></div>
                             </div>
                         </div>
                         <div class="ip-sim-breakdown">
@@ -1187,7 +1335,7 @@ const IngresosModulo = (function () {
             netPerPay: bd.netPerPay,
             normalizedMonthly: bd.normalizedMonthly,
             refPays: bd.refPays,
-            bd: bd,
+            bd,
             proration: pr,
             firstMonth: round2(bd.netPerPay * pr.factor),
             profile
@@ -1204,6 +1352,32 @@ const IngresosModulo = (function () {
     /* ========================== MODALES ========================== */
     let modalRoot = null;
     function closeModal() { if (modalRoot) { modalRoot.remove(); modalRoot = null; } }
+
+    function openConfirmModal(message, onConfirm) {
+        if (window.App && typeof App.showConfirm === 'function') {
+            App.showConfirm(message, onConfirm);
+            return;
+        }
+        closeModal();
+        modalRoot = document.createElement('div');
+        modalRoot.className = 'ip-modal-overlay active';
+        modalRoot.innerHTML = `<div class="ip-modal">
+            <div class="ip-modal-header"><h3 class="ip-modal-title">Confirmar acción</h3><button class="ip-modal-close" data-action="close-modal">×</button></div>
+            <div class="ip-modal-body"><p style="margin:0;font-size:13.5px;color:var(--text-secondary);">${esc(message)}</p></div>
+            <div class="ip-modal-footer">
+                <button class="btn btn-secondary" data-action="close-modal">Cancelar</button>
+                <button class="btn btn-primary" data-action="ok-confirm">Confirmar</button>
+            </div>
+        </div>`;
+        document.body.appendChild(modalRoot);
+        modalRoot.addEventListener('click', e => {
+            if (e.target === modalRoot || e.target.closest('[data-action="close-modal"]')) closeModal();
+            if (e.target.closest('[data-action="ok-confirm"]')) {
+                closeModal();
+                if (typeof onConfirm === 'function') onConfirm();
+            }
+        });
+    }
 
     function openNumberModal(opts) {
         closeModal();
@@ -1223,6 +1397,7 @@ const IngresosModulo = (function () {
                     <label class="ip-input-label">Valor${opts.suffix === '%' ? ' (%)' : ''}</label>
                     <input class="ip-input" id="ipNumInput" type="number" step="${opts.step || '0.01'}" value="${num(opts.value, 0)}">
                 </div>
+                ${opts.hint ? `<div style="font-size:11.5px;color:var(--text-muted);margin-top:6px;">${esc(opts.hint)}</div>` : ''}
             </div>
             <div class="ip-modal-footer">
                 <button class="btn btn-secondary" data-action="close-modal">Cancelar</button>
@@ -1454,6 +1629,91 @@ const IngresosModulo = (function () {
         });
     }
 
+    /* ========================== CONFIRMACIÓN DE COBROS ========================== */
+    function confirmMonthlySalaryAndTransfer(pid, mk, realAmount) {
+        ensureState();
+        mk = mk || ui.month;
+        const theo = theoreticalMonthly(pid, mk);
+        if (!state.monthlyControl[mk]) state.monthlyControl[mk] = { theoretical: {}, real: {}, confirmed: {}, transferred: {} };
+        if (!state.monthlyControl[mk].transferred) state.monthlyControl[mk].transferred = {};
+
+        const val = realAmount != null ? Math.max(0, round2(num(realAmount))) : (
+            state.monthlyControl[mk].real[pid] != null ? state.monthlyControl[mk].real[pid] : theo
+        );
+
+        state.monthlyControl[mk].theoretical[pid] = theo;
+        state.monthlyControl[mk].real[pid] = val;
+        state.monthlyControl[mk].confirmed[pid] = true;
+
+        const res = executeSharedContributionTransfer(pid, mk);
+        if (res.alreadyTransferred) {
+            toast(`El aporte común de ${getPerson(pid).name} ya estaba traspasado este mes`, 'info');
+        } else if (res.totalTransferred > 0) {
+            toast(`Traspasado ${fmtEur(res.totalTransferred)} a ${res.accountsCount} cuenta(s) común(es) y ${res.walletsCount} wallet(s)`, 'success');
+        } else {
+            toast(`Cobro confirmado para ${getPerson(pid).name}`, 'success');
+        }
+        return res;
+    }
+
+    function distributeCommonExtra(pid, mk, itemId, amount) {
+        const val = Math.max(0, round2(num(amount)));
+        if (!state.extraPayments[mk]) state.extraPayments[mk] = {};
+        if (!state.extraPayments[mk][pid]) state.extraPayments[mk][pid] = { realItems: {}, transferredItems: {} };
+        if (!state.extraPayments[mk][pid].realItems) state.extraPayments[mk][pid].realItems = {};
+        if (!state.extraPayments[mk][pid].transferredItems) state.extraPayments[mk][pid].transferredItems = {};
+
+        state.extraPayments[mk][pid].realItems[itemId] = val;
+
+        if (state.extraPayments[mk][pid].transferredItems[itemId]) {
+            toast('Esta paga extra ya se distribuyó en las cuentas comunes', 'info');
+            return;
+        }
+
+        const profile = state.profiles[pid] || defaultProfile();
+        const day = String(profile.extraPayDay || 15).padStart(2, '0');
+        const person = getPerson(pid);
+        const items = getMonthExtras(pid, mk);
+        const item = items.find(x => x.id === itemId);
+        const date = `${mk}-${day}`;
+        const linkId = `extra-${pid}-${mk}-${itemId}`;
+
+        if (item && val > 0) {
+            const ex = getExtraDistribution();
+            const savingsAmt = round2(val * ex.savings / 100);
+            const tripsAmt = round2(val * ex.trips / 100);
+
+            /* 1 · Ahorro común (directo a la cuenta de inversión/ahorro común) */
+            const savingsAccId = getSavingsAccountId();
+            if (savingsAmt > 0 && savingsAccId && window.App && typeof App.registerIncomeMovement === 'function') {
+                try {
+                    App.registerIncomeMovement({
+                        amount: savingsAmt,
+                        date,
+                        concept: `${item.label} · ${person.name} → Ahorro Común`,
+                        accountId: savingsAccId,
+                        link: { kind: 'extra-savings-in', id: linkId }
+                    });
+                } catch (err) { /* noop */ }
+            }
+
+            /* 2 · Viajes (aportación directa al fondo común de viajes) */
+            if (tripsAmt > 0 && window.App && typeof App.addTripSavingsContribution === 'function') {
+                try {
+                    App.addTripSavingsContribution({
+                        amount: tripsAmt,
+                        date,
+                        note: `${item.label} · Viajes`,
+                        payer: person.name
+                    });
+                } catch (err) { /* noop */ }
+            }
+
+            state.extraPayments[mk][pid].transferredItems[itemId] = { date, savingsAmt, tripsAmt };
+            toast(`Extra confirmada: ${fmtEur(savingsAmt)} a Ahorro y ${fmtEur(tripsAmt)} a Viajes`, 'success');
+        }
+    }
+
     /* ========================== RENDER PRINCIPAL ========================== */
     let containerEl = null;
     function render(container) {
@@ -1505,6 +1765,9 @@ const IngresosModulo = (function () {
                     label: target.dataset.label,
                     value: target.dataset.value,
                     suffix: target.dataset.suffix || '',
+                    hint: target.dataset.field === 'monthlyReal'
+                        ? 'Al guardar el cobro real se recalcula la equidad y, si aún no estaba confirmado, se traspasa el aporte común a las cuentas y wallets.'
+                        : '',
                     onSave: val => applyNumericField(target.dataset.field, pid, val)
                 });
                 break;
@@ -1525,107 +1788,19 @@ const IngresosModulo = (function () {
                 render();
                 break;
 
-            /* FASE 3 · Confirmar cobro mensual → registra en Dinero */
+            /* Confirmar cobro mensual → traspaso automático a cuentas comunes y wallets */
             case 'tick-month': {
-                const theo = theoreticalMonthly(pid, ui.month);
-                if (!state.monthlyControl[ui.month]) state.monthlyControl[ui.month] = { theoretical: {}, real: {}, confirmed: {} };
-                state.monthlyControl[ui.month].theoretical[pid] = theo;
-                state.monthlyControl[ui.month].real[pid] = theo;
-                state.monthlyControl[ui.month].confirmed[pid] = true;
-
-                if (window.App && typeof App.registerIncomeMovement === 'function') {
-                    const profile = state.profiles[pid] || defaultProfile();
-                    const day = String(profile.extraPayDay || 15).padStart(2, '0');
-                    const person = getPerson(pid);
-                    try {
-                        App.registerIncomeMovement({
-                            amount: theo,
-                            date: `${ui.month}-${day}`,
-                            concept: `Nómina ${monthLabel(ui.month)} · ${person.name}`,
-                            accountId: defaultAccountFor(pid),
-                            link: { kind: 'salary', id: `salary-${pid}-${ui.month}` }
-                        });
-                    } catch (err) { /* noop */ }
-                }
-
+                confirmMonthlySalaryAndTransfer(pid, ui.month);
                 notify({ reason: 'month-tick' });
                 render();
                 break;
             }
 
-            /* FASE 3 · Confirmar extra/bonus → ingreso + distribución automática */
+            /* Confirmar extra/bonus → distribución directa a Ahorro común y Viajes */
             case 'tick-extra-item': {
                 const itemId = target.dataset.item;
                 const theo = num(target.dataset.theo);
-                if (!state.extraPayments[ui.month]) state.extraPayments[ui.month] = {};
-                if (!state.extraPayments[ui.month][pid]) state.extraPayments[ui.month][pid] = { realItems: {} };
-                if (!state.extraPayments[ui.month][pid].realItems) state.extraPayments[ui.month][pid].realItems = {};
-                state.extraPayments[ui.month][pid].realItems[itemId] = theo;
-
-                if (window.App && typeof App.registerIncomeMovement === 'function') {
-                    const profile = state.profiles[pid] || defaultProfile();
-                    const day = String(profile.extraPayDay || 15).padStart(2, '0');
-                    const person = getPerson(pid);
-                    const date = `${ui.month}-${day}`;
-                    const items = getMonthExtras(pid, ui.month);
-                    const item = items.find(x => x.id === itemId);
-                    const linkId = `extra-${pid}-${ui.month}-${itemId}`;
-
-                    if (item) {
-                        // 1. Ingreso principal (toda la paga extra en cuenta del titular)
-                        try {
-                            App.registerIncomeMovement({
-                                amount: theo,
-                                date,
-                                concept: `${item.label} · ${person.name}`,
-                                accountId: defaultAccountFor(pid),
-                                link: { kind: 'extra-payment', id: linkId }
-                            });
-                        } catch (err) { /* noop */ }
-
-                        // 2. Distribución según reparto configurado
-                        const ex = getExtraDistribution();
-                        const savingsAmt = round2(theo * ex.savings / 100);
-                        const tripsAmt = round2(theo * ex.trips / 100);
-
-                        // 2a. Ahorro: transferencia interna a cuenta de inversión
-                        if (savingsAmt > 0 && typeof App.registerExpenseMovement === 'function') {
-                            const savingsAccId = 'acc-tr';
-                            const accounts = (window.App && typeof App.getAccounts === 'function') ? App.getAccounts() : [];
-                            if (accounts.find(a => a.id === savingsAccId)) {
-                                try {
-                                    App.registerExpenseMovement({
-                                        amount: savingsAmt,
-                                        date,
-                                        concept: `${item.label} → Ahorro (salida)`,
-                                        accountId: defaultAccountFor(pid),
-                                        link: { kind: 'extra-savings-out', id: linkId }
-                                    });
-                                    App.registerIncomeMovement({
-                                        amount: savingsAmt,
-                                        date,
-                                        concept: `${item.label} → Ahorro (entrada)`,
-                                        accountId: savingsAccId,
-                                        link: { kind: 'extra-savings-in', id: linkId }
-                                    });
-                                } catch (err) { /* noop */ }
-                            }
-                        }
-
-                        // 2b. Viajes: aportación al fondo de viajes (goal g-trip-fund)
-                        if (tripsAmt > 0 && typeof App.addTripSavingsContribution === 'function') {
-                            try {
-                                App.addTripSavingsContribution({
-                                    amount: tripsAmt,
-                                    date,
-                                    note: `${item.label} · Viajes`,
-                                    payer: person.name
-                                });
-                            } catch (err) { /* noop */ }
-                        }
-                    }
-                }
-
+                distributeCommonExtra(pid, ui.month, itemId, theo);
                 notify({ reason: 'extra-item-tick' });
                 render();
                 break;
@@ -1637,10 +1812,7 @@ const IngresosModulo = (function () {
                     label: `Real ${getPerson(pid).name}`,
                     value: target.dataset.real || 0,
                     onSave: val => {
-                        if (!state.extraPayments[ui.month]) state.extraPayments[ui.month] = {};
-                        if (!state.extraPayments[ui.month][pid]) state.extraPayments[ui.month][pid] = { realItems: {} };
-                        if (!state.extraPayments[ui.month][pid].realItems) state.extraPayments[ui.month][pid].realItems = {};
-                        state.extraPayments[ui.month][pid].realItems[itemId] = val;
+                        distributeCommonExtra(pid, ui.month, itemId, val);
                         notify({ reason: 'extra-item-real' });
                         render();
                     }
@@ -1685,31 +1857,35 @@ const IngresosModulo = (function () {
                 openDraftModal(pid, id);
                 break;
             case 'del-draft':
-                if (confirm('¿Eliminar escenario?')) {
+                openConfirmModal('¿Eliminar este escenario de simulación?', () => {
                     state.drafts = state.drafts.filter(d => d.id !== id);
                     notify({ reason: 'draft-del' });
                     render();
-                }
+                });
                 break;
             case 'apply-draft': {
                 const d = state.drafts.find(x => x.id === id);
-                if (d && confirm('¿Aplicar?')) {
-                    if (!d.beforeProfile) d.beforeProfile = JSON.parse(JSON.stringify(state.profiles[d.personId] || {}));
-                    Object.assign(state.profiles[d.personId], d.profile);
-                    d.applied = true;
-                    notify({ reason: 'draft-applied' });
-                    render();
+                if (d) {
+                    openConfirmModal(`¿Aplicar el escenario «${d.label}» a la nómina actual?`, () => {
+                        if (!d.beforeProfile) d.beforeProfile = JSON.parse(JSON.stringify(state.profiles[d.personId] || {}));
+                        Object.assign(state.profiles[d.personId], d.profile);
+                        d.applied = true;
+                        notify({ reason: 'draft-applied' });
+                        render();
+                    });
                 }
                 break;
             }
             case 'revert-draft': {
                 const d = state.drafts.find(x => x.id === id);
-                if (d && d.beforeProfile && confirm('¿Revertir?')) {
-                    state.profiles[d.personId] = d.beforeProfile;
-                    d.applied = false;
-                    delete d.beforeProfile;
-                    notify({ reason: 'draft-reverted' });
-                    render();
+                if (d && d.beforeProfile) {
+                    openConfirmModal(`¿Revertir el escenario «${d.label}» a la nómina anterior?`, () => {
+                        state.profiles[d.personId] = d.beforeProfile;
+                        d.applied = false;
+                        delete d.beforeProfile;
+                        notify({ reason: 'draft-reverted' });
+                        render();
+                    });
                 }
                 break;
             }
@@ -1751,9 +1927,7 @@ const IngresosModulo = (function () {
             case 'irpfPercent': state.profiles[pid].irpfMode = 'manual'; state.profiles[pid].irpfPercent = clamp(val, 0, 100); break;
             case 'savingsPct': state.distribution[pid].savingsPct = clamp(val, 0, 100); break;
             case 'monthlyReal': {
-                const mk = ui.month;
-                if (!state.monthlyControl[mk]) state.monthlyControl[mk] = { theoretical: {}, real: {}, confirmed: {} };
-                state.monthlyControl[mk].real[pid] = Math.max(0, num(val));
+                confirmMonthlySalaryAndTransfer(pid, ui.month, val);
                 break;
             }
             case 'extraSavings': {
@@ -1794,108 +1968,27 @@ const IngresosModulo = (function () {
     }
     function onThemeChange() {}
 
-        return {
+    return {
         render, init, onThemeChange,
         reloadFromStorage: () => { state = loadState(); },
         computeSalary, estimateIrpf, getMaxPays,
         getEquity, getDistributionAmounts, getSharedContributionRules, getPcNeeds,
         getState: () => { ensureState(); return JSON.parse(JSON.stringify(state)); },
 
-        /* ============ FASE 2 · API del puente ============ */
+        /* API del puente */
         getSalary,
         getIncomeForMonth,
         getIndividualExpenses,
-
-        /* ============ FASE 3 · Confirmación desde el calendario ============ */
         getMonthExtras: (pid, mk) => getMonthExtras(pid, mk || ui.month),
 
         confirmIncomeReceipt: (pid, mk, amount) => {
-            const val = Math.max(0, num(amount));
-            if (!state.monthlyControl[mk]) state.monthlyControl[mk] = { theoretical: {}, real: {}, confirmed: {} };
-            state.monthlyControl[mk].theoretical[pid] = theoreticalMonthly(pid, mk);
-            state.monthlyControl[mk].real[pid] = val;
-            state.monthlyControl[mk].confirmed[pid] = true;
-
-            const profile = state.profiles[pid] || defaultProfile();
-            const day = String(profile.extraPayDay || 15).padStart(2, '0');
-            const person = getPerson(pid);
-
-            if (window.App && typeof App.registerIncomeMovement === 'function') {
-                try {
-                    App.registerIncomeMovement({
-                        amount: val,
-                        date: `${mk}-${day}`,
-                        concept: `Nómina ${monthLabel(mk)} · ${person.name}`,
-                        accountId: defaultAccountFor(pid),
-                        link: { kind: 'salary', id: `salary-${pid}-${mk}` }
-                    });
-                } catch (err) { /* noop */ }
-            }
+            confirmMonthlySalaryAndTransfer(pid, mk || ui.month, amount);
             save();
             return true;
         },
 
         confirmExtraReceipt: (pid, mk, itemId, amount) => {
-            const val = Math.max(0, num(amount));
-            if (!state.extraPayments[mk]) state.extraPayments[mk] = {};
-            if (!state.extraPayments[mk][pid]) state.extraPayments[mk][pid] = { realItems: {} };
-            if (!state.extraPayments[mk][pid].realItems) state.extraPayments[mk][pid].realItems = {};
-            state.extraPayments[mk][pid].realItems[itemId] = val;
-
-            const profile = state.profiles[pid] || defaultProfile();
-            const day = String(profile.extraPayDay || 15).padStart(2, '0');
-            const person = getPerson(pid);
-            const items = getMonthExtras(pid, mk);
-            const item = items.find(x => x.id === itemId);
-            const date = `${mk}-${day}`;
-            const linkId = `extra-${pid}-${mk}-${itemId}`;
-
-            if (item && window.App && typeof App.registerIncomeMovement === 'function') {
-                // 1 · Ingreso principal
-                try {
-                    App.registerIncomeMovement({
-                        amount: val,
-                        date,
-                        concept: `${item.label} · ${person.name}`,
-                        accountId: defaultAccountFor(pid),
-                        link: { kind: 'extra-payment', id: linkId }
-                    });
-                } catch (err) { /* noop */ }
-
-                // 2 · Distribución: ahorro (transferencia) + viajes (fondo)
-                const ex = getExtraDistribution();
-                const savingsAmt = round2(val * ex.savings / 100);
-                const tripsAmt = round2(val * ex.trips / 100);
-
-                if (savingsAmt > 0 && typeof App.registerExpenseMovement === 'function') {
-                    const accounts = (window.App && typeof App.getAccounts === 'function') ? App.getAccounts() : [];
-                    if (accounts.find(a => a.id === 'acc-tr')) {
-                        try {
-                            App.registerExpenseMovement({
-                                amount: savingsAmt, date,
-                                concept: `${item.label} → Ahorro (salida)`,
-                                accountId: defaultAccountFor(pid),
-                                link: { kind: 'extra-savings-out', id: linkId }
-                            });
-                            App.registerIncomeMovement({
-                                amount: savingsAmt, date,
-                                concept: `${item.label} → Ahorro (entrada)`,
-                                accountId: 'acc-tr',
-                                link: { kind: 'extra-savings-in', id: linkId }
-                            });
-                        } catch (err) { /* noop */ }
-                    }
-                }
-                if (tripsAmt > 0 && typeof App.addTripSavingsContribution === 'function') {
-                    try {
-                        App.addTripSavingsContribution({
-                            amount: tripsAmt, date,
-                            note: `${item.label} · Viajes`,
-                            payer: person.name
-                        });
-                    } catch (err) { /* noop */ }
-                }
-            }
+            distributeCommonExtra(pid, mk || ui.month, itemId, amount);
             save();
             return true;
         }
