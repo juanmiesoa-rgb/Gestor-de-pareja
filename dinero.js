@@ -156,8 +156,22 @@ const DineroApp = (function () {
         return parsed;
     }
 
-    function saveData() {
+    let _notifyingExternal = false;
+    function notifyExternalChange(reason) {
+        if (_notifyingExternal) return;
+        if (window.App && typeof App.notifyModuleChange === 'function') {
+            _notifyingExternal = true;
+            try {
+                App.notifyModuleChange('mi-dinero', { reason: reason || 'updated' });
+            } finally {
+                _notifyingExternal = false;
+            }
+        }
+    }
+
+    function saveData(reason) {
         App.saveStored('finanzas_dinero_v2', data);
+        notifyExternalChange(reason);
     }
 
     let data = loadData();
@@ -293,6 +307,15 @@ const DineroApp = (function () {
     }
 
     function getEffectiveAmount(item, mk) {
+        mk = mk || currentMonthKey();
+        if (Array.isArray(item.plannedSplits) && item.plannedSplits.length > 0) {
+            const split = item.plannedSplits.find(s => s.month === mk);
+            if (split) return Number(split.amount || 0);
+            if (item.versions && item.versions[mk] && item.versions[mk]._manualOverride) {
+                return Number(item.versions[mk].budgetAmount || 0);
+            }
+            return 0;
+        }
         const v = getEffectiveVersion(item, mk);
         return Number(v.budgetAmount || 0);
     }
@@ -301,6 +324,7 @@ const DineroApp = (function () {
         if (!item.versions) item.versions = {};
         if (!item.versions[mk]) item.versions[mk] = {};
         item.versions[mk].budgetAmount = round2(Number(amount) || 0);
+        item.versions[mk]._manualOverride = true;
         if (mk === currentMonthKey()) item.budgetAmount = item.versions[mk].budgetAmount;
     }
 
@@ -2184,10 +2208,29 @@ const DineroApp = (function () {
                 ? round2(subcats.reduce((s, sc) => s + Number(sc.budgetAmount || 0), 0))
                 : (incl && amtRaw && parseFloat(amtRaw) > 0 ? round2(parseFloat(amtRaw)) : (incl ? total : 0));
 
+            const validSplits = plannedSplits.filter(s => s.month && Number(s.amount) > 0);
             const versions = d ? { ...(d.versions || {}) } : {};
-            if (!versions[mk]) versions[mk] = {};
-            versions[mk].budgetAmount = budgetAmount;
-            versions[mk].subcategories = subcats.map(s => ({ id: s.id, name: s.name, icon: s.icon, budgetAmount: s.budgetAmount }));
+
+            if (validSplits.length > 0) {
+                validSplits.forEach(s => {
+                    versions[s.month] = {
+                        ...(versions[s.month] || {}),
+                        budgetAmount: round2(Number(s.amount))
+                    };
+                });
+                const currentSplit = validSplits.find(s => s.month === mk);
+                if (!versions[mk]) versions[mk] = {};
+                versions[mk].budgetAmount = currentSplit ? round2(Number(currentSplit.amount)) : 0;
+                versions[mk].subcategories = subcats.map(s => ({ id: s.id, name: s.name, icon: s.icon, budgetAmount: s.budgetAmount }));
+            } else {
+                if (!versions[mk]) versions[mk] = {};
+                versions[mk].budgetAmount = budgetAmount;
+                versions[mk].subcategories = subcats.map(s => ({ id: s.id, name: s.name, icon: s.icon, budgetAmount: s.budgetAmount }));
+            }
+
+            const effectiveCurrentBudget = validSplits.length > 0
+                ? Number((versions[mk] && versions[mk].budgetAmount) || 0)
+                : budgetAmount;
 
             const obj = {
                 id: d ? d.id : uid('d'),
@@ -2199,10 +2242,10 @@ const DineroApp = (function () {
                 dueDate: body.querySelector('#dv2DDue').value || '',
                 accountId: body.querySelector('#dv2DAcc').value || null,
                 includeInBudget: incl,
-                budgetAmount,
+                budgetAmount: effectiveCurrentBudget,
                 versions,
                 subcategories: subcats,
-                plannedSplits: plannedSplits.filter(s => Number(s.amount) > 0),
+                plannedSplits: validSplits,
                 counterparty: body.querySelector('#dv2DCounterparty').value.trim(),
                 note: body.querySelector('#dv2DNote').value.trim(),
                 history: d ? d.history : []
@@ -2510,10 +2553,29 @@ const DineroApp = (function () {
                 ? round2(subcats.reduce((s, sc) => s + Number(sc.budgetAmount || 0), 0))
                 : (incl && amtRaw && parseFloat(amtRaw) > 0 ? round2(parseFloat(amtRaw)) : (incl ? contrib : 0));
 
+            const validSplits = plannedSplits.filter(s => s.month && Number(s.amount) > 0);
             const versions = g ? { ...(g.versions || {}) } : {};
-            if (!versions[mk]) versions[mk] = {};
-            versions[mk].budgetAmount = budgetAmount;
-            versions[mk].subcategories = subcats.map(s => ({ id: s.id, name: s.name, icon: s.icon, budgetAmount: s.budgetAmount }));
+
+            if (validSplits.length > 0) {
+                validSplits.forEach(s => {
+                    versions[s.month] = {
+                        ...(versions[s.month] || {}),
+                        budgetAmount: round2(Number(s.amount))
+                    };
+                });
+                const currentSplit = validSplits.find(s => s.month === mk);
+                if (!versions[mk]) versions[mk] = {};
+                versions[mk].budgetAmount = currentSplit ? round2(Number(currentSplit.amount)) : 0;
+                versions[mk].subcategories = subcats.map(s => ({ id: s.id, name: s.name, icon: s.icon, budgetAmount: s.budgetAmount }));
+            } else {
+                if (!versions[mk]) versions[mk] = {};
+                versions[mk].budgetAmount = budgetAmount;
+                versions[mk].subcategories = subcats.map(s => ({ id: s.id, name: s.name, icon: s.icon, budgetAmount: s.budgetAmount }));
+            }
+
+            const effectiveCurrentBudget = validSplits.length > 0
+                ? Number((versions[mk] && versions[mk].budgetAmount) || 0)
+                : budgetAmount;
 
             const obj = {
                 id: g ? g.id : uid('g'),
@@ -2526,10 +2588,10 @@ const DineroApp = (function () {
                 nextDate: body.querySelector('#dv2GNext').value || '',
                 accountId: body.querySelector('#dv2GAcc').value || null,
                 includeInBudget: incl,
-                budgetAmount,
+                budgetAmount: effectiveCurrentBudget,
                 versions,
                 subcategories: subcats,
-                plannedSplits: plannedSplits.filter(s => Number(s.amount) > 0),
+                plannedSplits: validSplits,
                 contributions: g ? g.contributions : []
             };
             if (g) Object.assign(g, obj);
@@ -3166,93 +3228,93 @@ const DineroApp = (function () {
                 const acc = resolveAccount(r, accIndex);
                 items.push({
                     id: r.id, type: 'recurring', name: r.name, icon: r.emoji,
-                    budgetAmount: getEffectiveAmount(r, mk) || Number(r.amount || 0),
-                    spentAmount: round2((r.history || []).filter(h => String(h.date).startsWith(mk)).reduce((s, h) => s + Math.abs(Number(h.amount || 0)), 0)),
-                    accountId: acc ? acc.id : null,
-                    accountName: acc ? acc.name : r.accountName,
-                    includeInBudget: true
-                });
-            });
-
-            return items;
-        },
-
-        updateBudgetItemAmount: (id, type, newAmount, period) => {
-            const mk = period || currentMonthKey();
-            let item = null;
-            if (type === 'debt') item = data.debts.find(x => x.id === id);
-            else if (type === 'loan') item = data.loans.find(x => x.id === id);
-            else if (type === 'wallet') item = data.wallets.find(x => x.id === id);
-            else if (type === 'goal') item = data.goals.find(x => x.id === id);
-            else if (type === 'recurring') item = data.recurring.find(x => x.id === id);
-            if (!item) return;
-            setVersionBudget(item, mk, newAmount);
-            saveData();
-        },
-
-        payBudgetItem: (id, type, amount) => {
+        payBudgetItem: (id, type, amount, subcategory) => {
             const amt = round2(Math.abs(Number(amount) || 0));
-            if (type === 'debt') {
-                const d = data.debts.find(x => x.id === id);
-                if (d) {
-                    d.returned = round2(d.returned + amt);
-                    d.history = d.history || [];
-                    d.history.push({ id: uid('dh'), date: todayISO(), amount: amt, note: 'Pago desde Presupuesto' });
-                    const acc = resolveAccount(d);
-                    if (acc) {
-                        registerMovement({
-                            date: todayISO(), concept: `Deuda: ${d.name}`,
-                            amount: d.kind === 'pay' ? -amt : amt,
-                            type: d.kind === 'pay' ? 'out' : 'in',
-                            accountId: acc.id, module: 'Deudas', category: d.name,
-                            link: { kind: 'debt', id: d.id }
-                        });
+            const collectionMap = {
+                debt: data.debts,
+                loan: data.loans,
+                wallet: data.wallets,
+                goal: data.goals,
+                recurring: data.recurring
+            };
+            const list = collectionMap[type] || [];
+            let targetItem = list.find(x => x.id === id);
+            let resolvedSubcat = subcategory || '';
+
+            /* Si se recibe el ID de una subcategoría desde Presupuesto Común, resolver su padre */
+            if (!targetItem) {
+                for (const candidate of list) {
+                    const sub = (candidate.subcategories || []).find(s => s.id === id);
+                    if (sub) {
+                        targetItem = candidate;
+                        resolvedSubcat = sub.name || resolvedSubcat;
+                        break;
                     }
+                }
+            }
+            if (!targetItem) return;
+            const targetId = targetItem.id;
+
+            if (type === 'debt') {
+                const d = targetItem;
+                d.returned = round2(d.returned + amt);
+                d.history = d.history || [];
+                d.history.push({ id: uid('dh'), date: todayISO(), amount: amt, note: resolvedSubcat ? `Pago (${resolvedSubcat})` : 'Pago desde Presupuesto' });
+                const acc = resolveAccount(d);
+                if (acc) {
+                    registerMovement({
+                        date: todayISO(), concept: `Deuda: ${d.name}${resolvedSubcat ? ' · ' + resolvedSubcat : ''}`,
+                        amount: d.kind === 'pay' ? -amt : amt,
+                        type: d.kind === 'pay' ? 'out' : 'in',
+                        accountId: acc.id, module: 'Deudas', category: d.name, subcategory: resolvedSubcat,
+                        link: { kind: 'debt', id: d.id }
+                    });
                 }
             } else if (type === 'loan') {
-                payLoanInstallment(id);
+                payLoanInstallment(targetId);
                 return;
             } else if (type === 'wallet') {
-                const w = data.wallets.find(x => x.id === id);
-                if (w) {
-                    w.movements.push({ id: uid('wm'), date: todayISO(), concept: 'Aportación desde Presupuesto', amount: amt, type: 'in' });
-                    const acc = resolveAccount(w);
-                    if (acc) {
-                        registerMovement({
-                            date: todayISO(), concept: `Monedero: ${w.name}`,
-                            amount: -amt, type: 'out', accountId: acc.id,
-                            module: 'Wallets', category: w.name,
-                            link: { kind: 'wallet', id: w.id }
-                        });
-                    }
+                const w = targetItem;
+                const wmId = uid('wm');
+                w.movements.push({
+                    id: wmId, date: todayISO(),
+                    concept: resolvedSubcat ? `Aportación (${resolvedSubcat})` : 'Aportación desde Presupuesto',
+                    amount: amt, type: 'in', subcategory: resolvedSubcat
+                });
+                const acc = resolveAccount(w);
+                if (acc) {
+                    registerMovement({
+                        date: todayISO(), concept: `Monedero: ${w.name}${resolvedSubcat ? ' · ' + resolvedSubcat : ''}`,
+                        amount: -amt, type: 'out', accountId: acc.id,
+                        module: 'Wallets', category: w.name, subcategory: resolvedSubcat,
+                        link: { kind: 'wallet', id: w.id, wmId }
+                    });
                 }
             } else if (type === 'goal') {
-                const g = data.goals.find(x => x.id === id);
-                if (g) {
-                    g.saved = round2(g.saved + amt);
-                    g.contributions = g.contributions || [];
-                    g.contributions.push({ id: uid('gc'), date: todayISO(), amount: amt });
-                    const acc = resolveAccount(g);
-                    if (acc) {
-                        registerMovement({
-                            date: todayISO(), concept: `Objetivo: ${g.name}`,
-                            amount: -amt, type: 'out', accountId: acc.id,
-                            module: 'Objetivos', category: g.name,
-                            link: { kind: 'goal', id: g.id }
-                        });
-                    }
+                const g = targetItem;
+                g.saved = round2(g.saved + amt);
+                g.contributions = g.contributions || [];
+                g.contributions.push({ id: uid('gc'), date: todayISO(), amount: amt, note: resolvedSubcat });
+                const acc = resolveAccount(g);
+                if (acc) {
+                    registerMovement({
+                        date: todayISO(), concept: `Objetivo: ${g.name}${resolvedSubcat ? ' · ' + resolvedSubcat : ''}`,
+                        amount: -amt, type: 'out', accountId: acc.id,
+                        module: 'Objetivos', category: g.name, subcategory: resolvedSubcat,
+                        link: { kind: 'goal', id: g.id }
+                    });
                 }
             } else if (type === 'recurring') {
-                const r = data.recurring.find(x => x.id === id);
+                const r = targetItem;
                 if (r && r.active) {
                     r.history = r.history || [];
-                    r.history.push({ id: uid('rh'), date: todayISO(), amount: amt, note: 'Pago desde Presupuesto' });
+                    r.history.push({ id: uid('rh'), date: todayISO(), amount: amt, note: resolvedSubcat ? `Pago (${resolvedSubcat})` : 'Pago desde Presupuesto' });
                     const acc = resolveAccount(r);
                     if (acc) {
                         registerMovement({
-                            date: todayISO(), concept: r.name,
+                            date: todayISO(), concept: `${r.name}${resolvedSubcat ? ' · ' + resolvedSubcat : ''}`,
                             amount: -amt, type: 'out', accountId: acc.id,
-                            module: 'Recurrentes', category: r.name,
+                            module: 'Recurrentes', category: r.name, subcategory: resolvedSubcat,
                             link: { kind: 'recurring', id: r.id }
                         });
                     }
@@ -3268,7 +3330,7 @@ const DineroApp = (function () {
                 }
             }
             App.saveData();
-            saveData();
+            saveData('budget-item-paid');
             renderAll();
         },
 
@@ -3298,23 +3360,43 @@ const DineroApp = (function () {
 
         /* Modales públicos para Presupuesto */
         openWalletModal,
+        openWalletDetailModal,
         openDebtModal,
+        openDebtDetailModal,
         openLoanModal,
+        openLoanDetailModal,
         openGoalModal,
+        openGoalDetailModal,
         openRecurringModal,
+        openRecurringDetailModal,
 
-        addWalletMovement: (walletId, amount, type, concept, date) => {
+        addWalletMovement: (walletId, amount, type, concept, date, subcategory) => {
             const w = data.wallets.find(x => x.id === walletId);
             if (!w) return;
-            const wm = { id: uid('wm'), date: date || todayISO(), concept, amount, type };
+            const wmId = uid('wm');
+            const wm = {
+                id: wmId,
+                date: date || todayISO(),
+                concept,
+                amount,
+                type,
+                subcategory: subcategory || ''
+            };
             w.movements.push(wm);
             const mv = {
-                id: uid('mv'), date: date || todayISO(), concept,
-                amount: type === 'out' ? -amount : amount, type,
-                accountId: w.accountId, module: 'Wallets', category: w.name
+                id: uid('mv'),
+                date: date || todayISO(),
+                concept,
+                amount: type === 'out' ? -amount : amount,
+                type,
+                accountId: w.accountId,
+                module: 'Wallets',
+                category: w.name,
+                subcategory: subcategory || '',
+                link: { kind: 'wallet', id: w.id, wmId }
             };
             data.movements.unshift(mv);
-            saveData();
+            saveData('wallet-movement-added');
             renderAll();
         }
     };
@@ -3323,8 +3405,10 @@ const DineroApp = (function () {
 if (window.App) {
     App.registerSection('mi-dinero', DineroApp);
     App.registerModule('mi-dinero', DineroApp);
+    App.getDineroData = () => DineroApp.getState();
     App.getBudgetItems = () => window.DineroApp.getBudgetItems();
     App.updateBudgetItemAmount = (id, type, amt, period) => window.DineroApp.updateBudgetItemAmount(id, type, amt, period);
-    App.payBudgetItem = (id, type, amt) => window.DineroApp.payBudgetItem(id, type, amt);
+    App.payBudgetItem = (id, type, amt, subcategory) => window.DineroApp.payBudgetItem(id, type, amt, subcategory);
+    App.addWalletMovement = (walletId, amount, type, concept, date, subcategory) => window.DineroApp.addWalletMovement(walletId, amount, type, concept, date, subcategory);
 }
 window.DineroApp = DineroApp;
