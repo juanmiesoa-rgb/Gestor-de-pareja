@@ -1,8 +1,10 @@
 /* =============================================================================
-   DINERO.JS · v4.2 — Módulo de gestión de dinero personal
-   - Versiones mensuales, subcategorías, filtros globales y por estado
-   - Reinicio mensual automático de wallets vinculados a presupuesto
-   - Troceo de Deudas y Objetivos + Integración completa con Presupuesto
+   DINERO.JS · v4.3 — Módulo de gestión de dinero personal
+   - Sincronización reactiva entre módulos y limpieza de datos semilla
+   - Wallets con subcategorías como Mini-Wallets autónomas y agregación auto
+   - Historial unificado 100 % trazable con filtros avanzados
+   - Préstamos con cuota, próximo pago y cálculo bidireccional
+   - Modal enriquecido de movimientos bancarios (ajuste, ingreso, gasto, traspaso)
    ============================================================================= */
 const DineroApp = (function () {
     'use strict';
@@ -90,7 +92,7 @@ const DineroApp = (function () {
     }
 
     /* =========================================================
-       DATOS POR DEFECTO
+       DATOS POR DEFECTO (Fase 1: sin ítems semilla fantasma)
        ========================================================= */
     const FALLBACK_EUR_USD = 1.16;
     const DEFAULT_MOCK = {
@@ -113,13 +115,17 @@ const DineroApp = (function () {
         movements: []
     };
 
+    const clone = o => JSON.parse(JSON.stringify(o));
+
+    function getDefaultDineroData() {
+        return clone(DEFAULT_MOCK);
+    }
+
     /* =========================================================
        ESTADO Y PERSISTENCIA
        ========================================================= */
-    const clone = o => JSON.parse(JSON.stringify(o));
-
     function loadData() {
-        const parsed = App.loadStored('finanzas_dinero_v2', DEFAULT_MOCK) || {};
+        const parsed = App.loadStored('finanzas_dinero_v2', getDefaultDineroData()) || {};
         if (!parsed.version) parsed.version = 2;
         if (!parsed.settings) parsed.settings = { horizonDays: 7 };
         if (!parsed.lastWalletResetMonth) parsed.lastWalletResetMonth = '';
@@ -128,7 +134,7 @@ const DineroApp = (function () {
             if (!Array.isArray(parsed[k])) parsed[k] = [];
         });
 
-        /* Normalizar versiones, subcategorías y troceos en todos los items */
+        /* Normalizar versiones, subcategorías (Mini-Wallets) y troceos en todos los items */
         ['wallets', 'debts', 'loans', 'goals', 'recurring'].forEach(k => {
             (parsed[k] || []).forEach(item => {
                 if (!item.versions || typeof item.versions !== 'object') item.versions = {};
@@ -137,16 +143,37 @@ const DineroApp = (function () {
                 if (typeof item.includeInBudget !== 'boolean') item.includeInBudget = false;
                 if (typeof item.budgetAmount !== 'number') item.budgetAmount = 0;
                 item.subcategories.forEach(sub => {
+                    if (!sub.id) sub.id = uid('sub');
                     if (!sub.versions || typeof sub.versions !== 'object') sub.versions = {};
                     if (typeof sub.budgetAmount !== 'number') sub.budgetAmount = 0;
                     if (typeof sub.includeInBudget !== 'boolean') sub.includeInBudget = true;
+                    if (typeof sub.accountId !== 'string') sub.accountId = sub.accountId || '';
+                    if (typeof sub.accountName !== 'string') sub.accountName = sub.accountName || '';
                 });
             });
         });
 
-        if (!parsed.goals.find(g => g.id === 'g-trip-fund')) {
+        /* Fase 1: Eliminar ítems semilla fantasma vacíos (ej. 'Savings') y asegurar includeInBudget: false */
+        parsed.goals = parsed.goals.filter(g => {
+            const isPhantomSavings = (g.id === 'g-savings' || /^savings$/i.test(String(g.name || '').trim()))
+                && Number(g.saved || 0) === 0
+                && Number(g.target || 0) === 0
+                && (!g.contributions || g.contributions.length === 0)
+                && !g.nextDate;
+            return !isPhantomSavings;
+        });
+
+        let tripGoal = parsed.goals.find(g => g.id === 'g-trip-fund');
+        if (!tripGoal) {
             const src = DEFAULT_MOCK.goals.find(g => g.id === 'g-trip-fund');
             if (src) parsed.goals.unshift(clone(src));
+        } else if (
+            Number(tripGoal.target || 0) === 0 &&
+            Number(tripGoal.saved || 0) === 0 &&
+            !tripGoal.nextDate &&
+            (!tripGoal.contributions || tripGoal.contributions.length === 0)
+        ) {
+            tripGoal.includeInBudget = false;
         }
 
         if ('accounts' in parsed) {
@@ -214,6 +241,16 @@ const DineroApp = (function () {
         return null;
     }
 
+    /* Fase 2: Resuelve la cuenta de una Mini-Wallet (hereda la del Wallet padre si no tiene propia) */
+    function resolveSubAccount(parentWallet, sub, accIndex) {
+        const idx = accIndex || buildAccountIndex();
+        if (sub && (sub.accountId || sub.accountName)) {
+            const own = resolveAccount(sub, idx);
+            if (own) return own;
+        }
+        return resolveAccount(parentWallet, idx);
+    }
+
     function getAccountName(item, accIndex) {
         const acc = resolveAccount(item, accIndex);
         if (acc) return acc.name;
@@ -244,7 +281,15 @@ const DineroApp = (function () {
     function passesAccountFilter(item, accIndex) {
         if (viewFilters.accountId === 'all') return true;
         const acc = resolveAccount(item, accIndex);
-        return !!(acc && acc.id === viewFilters.accountId);
+        if (acc && acc.id === viewFilters.accountId) return true;
+        /* Si es un Wallet con Mini-Wallets vinculadas a esa cuenta, también pasa el filtro */
+        if (Array.isArray(item.subcategories) && item.subcategories.length > 0) {
+            return item.subcategories.some(sub => {
+                const subAcc = resolveSubAccount(item, sub, accIndex);
+                return !!(subAcc && subAcc.id === viewFilters.accountId);
+            });
+        }
+        return false;
     }
 
     function passesAllFilters(item, accIndex) {
@@ -316,6 +361,12 @@ const DineroApp = (function () {
             }
             return 0;
         }
+        if (Array.isArray(item.subcategories) && item.subcategories.length > 0) {
+            const includedSubs = item.subcategories.filter(s => s.includeInBudget !== false);
+            if (includedSubs.length > 0) {
+                return round2(includedSubs.reduce((s, sub) => s + Number(getEffectiveVersion(sub, mk).budgetAmount || 0), 0));
+            }
+        }
         const v = getEffectiveVersion(item, mk);
         return Number(v.budgetAmount || 0);
     }
@@ -328,16 +379,71 @@ const DineroApp = (function () {
         if (mk === currentMonthKey()) item.budgetAmount = item.versions[mk].budgetAmount;
     }
 
-    function recalcParentBudget(item) {
-        const includedSubs = (item.subcategories || []).filter(s => s.includeInBudget);
+    function recalcParentBudget(item, mk) {
+        const targetMk = mk || currentMonthKey();
+        const includedSubs = (item.subcategories || []).filter(s => s.includeInBudget !== false);
         if (includedSubs.length === 0) return;
-        const mk = currentMonthKey();
         let sum = 0;
         includedSubs.forEach(sub => {
-            const v = getEffectiveVersion(sub, mk);
+            const v = getEffectiveVersion(sub, targetMk);
             sum += Number(v.budgetAmount || 0);
         });
-        setVersionBudget(item, mk, sum);
+        setVersionBudget(item, targetMk, sum);
+        if (!item.versions[targetMk]) item.versions[targetMk] = {};
+        item.versions[targetMk].subcategories = item.subcategories.map(s => ({
+            id: s.id,
+            name: s.name,
+            icon: s.icon,
+            budgetAmount: Number(getEffectiveVersion(s, targetMk).budgetAmount || 0)
+        }));
+    }
+
+    /* =========================================================
+       MINI-WALLETS: CÁLCULOS Y TRAZABILIDAD POR SUBCATEGORÍA (Fase 2)
+       ========================================================= */
+    function movementMatchesSubcat(m, sub) {
+        if (!m || !sub) return false;
+        const subName = String(sub.name || '').trim().toLowerCase();
+        const subId = String(sub.id || '').trim();
+        if (m.subcategory) {
+            const mSub = String(m.subcategory).trim();
+            if (subId && mSub === subId) return true;
+            if (subName && mSub.toLowerCase() === subName) return true;
+            return false;
+        }
+        /* Compatibilidad con formato histórico 'Concepto (Subcategoría)' */
+        if (subName && m.concept) {
+            const c = String(m.concept).trim().toLowerCase();
+            if (c.endsWith(`(${subName})`)) return true;
+        }
+        return false;
+    }
+
+    function subWalletBudget(sub, mk) {
+        const v = getEffectiveVersion(sub, mk || currentMonthKey());
+        return round2(Number(v.budgetAmount || 0));
+    }
+
+    function subWalletSpent(w, sub, mk) {
+        const targetMk = mk || currentMonthKey();
+        return round2((w.movements || [])
+            .filter(m => m.type === 'out' && String(m.date || '').startsWith(targetMk) && movementMatchesSubcat(m, sub))
+            .reduce((s, m) => s + Number(m.amount || 0), 0));
+    }
+
+    function subWalletBalance(w, sub) {
+        return round2((w.movements || [])
+            .filter(m => movementMatchesSubcat(m, sub))
+            .reduce((s, m) => s + (m.type === 'out' ? -Number(m.amount || 0) : Number(m.amount || 0)), 0));
+    }
+
+    function walletBudgetAmount(w, mk) {
+        const targetMk = mk || currentMonthKey();
+        const subs = w.subcategories || [];
+        if (subs.length > 0) {
+            return round2(subs.reduce((s, sub) => s + subWalletBudget(sub, targetMk), 0));
+        }
+        return round2(Number(getEffectiveVersion(w, targetMk).budgetAmount || 0));
     }
 
     /* =========================================================
@@ -436,6 +542,14 @@ const DineroApp = (function () {
     }
 
     function walletBalance(w) {
+        const subs = w.subcategories || [];
+        if (subs.length > 0) {
+            const subSum = round2(subs.reduce((s, sub) => s + subWalletBalance(w, sub), 0));
+            const uncategorized = round2((w.movements || [])
+                .filter(m => !subs.some(sub => movementMatchesSubcat(m, sub)))
+                .reduce((s, m) => s + (m.type === 'out' ? -Number(m.amount || 0) : Number(m.amount || 0)), 0));
+            return round2(subSum + uncategorized);
+        }
         return round2((w.movements || []).reduce((s, m) => s + (m.type === 'out' ? -m.amount : m.amount), 0));
     }
 
@@ -469,10 +583,18 @@ const DineroApp = (function () {
         }[p] || p;
     }
 
-    function walletSpentThisMonth(w) {
-        const mk = currentMonthKey();
+    function walletSpentThisMonth(w, mk) {
+        const targetMk = mk || currentMonthKey();
+        const subs = w.subcategories || [];
+        if (subs.length > 0) {
+            const subSum = round2(subs.reduce((s, sub) => s + subWalletSpent(w, sub, targetMk), 0));
+            const uncategorized = round2((w.movements || [])
+                .filter(m => m.type === 'out' && String(m.date || '').startsWith(targetMk) && !subs.some(sub => movementMatchesSubcat(m, sub)))
+                .reduce((s, m) => s + Number(m.amount || 0), 0));
+            return round2(subSum + uncategorized);
+        }
         return round2((w.movements || [])
-            .filter(m => m.type === 'out' && String(m.date || '').startsWith(mk))
+            .filter(m => m.type === 'out' && String(m.date || '').startsWith(targetMk))
             .reduce((s, m) => s + Number(m.amount || 0), 0));
     }
 
@@ -514,6 +636,8 @@ const DineroApp = (function () {
         .dv2-kpi-acc.sel { background: color-mix(in srgb, var(--primary) 14%, transparent); font-weight: 800; color: var(--primary); }
         .dv2-kpi-acc-name { display: flex; align-items: center; gap: 5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
         .dv2-kpi-acc-amt { font-variant-numeric: tabular-nums; flex-shrink: 0; }
+        .dv2-acc-quick-btn { background: none; border: 1px solid transparent; color: var(--text-muted); border-radius: 5px; padding: 2px 5px; font-size: 10px; cursor: pointer; transition: all .15s; flex-shrink: 0; }
+        .dv2-acc-quick-btn:hover { border-color: var(--primary); color: var(--primary); background: var(--bg-card); }
         .dv2-card { background: var(--bg-card); border: 1px solid var(--border); border-radius: 14px; padding: 16px; box-shadow: var(--shadow-sm); position: relative; overflow: hidden; transition: box-shadow .2s, transform .2s; }
         .dv2-card::before { content: ''; position: absolute; left: 0; top: 0; bottom: 0; width: 4px; background: var(--dv2-accent, var(--primary)); border-radius: 4px 0 0 4px; }
         .dv2-card:hover { box-shadow: var(--shadow-md); }
@@ -577,9 +701,13 @@ const DineroApp = (function () {
         .dv2-subcats.open { display: block; animation: dv2Fade .22s ease; }
         .dv2-subcat-row { display: flex; align-items: center; gap: 8px; padding: 7px 8px; border-radius: 8px; font-size: 12.5px; }
         .dv2-subcat-row:hover { background: var(--bg); }
-        .dv2-subcat-name { flex: 1; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-        .dv2-subcat-amt { font-variant-numeric: tabular-nums; font-weight: 700; color: var(--text-muted); }
+        .dv2-subcat-name { flex: 1; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+        .dv2-subcat-amt { font-variant-numeric: tabular-nums; font-weight: 700; color: var(--text-muted); font-size: 11.5px; }
         .dv2-subcat-actions { display: inline-flex; gap: 3px; }
+        .dv2-miniwallet-pill { display: inline-flex; align-items: center; gap: 6px; padding: 5px 9px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg); font-size: 11.5px; font-weight: 700; cursor: pointer; transition: all .15s; }
+        .dv2-miniwallet-pill:hover, .dv2-miniwallet-pill.sel { border-color: var(--dv2-accent, var(--primary)); background: color-mix(in srgb, var(--dv2-accent, var(--primary)) 12%, var(--bg)); color: var(--dv2-accent, var(--primary)); }
+        .dv2-loan-meta-strip { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin: 8px 0 4px; padding: 6px 9px; border-radius: 8px; background: color-mix(in srgb, #8b5cf6 9%, var(--bg)); border: 1px solid color-mix(in srgb, #8b5cf6 22%, transparent); font-size: 11.5px; }
+        .dv2-loan-meta-strip strong { color: #8b5cf6; font-weight: 800; }
         .dv2-history-btn { background: none; border: 1px solid var(--border); color: var(--text-muted); width: 26px; height: 26px; border-radius: 7px; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; font-size: 11px; transition: all .15s; flex-shrink: 0; }
         .dv2-history-btn:hover { border-color: var(--dv2-accent, var(--primary)); color: var(--dv2-accent, var(--primary)); background: color-mix(in srgb, var(--dv2-accent, var(--primary)) 10%, transparent); }
         .dv2-budget-badge { display: inline-flex; align-items: center; gap: 4px; font-size: 10px; font-weight: 800; padding: 2px 8px; border-radius: 999px; background: color-mix(in srgb, var(--success) 14%, transparent); color: var(--success); text-transform: uppercase; letter-spacing: .4px; }
@@ -607,7 +735,9 @@ const DineroApp = (function () {
         .dv2-subcat-editor-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
         .dv2-subcat-editor-head strong { font-size: 12px; text-transform: uppercase; letter-spacing: .4px; color: var(--text-muted); }
         .dv2-subcat-editor-row { display: grid; grid-template-columns: 30px 1fr 90px 30px; gap: 6px; align-items: center; margin-bottom: 6px; }
-        .dv2-subcat-editor-row input { width: 100%; padding: 6px 8px; font-size: 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--text); }
+        .dv2-subcat-editor-row.with-acc { grid-template-columns: 30px 1fr 84px 110px 30px; }
+        @media (max-width: 520px) { .dv2-subcat-editor-row.with-acc { grid-template-columns: 30px 1fr 80px 30px; } .dv2-subcat-editor-row.with-acc select { grid-column: 2 / 4; } }
+        .dv2-subcat-editor-row input, .dv2-subcat-editor-row select { width: 100%; padding: 6px 8px; font-size: 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--text); }
         .dv2-subcat-editor-row .icon-prev { width: 30px; height: 30px; display: flex; align-items: center; justify-content: center; font-size: 16px; background: var(--bg); border: 1px solid var(--border); border-radius: 6px; cursor: pointer; }
         .dv2-subcat-editor-row .del { background: none; border: none; color: var(--text-muted); cursor: pointer; width: 30px; height: 30px; border-radius: 6px; }
         .dv2-subcat-editor-row .del:hover { color: var(--danger); background: var(--danger-light); }
@@ -641,9 +771,14 @@ const DineroApp = (function () {
         .dv2-emoji-opt { width: 34px; height: 34px; border-radius: 9px; border: 1.5px solid var(--border); background: var(--bg); cursor: pointer; font-size: 16px; display: inline-flex; align-items: center; justify-content: center; transition: all .12s; overflow: hidden; }
         .dv2-emoji-opt.sel { border-color: var(--primary); background: var(--primary-light); transform: scale(1.06); }
         .dv2-emoji-opt img { width: 22px; height: 22px; object-fit: contain; }
-        .dv2-seg { display: inline-flex; background: var(--bg); border: 1px solid var(--border); border-radius: 9px; padding: 3px; gap: 3px; }
+        .dv2-seg { display: inline-flex; background: var(--bg); border: 1px solid var(--border); border-radius: 9px; padding: 3px; gap: 3px; flex-wrap: wrap; }
         .dv2-seg button { border: none; background: transparent; color: var(--text-secondary); font-size: 12px; font-weight: 700; padding: 6px 12px; border-radius: 7px; cursor: pointer; font-family: inherit; }
         .dv2-seg button.sel { background: var(--dv2-accent, var(--primary)); color: #fff; }
+        .dv2-mode-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
+        .dv2-mode-btn { border: 1.5px solid var(--border); background: var(--bg); color: var(--text-secondary); border-radius: 10px; padding: 9px 10px; font-size: 12px; font-weight: 700; cursor: pointer; font-family: inherit; text-align: left; display: flex; align-items: center; gap: 7px; transition: all .15s; }
+        .dv2-mode-btn:hover { border-color: var(--primary); color: var(--primary); }
+        .dv2-mode-btn.sel { border-color: var(--primary); background: color-mix(in srgb, var(--primary) 13%, var(--bg)); color: var(--primary); }
+        .dv2-info-box { padding: 10px 12px; border-radius: 10px; background: var(--bg); border: 1px solid var(--border); font-size: 12px; display: flex; justify-content: space-between; align-items: center; gap: 8px; }
         .dv2-danger-link { color: var(--danger); background: none; border: none; font-size: 12px; font-weight: 700; cursor: pointer; font-family: inherit; margin-right: auto; padding: 8px 4px; }
         .dv2-danger-link:hover { text-decoration: underline; }
         .dv2-empty { text-align: center; color: var(--text-muted); font-size: 12.5px; padding: 18px 8px; border: 1.5px dashed var(--border); border-radius: 12px; }
@@ -674,7 +809,7 @@ const DineroApp = (function () {
                     w.movements.push({
                         id: uid('wm'), date: todayISO(),
                         concept: `Cierre de mes ${data.lastWalletResetMonth}: devolución a cuenta`,
-                        amount: balance, type: 'out'
+                        amount: balance, type: 'out', subcategory: ''
                     });
                     const acc = resolveAccount(w, accIndex);
                     if (acc) {
@@ -683,7 +818,7 @@ const DineroApp = (function () {
                             id: uid('mv'), date: todayISO(),
                             concept: `Cierre de mes: Devolución de sobrante de ${w.name || 'monedero'}`,
                             amount: balance, type: 'in', accountId: acc.id,
-                            module: 'Wallets', category: w.name,
+                            module: 'Wallets', category: w.name, subcategory: '',
                             link: {
                                 kind: 'wallet-month-close',
                                 id: w.id,
@@ -721,6 +856,7 @@ const DineroApp = (function () {
        ========================================================= */
     function render(container) {
         App.injectStylesheet('dinero-v2-styles', moduleCSS());
+        bindModuleChange();
         if (container) containerEl = container;
         const target = container || containerEl;
         if (!target) return;
@@ -824,9 +960,15 @@ const DineroApp = (function () {
             else if (kpiType === 'now') val = availableNow(a.id);
             else if (kpiType === 'global') val = availableGlobal(a.id);
             const active = viewFilters.accountId === a.id;
+            const quickMovBtn = kpiType === 'real'
+                ? `<button type="button" class="dv2-acc-quick-btn" data-acc-mov="${a.id}" title="Registrar movimiento o ajuste en ${escapeHtml(a.name)}"><i class="fas fa-sliders"></i></button>`
+                : '';
             return `<div class="dv2-kpi-acc ${active ? 'sel' : ''}" data-account-filter="${a.id}">
                 <span class="dv2-kpi-acc-name">${renderIcon(a.icon || '🏦', 12)} ${escapeHtml(a.name)}</span>
-                <span class="dv2-kpi-acc-amt">${fmtMoney(val)}</span>
+                <span style="display:inline-flex;align-items:center;gap:5px;">
+                    <span class="dv2-kpi-acc-amt">${fmtMoney(val)}</span>
+                    ${quickMovBtn}
+                </span>
             </div>`;
         }).join('');
     }
@@ -874,17 +1016,39 @@ const DineroApp = (function () {
         </section>`;
     }
 
-    /* --------------------- SUBCATEGORÍAS --------------------- */
-    function renderSubcatsHTML(item) {
+    /* --------------------- SUBCATEGORÍAS / MINI-WALLETS --------------------- */
+    function renderSubcatsHTML(item, isWallet, accIndex) {
         if (!item.subcategories || !item.subcategories.length) return '';
         const isOpen = viewFilters.expandedSubcats.has(item.id);
         const mk = currentMonthKey();
+        const idx = accIndex || buildAccountIndex();
+
         const rows = item.subcategories.map(sub => {
-            const v = getEffectiveVersion(sub, mk);
+            const budget = subWalletBudget(sub, mk);
+            if (isWallet) {
+                const subBal = subWalletBalance(item, sub);
+                const subSpent = subWalletSpent(item, sub, mk);
+                const subAcc = resolveSubAccount(item, sub, idx);
+                const parentAcc = resolveAccount(item, idx);
+                const customAccLabel = (subAcc && (!parentAcc || subAcc.id !== parentAcc.id))
+                    ? ` · <i class="fas fa-link"></i> ${escapeHtml(subAcc.name)}`
+                    : '';
+                return `<div class="dv2-subcat-row" data-miniwallet-open="${item.id}::${encodeURIComponent(sub.name)}" title="Ver movimientos de ${escapeHtml(sub.name)}">
+                    <span style="font-size:14px">${renderIcon(sub.icon || '·', 14)}</span>
+                    <div style="flex:1;min-width:0;">
+                        <div class="dv2-subcat-name">${escapeHtml(sub.name)}</div>
+                        <div style="font-size:10px;color:var(--text-muted);">Gastado: ${fmtMoney(subSpent)} / ${fmtMoney(budget)}${customAccLabel}</div>
+                    </div>
+                    <span class="dv2-subcat-amt" style="color:${subBal < 0 ? 'var(--danger)' : 'var(--text)'}">${fmtMoney(subBal)}</span>
+                    <div class="dv2-subcat-actions">
+                        <button class="dv2-history-btn" data-subcat-versions="${item.id}::${sub.id}" title="Ver versiones"><i class="fas fa-clock-rotate-left"></i></button>
+                    </div>
+                </div>`;
+            }
             return `<div class="dv2-subcat-row">
                 <span style="font-size:14px">${renderIcon(sub.icon || '·', 14)}</span>
                 <span class="dv2-subcat-name">${escapeHtml(sub.name)}</span>
-                <span class="dv2-subcat-amt">${fmtMoney(v.budgetAmount || 0)}</span>
+                <span class="dv2-subcat-amt">${fmtMoney(budget)}</span>
                 <div class="dv2-subcat-actions">
                     <button class="dv2-history-btn" data-subcat-versions="${item.id}::${sub.id}" title="Ver versiones"><i class="fas fa-clock-rotate-left"></i></button>
                 </div>
@@ -898,8 +1062,7 @@ const DineroApp = (function () {
         const visible = data.wallets.filter(w => passesAllFilters(w, accIndex));
         const cards = visible.map(w => {
             const balance = walletBalance(w);
-            const effVersion = getEffectiveVersion(w, currentMonthKey());
-            const budgetAmt = Number(effVersion.budgetAmount || 0);
+            const budgetAmt = walletBudgetAmount(w, currentMonthKey());
             const spent = walletSpentThisMonth(w);
             const accName = escapeHtml(getAccountName(w, accIndex));
             const isOpen = viewFilters.expandedSubcats.has(w.id);
@@ -912,7 +1075,7 @@ const DineroApp = (function () {
                     ${hasSubcats ? `<button class="dv2-expand-arrow ${isOpen ? 'open' : ''}" data-expand-subcats="${w.id}"><i class="fas fa-caret-right"></i></button>` : `<span style="width:24px"></span>`}
                     <span class="dv2-emoji">${renderIcon(w.emoji || '👛', 19)}</span>
                     <div style="flex:1;min-width:0">
-                        <div class="dv2-wallet-name">${escapeHtml(w.name)}</div>
+                        <div class="dv2-wallet-name">${escapeHtml(w.name)}${hasSubcats ? ` <span style="font-size:10px;color:var(--text-muted);font-weight:600;">(${w.subcategories.length})</span>` : ''}</div>
                         <div style="font-size:10px;color:var(--text-muted)"><i class="fas fa-link"></i> ${accName}</div>
                     </div>
                 </div>
@@ -923,7 +1086,7 @@ const DineroApp = (function () {
                 ${w.includeInBudget && budgetAmt > 0 ? `
                 <div class="dv2-progress" style="--dv2-accent:${w.color}"><div class="dv2-progress-fill" style="width:${progressPct}%"></div></div>
                 <div class="dv2-progress-meta"><span>Gastado: ${fmtMoney(spent)}</span><span>Presupuesto: ${fmtMoney(budgetAmt)}</span></div>` : ''}
-                ${renderSubcatsHTML(w)}
+                ${renderSubcatsHTML(w, true, accIndex)}
             </div>`;
         }).join('');
 
@@ -971,7 +1134,7 @@ const DineroApp = (function () {
                 </div>
                 <div class="dv2-progress" style="--dv2-accent:${col}"><div class="dv2-progress-fill" style="width:${pct}%"></div></div>
                 <div class="dv2-progress-meta"><span>Cubierto: ${fmtMoney(d.returned)}</span><span>Restante: ${fmtMoney(Math.max(0, d.total - d.returned))}</span></div>
-                ${renderSubcatsHTML(d)}
+                ${renderSubcatsHTML(d, false, accIndex)}
             </div>`;
         };
 
@@ -994,7 +1157,7 @@ const DineroApp = (function () {
         </section>`;
     }
 
-    /* --------------------- LOANS --------------------- */
+    /* --------------------- LOANS (Fase 4: cuota + próximo pago visibles) --------------------- */
     function loanMatchesFilter(l, accIndex) {
         if (!passesAllFilters(l, accIndex)) return false;
         const done = l.paidCount >= l.installments;
@@ -1026,10 +1189,14 @@ const DineroApp = (function () {
                     <div class="dv2-wallet-amt" style="color:${done ? 'var(--success)' : 'var(--danger)'}">${done ? '✅ Completado' : fmtMoney(pending)}</div>
                     <span class="dv2-chip">${pct}%</span>
                 </div>
-                <div style="font-size:11px;color:var(--text-muted)">${done ? `${l.paidCount}/${l.installments} cuotas pagadas` : 'pendiente por pagar'}</div>
+                <div style="font-size:11px;color:var(--text-muted)">${done ? `${l.paidCount}/${l.installments} cuotas pagadas` : 'capital pendiente'}</div>
+                <div class="dv2-loan-meta-strip">
+                    <span>Cuota: <strong>${fmtMoney(l.installmentAmount)}</strong>/mes</span>
+                    <span>${done ? 'Finalizado' : `<i class="fas fa-calendar-day"></i> ${l.nextDate ? fmtDate(l.nextDate) : 'Sin fecha'}`}</span>
+                </div>
                 <div class="dv2-progress" style="--dv2-accent:#8b5cf6"><div class="dv2-progress-fill" style="width:${pct}%"></div></div>
-                <div class="dv2-progress-meta"><span>Pagado: ${fmtMoney(l.financed - pending)}</span><span>Cubiertas: ${l.paidCount}/${l.installments}</span></div>
-                ${renderSubcatsHTML(l)}
+                <div class="dv2-progress-meta"><span>Pagado: ${fmtMoney(round2(l.financed - pending))}</span><span>Cuotas: ${l.paidCount}/${l.installments}</span></div>
+                ${renderSubcatsHTML(l, false, accIndex)}
             </div>`;
         }).join('');
 
@@ -1079,7 +1246,7 @@ const DineroApp = (function () {
                     <span>${g.frequency !== 'none' && g.nextDate ? `<i class="fas fa-clock" style="font-size:10px"></i> Próxima: ${fmtDate(g.nextDate)} · ${fmtMoney(g.contribution)}` : '<span class="dv2-note-flag">Sin aportación programada</span>'}</span>
                     <button class="dv2-mini-btn" data-goalcontrib="${g.id}"><i class="fas fa-plus"></i> Aportar</button>
                 </div>
-                ${renderSubcatsHTML(g)}
+                ${renderSubcatsHTML(g, false, accIndex)}
             </div>`;
         }).join('');
 
@@ -1115,7 +1282,7 @@ const DineroApp = (function () {
                 <div class="dv2-wallet-foot" style="margin-top:8px">
                     <span>${r.active && r.nextDate ? `<i class="fas fa-calendar-check" style="font-size:10px"></i> Próximo: ${fmtDate(r.nextDate)}` : r.active ? 'Sin fecha próxima' : '⏸ En pausa'}</span>
                 </div>
-                ${renderSubcatsHTML(r)}
+                ${renderSubcatsHTML(r, false, accIndex)}
             </div>`;
         }).join('');
 
@@ -1127,8 +1294,28 @@ const DineroApp = (function () {
         </section>`;
     }
 
-    /* --------------------- HISTORIAL --------------------- */
-    const histFilter = { account: 'all', type: 'all', from: '', to: '' };
+    /* --------------------- HISTORIAL UNIFICADO (Fase 3) --------------------- */
+    const histFilter = {
+        account: 'all',
+        type: 'all',
+        module: 'all',
+        month: 'all',
+        from: '',
+        to: ''
+    };
+
+    function inferMovementModule(m) {
+        if (m.module) return m.module;
+        const kind = m.link && m.link.kind;
+        if (kind === 'wallet' || kind === 'wallet-month-close') return 'Wallets';
+        if (kind === 'loan') return 'Préstamos';
+        if (kind === 'debt') return 'Deudas';
+        if (kind === 'goal' || kind === 'trip-savings') return 'Objetivos';
+        if (kind === 'recurring') return 'Recurrentes';
+        if (kind === 'income') return 'Ingresos';
+        if (kind === 'expense' || kind === 'trip-payment') return 'Presupuesto';
+        return 'Cuentas';
+    }
 
     function renderRight(accIndex) {
         const idx = accIndex || buildAccountIndex();
@@ -1138,8 +1325,29 @@ const DineroApp = (function () {
         const accOpts = ['<option value="all">Todas las cuentas</option>'].concat(
             idx.list.map(a => `<option value="${a.id}" ${histFilter.account === a.id ? 'selected' : ''}>${escapeHtml(a.name)}</option>`)
         ).join('');
-        const typeOpts = [['all', 'Todos los tipos'], ['in', 'Entradas'], ['out', 'Salidas'], ['transfer', 'Transferencias']]
-            .map(([v, l]) => `<option value="${v}" ${histFilter.type === v ? 'selected' : ''}>${l}</option>`).join('');
+
+        const typeOpts = [
+            ['all', 'Todos los tipos'],
+            ['out', '💸 Gastos (Salidas)'],
+            ['in', '💰 Ingresos (Entradas)'],
+            ['transfer', '🔁 Traspasos'],
+            ['adjustment', '⚖️ Ajustes de saldo']
+        ].map(([v, l]) => `<option value="${v}" ${histFilter.type === v ? 'selected' : ''}>${l}</option>`).join('');
+
+        const baseModules = ['Wallets', 'Presupuesto', 'Ingresos', 'Préstamos', 'Deudas', 'Objetivos', 'Recurrentes', 'Cuentas'];
+        const modOpts = ['<option value="all">Todos los módulos / wallets</option>']
+            .concat(baseModules.map(mod => `<option value="${mod}" ${histFilter.module === mod ? 'selected' : ''}>Módulo: ${mod}</option>`))
+            .concat(data.wallets.map(w => `<option value="wallet:${w.id}" ${histFilter.module === 'wallet:' + w.id ? 'selected' : ''}>👛 ${escapeHtml(w.name)}</option>`))
+            .join('');
+
+        const monthSet = new Set([currentMonthKey()]);
+        data.movements.forEach(m => {
+            if (m.date && m.date.length >= 7) monthSet.add(m.date.slice(0, 7));
+        });
+        const sortedMonths = Array.from(monthSet).sort().reverse();
+        const monthOpts = ['<option value="all">Todos los meses</option>']
+            .concat(sortedMonths.map(mk => `<option value="${mk}" ${histFilter.month === mk ? 'selected' : ''}>${fmtMonth(mk)}</option>`))
+            .join('');
 
         const rows = filteredMovements();
 
@@ -1148,8 +1356,14 @@ const DineroApp = (function () {
             ${sectionHead('history', 'Historial de movimientos', `${rows.length}`, '+ Movimiento', 'dv2AddMovement')}
             <div class="dv2-card" style="--dv2-accent:${SECTION_COLORS.history};padding:14px">
                 <div class="dv2-hist-filters">
-                    <select class="dv2-select" id="dv2HFAccount">${accOpts}</select>
-                    <select class="dv2-select" id="dv2HFType">${typeOpts}</select>
+                    <div class="dv2-row2">
+                        <select class="dv2-select" id="dv2HFAccount" title="Filtrar por cuenta">${accOpts}</select>
+                        <select class="dv2-select" id="dv2HFType" title="Filtrar por tipo de operación">${typeOpts}</select>
+                    </div>
+                    <div class="dv2-row2">
+                        <select class="dv2-select" id="dv2HFModule" title="Filtrar por módulo o wallet">${modOpts}</select>
+                        <select class="dv2-select" id="dv2HFMonth" title="Filtrar por mes">${monthOpts}</select>
+                    </div>
                     <div class="dv2-row2">
                         <input class="dv2-input" type="date" id="dv2HFFrom" value="${histFilter.from}" title="Desde">
                         <input class="dv2-input" type="date" id="dv2HFTo" value="${histFilter.to}" title="Hasta">
@@ -1160,18 +1374,51 @@ const DineroApp = (function () {
                         const acc = m.accountId ? idx.byId.get(m.accountId) : null;
                         const isIn = m.amount >= 0;
                         const isTransfer = String(m.type || '').startsWith('transfer');
-                        const iconBg = isTransfer ? 'var(--border-light)' : isIn ? 'color-mix(in srgb, var(--success) 15%, transparent)' : 'color-mix(in srgb, var(--danger) 12%, transparent)';
-                        const iconColor = isTransfer ? 'var(--text-muted)' : isIn ? 'var(--success)' : 'var(--danger)';
-                        const icon = isTransfer ? 'fa-right-left' : isIn ? 'fa-arrow-down' : 'fa-arrow-up';
+                        const isAdj = m.type === 'adjustment';
+                        const iconBg = isAdj
+                            ? 'color-mix(in srgb, #8b5cf6 15%, transparent)'
+                            : isTransfer
+                                ? 'var(--border-light)'
+                                : isIn
+                                    ? 'color-mix(in srgb, var(--success) 15%, transparent)'
+                                    : 'color-mix(in srgb, var(--danger) 12%, transparent)';
+                        const iconColor = isAdj
+                            ? '#8b5cf6'
+                            : isTransfer
+                                ? 'var(--text-muted)'
+                                : isIn
+                                    ? 'var(--success)'
+                                    : 'var(--danger)';
+                        const icon = isAdj
+                            ? 'fa-scale-balanced'
+                            : isTransfer
+                                ? 'fa-right-left'
+                                : isIn
+                                    ? 'fa-arrow-down'
+                                    : 'fa-arrow-up';
                         const linkTxt = linkLabel(m.link);
+                        const subTag = m.subcategory ? ` (${m.subcategory})` : '';
+                        const modTag = inferMovementModule(m);
+                        const metaParts = [
+                            fmtDate(m.date),
+                            acc ? acc.name : 'Sin cuenta',
+                            linkTxt ? (linkTxt + subTag) : (m.category ? m.category + subTag : modTag)
+                        ].filter(Boolean);
+                        const amtColor = isAdj
+                            ? '#8b5cf6'
+                            : isTransfer
+                                ? 'var(--text-muted)'
+                                : isIn
+                                    ? 'var(--success)'
+                                    : 'var(--danger)';
                         return `
                         <div class="dv2-hist-row" data-action="edit-movement" data-id="${m.id}" style="cursor:pointer;">
                             <span class="dv2-hist-icon" style="background:${iconBg};color:${iconColor}"><i class="fas ${icon}"></i></span>
                             <div class="dv2-hist-main">
                                 <div class="dv2-hist-concept">${escapeHtml(m.concept)}</div>
-                                <div class="dv2-hist-sub">${fmtDate(m.date)} · ${escapeHtml(acc ? acc.name : 'Sin cuenta')}${linkTxt ? ' · ' + escapeHtml(linkTxt) : ''}</div>
+                                <div class="dv2-hist-sub">${escapeHtml(metaParts.join(' · '))}</div>
                             </div>
-                            <span class="dv2-hist-amt" style="color:${isTransfer ? 'var(--text-muted)' : isIn ? 'var(--success)' : 'var(--danger)'}">${isIn ? '+' : '−'}${fmtMoney(Math.abs(m.amount))}</span>
+                            <span class="dv2-hist-amt" style="color:${amtColor}">${isIn ? '+' : '−'}${fmtMoney(Math.abs(m.amount))}</span>
                         </div>`;
                     }).join('') : '<div class="dv2-empty">No hay movimientos con estos filtros</div>'}
                 </div>
@@ -1181,11 +1428,13 @@ const DineroApp = (function () {
 
     function linkLabel(link) {
         if (!link) return '';
-        if (link.kind === 'wallet') { const w = data.wallets.find(x => x.id === link.id); return w ? w.name : ''; }
-        if (link.kind === 'goal') { const g = data.goals.find(x => x.id === link.id); return g ? g.name : ''; }
-        if (link.kind === 'loan') { const l = data.loans.find(x => x.id === link.id); return l ? l.name : ''; }
-        if (link.kind === 'debt') { const d = data.debts.find(x => x.id === link.id); return d ? d.name : ''; }
-        if (link.kind === 'recurring') { const r = data.recurring.find(x => x.id === link.id); return r ? r.name : ''; }
+        if (link.kind === 'wallet') { const w = data.wallets.find(x => x.id === link.id); return w ? '👛 ' + w.name : '👛 Wallet'; }
+        if (link.kind === 'goal') { const g = data.goals.find(x => x.id === link.id); return g ? '🎯 ' + g.name : '🎯 Objetivo'; }
+        if (link.kind === 'loan') { const l = data.loans.find(x => x.id === link.id); return l ? '🏦 ' + l.name : '🏦 Préstamo'; }
+        if (link.kind === 'debt') { const d = data.debts.find(x => x.id === link.id); return d ? '🔄 ' + d.name : '🔄 Deuda'; }
+        if (link.kind === 'recurring') { const r = data.recurring.find(x => x.id === link.id); return r ? '🔁 ' + r.name : '🔁 Recurrente'; }
+        if (link.kind === 'transfer') return '🔁 Traspaso';
+        if (link.kind === 'adjustment') return '⚖️ Ajuste';
         if (link.kind === 'expense') return '🧾 Gasto';
         if (link.kind === 'income') return '💰 Ingreso';
         if (link.kind === 'trip-payment') return '✈️ Viaje';
@@ -1201,7 +1450,22 @@ const DineroApp = (function () {
         }
         return list
             .filter(m => histFilter.account === 'all' || m.accountId === histFilter.account)
-            .filter(m => histFilter.type === 'all' || String(m.type || '').startsWith(histFilter.type))
+            .filter(m => {
+                if (histFilter.type === 'all') return true;
+                if (histFilter.type === 'adjustment') return m.type === 'adjustment';
+                return String(m.type || '').startsWith(histFilter.type);
+            })
+            .filter(m => {
+                if (histFilter.module === 'all') return true;
+                if (histFilter.module.startsWith('wallet:')) {
+                    const wId = histFilter.module.slice(7);
+                    const wObj = data.wallets.find(x => x.id === wId);
+                    return (m.link && m.link.kind === 'wallet' && m.link.id === wId)
+                        || (inferMovementModule(m) === 'Wallets' && wObj && m.category === wObj.name);
+                }
+                return inferMovementModule(m) === histFilter.module;
+            })
+            .filter(m => histFilter.month === 'all' || String(m.date || '').startsWith(histFilter.month))
             .filter(m => (!histFilter.from || m.date >= histFilter.from) && (!histFilter.to || m.date <= histFilter.to))
             .sort((a, b) => b.date.localeCompare(a.date) || (b.id > a.id ? 1 : -1));
     }
@@ -1232,6 +1496,12 @@ const DineroApp = (function () {
         if (containerEl && !containerEl.dataset.dv2Bound) {
             containerEl.dataset.dv2Bound = '1';
             containerEl.addEventListener('click', (e) => {
+                const quickMovBtn = e.target.closest('[data-acc-mov]');
+                if (quickMovBtn) {
+                    e.stopPropagation();
+                    openMovementModal(null, { accountId: quickMovBtn.dataset.accMov });
+                    return;
+                }
                 const accBtn = e.target.closest('[data-account-filter]');
                 if (accBtn) {
                     e.stopPropagation();
@@ -1314,6 +1584,15 @@ const DineroApp = (function () {
                 return;
             }
 
+            /* Clic directo en una Mini-Wallet dentro de la tarjeta de Wallet */
+            const miniWalletRow = e.target.closest('[data-miniwallet-open]');
+            if (miniWalletRow) {
+                e.stopPropagation();
+                const [wId, encodedSub] = miniWalletRow.dataset.miniwalletOpen.split('::');
+                openWalletDetailModal(wId, decodeURIComponent(encodedSub || ''));
+                return;
+            }
+
             /* Botón aportar rápido a objetivo */
             const contribBtn = e.target.closest('[data-goalcontrib]');
             if (contribBtn) {
@@ -1351,6 +1630,8 @@ const DineroApp = (function () {
             const id = e.target && e.target.id;
             if (id === 'dv2HFAccount') { histFilter.account = e.target.value; renderRight(); }
             else if (id === 'dv2HFType') { histFilter.type = e.target.value; renderRight(); }
+            else if (id === 'dv2HFModule') { histFilter.module = e.target.value; renderRight(); }
+            else if (id === 'dv2HFMonth') { histFilter.month = e.target.value; renderRight(); }
             else if (id === 'dv2HFFrom') { histFilter.from = e.target.value; renderRight(); }
             else if (id === 'dv2HFTo') { histFilter.to = e.target.value; renderRight(); }
         });
@@ -1384,7 +1665,7 @@ const DineroApp = (function () {
             amount: round2(m.amount),
             type: m.type,
             accountId: m.accountId || null,
-            module: m.module || '',
+            module: m.module || inferMovementModule(m),
             category: m.category || '',
             subcategory: m.subcategory || '',
             link: m.link || null
@@ -1396,7 +1677,7 @@ const DineroApp = (function () {
 
         data.movements.unshift(mv);
         const acc = getAccounts().find(a => a.id === mv.accountId);
-        if (acc && ['in', 'out', 'transfer-in', 'transfer-out'].includes(mv.type)) {
+        if (acc && ['in', 'out', 'transfer-in', 'transfer-out', 'adjustment'].includes(mv.type)) {
             acc.balance = round2(Number(acc.balance || 0) + mv.amount);
             App.saveData();
         }
@@ -1405,6 +1686,7 @@ const DineroApp = (function () {
         return mv;
     }
 
+    /* Fase 4: Automatización completa al pagar cuota de préstamo */
     function payLoanInstallment(loanId) {
         const l = data.loans.find(x => x.id === loanId);
         if (!l || l.paidCount >= l.installments) return;
@@ -1417,7 +1699,8 @@ const DineroApp = (function () {
         l.payments = l.payments || [];
         l.payments.push({ id: uid('lp'), date: todayISO(), amount: l.installmentAmount, n });
         l.paidCount = n;
-        l.nextDate = l.paidCount < l.installments ? addMonths(todayISO(), 1) : null;
+        const baseDate = l.nextDate || todayISO();
+        l.nextDate = l.paidCount < l.installments ? addMonths(baseDate, 1) : null;
 
         const acc = resolveAccount(l);
         registerMovement({
@@ -1431,6 +1714,7 @@ const DineroApp = (function () {
             link: { kind: 'loan', id: l.id, dedupeKey }
         });
         App.saveData();
+        notifyExternalChange('loan-paid');
         toast(`Cuota #${n} de ${l.name} pagada`, 'success');
     }
 
@@ -1658,6 +1942,8 @@ const DineroApp = (function () {
                                     id: s.id || uid('sub'),
                                     name: s.name || 'Sub',
                                     icon: s.icon || '·',
+                                    accountId: '',
+                                    accountName: '',
                                     includeInBudget: true,
                                     budgetAmount: restoredAmt,
                                     versions: subVersions
@@ -1665,9 +1951,10 @@ const DineroApp = (function () {
                             });
                             target.subcategories = nextSubs;
                             target.versions[currentMk] = { budgetAmount: 0, subcategories: backup.subcategories };
-                            recalcParentBudget(target);
+                            recalcParentBudget(target, currentMk);
                         } else {
                             setVersionBudget(target, currentMk, Number(backup.budgetAmount || 0));
+                            if (subId) recalcParentBudget(parent, currentMk);
                         }
                         saveData();
                         closeModal();
@@ -1698,7 +1985,7 @@ const DineroApp = (function () {
     }
 
     /* =========================================================
-       EDITOR DE SUBCATEGORÍAS (No destructivo con submodal)
+       EDITOR DE SUBCATEGORÍAS / MINI-WALLETS (Fase 2)
        ========================================================= */
     function openIconPickerModal(currentIcon, onSave) {
         const cur = String(currentIcon || '');
@@ -1730,6 +2017,7 @@ const DineroApp = (function () {
         const rows = body.querySelectorAll('.dv2-subcat-editor-row');
         const mk = currentMonthKey();
         const existing = item.subcategories || [];
+        const accIndex = buildAccountIndex();
         const result = [];
         rows.forEach(row => {
             const id = row.dataset.subcatId || uid('sub');
@@ -1739,12 +2027,17 @@ const DineroApp = (function () {
             const prev = existing.find(x => x.id === id);
             const iconEl = row.querySelector('[data-edit-icon]');
             const icon = (iconEl && iconEl.dataset.icon) || (prev ? prev.icon : '·');
+            const accSelect = row.querySelector('.sub-account');
+            const subAccId = accSelect ? accSelect.value : (prev ? (prev.accountId || '') : '');
+            const subAccObj = subAccId ? accIndex.byId.get(subAccId) : null;
             const versions = prev ? { ...(prev.versions || {}) } : {};
             versions[mk] = { budgetAmount: budget };
             result.push({
                 id,
                 name,
                 icon,
+                accountId: subAccId,
+                accountName: subAccObj ? subAccObj.name : '',
                 includeInBudget: true,
                 budgetAmount: budget,
                 versions
@@ -1753,57 +2046,82 @@ const DineroApp = (function () {
         return result;
     }
 
-    function subcatEditorHTML(item) {
+    function subcatEditorHTML(item, isWallet) {
         const subs = item.subcategories || [];
+        const accs = getAccounts();
+        const buildAccSelectHtml = (selectedAccId) => {
+            if (!isWallet) return '';
+            const opts = ['<option value="">Heredar cuenta padre</option>']
+                .concat(accs.map(a => `<option value="${escapeHtml(a.id)}" ${String(a.id) === String(selectedAccId || '') ? 'selected' : ''}>${escapeHtml(a.name)}</option>`))
+                .join('');
+            return `<select class="sub-account" title="Cuenta o tarjeta vinculada (hereda la del Wallet padre si no se especifica)">${opts}</select>`;
+        };
+
         const rows = subs.map(sub => {
             const v = getEffectiveVersion(sub, currentMonthKey());
             const ic = sub.icon || '·';
             return `
-            <div class="dv2-subcat-editor-row" data-subcat-id="${sub.id}">
+            <div class="dv2-subcat-editor-row ${isWallet ? 'with-acc' : ''}" data-subcat-id="${sub.id}">
                 <span class="icon-prev" data-edit-icon="${sub.id}" data-icon="${escapeHtml(ic)}">${renderIcon(ic, 16)}</span>
                 <input class="sub-name" placeholder="Nombre" value="${escapeHtml(sub.name || '')}">
-                <input class="sub-budget" type="number" step="0.01" min="0" placeholder="Presupuesto" value="${Number(v.budgetAmount || 0)}">
+                <input class="sub-budget" type="number" step="0.01" min="0" placeholder="Presup." value="${Number(v.budgetAmount || 0)}">
+                ${buildAccSelectHtml(sub.accountId)}
                 <button type="button" class="del" title="Eliminar"><i class="fas fa-times"></i></button>
             </div>`;
         }).join('');
         return `
         <div class="dv2-subcat-editor">
             <div class="dv2-subcat-editor-head">
-                <strong>Subcategorías (${subs.length})</strong>
+                <strong>${isWallet ? 'Mini-Wallets / Subcategorías' : 'Subcategorías'} (${subs.length})</strong>
                 <button type="button" class="dv2-mini-btn" id="dv2SubcatAdd"><i class="fas fa-plus"></i> Añadir</button>
             </div>
-            <div id="dv2SubcatList">${rows || '<div style="font-size:12px;color:var(--text-muted);padding:6px 0">Sin subcategorías</div>'}</div>
+            <div id="dv2SubcatList">${rows || `<div style="font-size:12px;color:var(--text-muted);padding:6px 0">Sin ${isWallet ? 'Mini-Wallets' : 'subcategorías'}</div>`}</div>
             <div style="font-size:11px;color:var(--text-muted);margin-top:6px;">
-                💡 Si añades subcategorías, el presupuesto del padre pasará a ser la suma automáticamente.
+                💡 ${isWallet
+                    ? 'Cada subcategoría funciona como una Mini-Wallet con su propio presupuesto y cuenta (hereda la del padre si no eliges otra). El total del Wallet se suma automáticamente.'
+                    : 'Si añades subcategorías, el presupuesto del padre pasará a ser la suma automáticamente.'}
             </div>
         </div>`;
     }
 
-    function bindSubcatEditor(body) {
+    function bindSubcatEditor(body, isWallet, onChangeCb) {
         const addBtn = body.querySelector('#dv2SubcatAdd');
         const list = body.querySelector('#dv2SubcatList');
         if (!addBtn || !list) return;
 
+        const accs = getAccounts();
+        const notify = () => { if (typeof onChangeCb === 'function') onChangeCb(); };
+
         addBtn.onclick = () => {
             const id = uid('sub');
             const div = document.createElement('div');
-            div.className = 'dv2-subcat-editor-row';
+            div.className = 'dv2-subcat-editor-row' + (isWallet ? ' with-acc' : '');
             div.dataset.subcatId = id;
+            const accHtml = isWallet
+                ? `<select class="sub-account" title="Cuenta o tarjeta vinculada"><option value="">Heredar cuenta padre</option>${accs.map(a => `<option value="${escapeHtml(a.id)}">${escapeHtml(a.name)}</option>`).join('')}</select>`
+                : '';
             div.innerHTML = `
                 <span class="icon-prev" data-edit-icon="${id}" data-icon="·">·</span>
                 <input class="sub-name" placeholder="Nombre" value="">
-                <input class="sub-budget" type="number" step="0.01" min="0" placeholder="Presupuesto" value="0">
+                <input class="sub-budget" type="number" step="0.01" min="0" placeholder="Presup." value="0">
+                ${accHtml}
                 <button type="button" class="del" title="Eliminar"><i class="fas fa-times"></i></button>`;
             const empty = list.querySelector('div[style*="color:var(--text-muted)"]');
             if (empty) empty.remove();
             list.appendChild(div);
             div.querySelector('.sub-name').focus();
+            notify();
         };
+
+        list.addEventListener('input', (e) => {
+            if (e.target.classList.contains('sub-budget')) notify();
+        });
 
         list.addEventListener('click', (e) => {
             const del = e.target.closest('.del');
             if (del) {
                 del.closest('.dv2-subcat-editor-row').remove();
+                notify();
                 return;
             }
             const iconBtn = e.target.closest('[data-edit-icon]');
@@ -1846,20 +2164,21 @@ const DineroApp = (function () {
         };
     }
 
-    /* --- WALLET MODAL --- */
+    /* --- WALLET MODAL (Fase 2: agregación automática cuando hay Mini-Wallets) --- */
     function openWalletModal(editId) {
         const w = editId ? data.wallets.find(x => x.id === editId) : null;
         const accOpts = getAccounts().map(a => ({ v: a.id, l: a.name }));
         const accIncludes = w && w.includeInBudget;
-        const accAmt = w && w.budgetAmount > 0 ? w.budgetAmount : '';
+        const hasInitialSubs = w && Array.isArray(w.subcategories) && w.subcategories.length > 0;
+        const accAmt = w ? (hasInitialSubs ? walletBudgetAmount(w, currentMonthKey()) : (w.budgetAmount > 0 ? w.budgetAmount : '')) : '';
 
         const body = openModal(
             `<span class="dv2-badge" style="background:#f59e0b">${w ? renderIcon(w.emoji, 16) : '👛'}</span> ${w ? 'Monedero: ' + escapeHtml(w.name) : 'Nuevo monedero'}`,
             '#f59e0b',
             `
             ${f('fw1', 'Icono', emojiPicker('dv2WEmoji', w ? w.emoji : '👛'))}
-            ${f('fw2', 'Nombre', inp('dv2WName', { value: w ? w.name : '', placeholder: 'Ej. Comida' }))}
-            ${f('fwAcc', 'Cuenta principal', sel('dv2WAcc', [{ v: '', l: '— Ninguna —' }].concat(accOpts), w ? w.accountId : ''))}
+            ${f('fw2', 'Nombre', inp('dv2WName', { value: w ? w.name : '', placeholder: 'Ej. Utilities' }))}
+            ${f('fwAcc', 'Cuenta principal (por defecto para Mini-Wallets)', sel('dv2WAcc', [{ v: '', l: '— Ninguna —' }].concat(accOpts), w ? w.accountId : ''))}
 
             <div class="dv2-budget-block">
                 <label class="dv2-budget-switch-row">
@@ -1870,22 +2189,43 @@ const DineroApp = (function () {
                     <span class="dv2-budget-switch-label">Añadir al Presupuesto</span>
                 </label>
                 <div class="dv2-budget-amount-wrap" id="dv2WBudgetAmtWrap" style="display:${accIncludes ? 'block' : 'none'};">
-                    <label class="dv2-budget-amount-label">Cantidad a añadir (si es diferente a la habitual)</label>
+                    <label class="dv2-budget-amount-label" id="dv2WBudgetAmtLabel">${hasInitialSubs ? 'Presupuesto total (suma automática de Mini-Wallets)' : 'Cantidad a añadir (si es diferente a la habitual)'}</label>
                     <input class="dv2-input" type="number" step="0.01" min="0" id="dv2WBudgetAmt"
                            placeholder="Dejar vacío = importe habitual"
-                           value="${accAmt}" style="width:100%">
+                           value="${accAmt}" ${hasInitialSubs ? 'readonly style="width:100%;opacity:.75;cursor:not-allowed;"' : 'style="width:100%"'}>
                 </div>
             </div>
 
-            ${subcatEditorHTML(w || { subcategories: [] })}
+            ${subcatEditorHTML(w || { subcategories: [] }, true)}
             `,
             `${w ? '<button class="dv2-danger-link" id="dv2WDel">Eliminar monedero</button>' : ''}<button class="btn btn-secondary" id="dv2WCancel">${w ? 'Cerrar' : 'Cancelar'}</button><button class="btn btn-primary" id="dv2WSave"><i class="fas fa-save"></i> ${w ? 'Guardar cambios' : 'Crear monedero'}</button>`
         );
         bindEmojiPicker(body, 'dv2WEmoji');
-        bindSubcatEditor(body);
 
         const wTgl = body.querySelector('#dv2WInclBudget');
         const wWrap = body.querySelector('#dv2WBudgetAmtWrap');
+        const wAmtInput = body.querySelector('#dv2WBudgetAmt');
+        const wAmtLabel = body.querySelector('#dv2WBudgetAmtLabel');
+
+        function syncParentBudgetFromSubcats() {
+            const subRows = body.querySelectorAll('.dv2-subcat-editor-row');
+            if (subRows.length > 0) {
+                let sum = 0;
+                subRows.forEach(r => { sum += parseFloat(r.querySelector('.sub-budget')?.value) || 0; });
+                wAmtInput.value = round2(sum);
+                wAmtInput.readOnly = true;
+                wAmtInput.style.opacity = '0.75';
+                wAmtInput.style.cursor = 'not-allowed';
+                wAmtLabel.textContent = 'Presupuesto total (suma automática de Mini-Wallets)';
+            } else {
+                wAmtInput.readOnly = false;
+                wAmtInput.style.opacity = '1';
+                wAmtInput.style.cursor = '';
+                wAmtLabel.textContent = 'Cantidad a añadir (si es diferente a la habitual)';
+            }
+        }
+
+        bindSubcatEditor(body, true, syncParentBudgetFromSubcats);
         wTgl.addEventListener('change', () => { wWrap.style.display = wTgl.checked ? 'block' : 'none'; });
 
         body.parentElement.querySelector('#dv2WCancel').onclick = closeModal;
@@ -1895,7 +2235,7 @@ const DineroApp = (function () {
             const emoji = pickedEmoji(body, 'dv2WEmoji');
             const accId = body.querySelector('#dv2WAcc').value;
             const incl = wTgl.checked;
-            const amtRaw = body.querySelector('#dv2WBudgetAmt').value;
+            const amtRaw = wAmtInput.value;
             const mk = currentMonthKey();
             const subcats = collectSubcatsFromEditor(body, w || { subcategories: [] });
             const budgetAmount = subcats.length > 0
@@ -1941,20 +2281,51 @@ const DineroApp = (function () {
         }
     }
 
-    function openWalletDetailModal(id) {
+    function openWalletDetailModal(id, initialSubFilter) {
         const w = data.wallets.find(x => x.id === id);
         if (!w) return;
-        const movs = [...w.movements].sort((a, b) => b.date.localeCompare(a.date));
-        const body = openModal(
-            `<span class="dv2-badge" style="background:${w.color}">${renderIcon(w.emoji || '👛', 16)}</span> ${escapeHtml(w.name)}`,
-            w.color,
-            `
+        const subs = w.subcategories || [];
+        let activeSubFilter = initialSubFilter || 'all';
+        const accIndex = buildAccountIndex();
+
+        function renderDetailContent() {
+            const mk = currentMonthKey();
+            const activeSubObj = activeSubFilter !== 'all'
+                ? subs.find(s => s.name === activeSubFilter)
+                : null;
+            const headerBalance = activeSubObj ? subWalletBalance(w, activeSubObj) : walletBalance(w);
+            const movs = [...w.movements]
+                .filter(m => !activeSubObj || movementMatchesSubcat(m, activeSubObj))
+                .sort((a, b) => b.date.localeCompare(a.date));
+
+            const miniWalletsHtml = subs.length > 0 ? `
+                <div style="margin:10px 0 12px;">
+                    <div style="font-size:10.5px;font-weight:800;text-transform:uppercase;letter-spacing:.4px;color:var(--text-muted);margin-bottom:6px;">Mini-Wallets (${subs.length})</div>
+                    <div style="display:flex;flex-wrap:wrap;gap:6px;">
+                        <button type="button" class="dv2-miniwallet-pill ${activeSubFilter === 'all' ? 'sel' : ''}" data-mw-filter="all" style="--dv2-accent:${w.color}">
+                            Todas · ${fmtMoney(walletBalance(w))}
+                        </button>
+                        ${subs.map(s => {
+                            const sBal = subWalletBalance(w, s);
+                            const sBud = subWalletBudget(s, mk);
+                            const sAcc = resolveSubAccount(w, s, accIndex);
+                            return `<button type="button" class="dv2-miniwallet-pill ${activeSubFilter === s.name ? 'sel' : ''}" data-mw-filter="${escapeHtml(s.name)}" style="--dv2-accent:${w.color}" title="Cuenta: ${escapeHtml(sAcc ? sAcc.name : 'Sin cuenta')} · Presupuesto: ${fmtMoney(sBud)}">
+                                ${renderIcon(s.icon || '·', 13)} ${escapeHtml(s.name)} · <span>${fmtMoney(sBal)}</span>
+                            </button>`;
+                        }).join('')}
+                    </div>
+                </div>` : '';
+
+            return `
             <div style="display:flex; justify-content:space-between; align-items:center;">
-                <div class="dv2-wallet-amt" style="color:${w.color};margin-bottom:8px">${fmtMoney(walletBalance(w))}</div>
+                <div>
+                    <div class="dv2-wallet-amt" style="color:${w.color};margin-bottom:2px">${fmtMoney(headerBalance)}</div>
+                    ${activeSubObj ? `<div style="font-size:11px;color:var(--text-muted);">Mini-Wallet: <strong>${escapeHtml(activeSubObj.name)}</strong> · Gastado mes: ${fmtMoney(subWalletSpent(w, activeSubObj, mk))} / ${fmtMoney(subWalletBudget(activeSubObj, mk))}</div>` : ''}
+                </div>
                 <button class="dv2-history-btn" data-subcat-versions="${w.id}::" title="Historial de versiones"><i class="fas fa-clock-rotate-left"></i></button>
             </div>
-            
-            <div style="display:flex; justify-content:space-between; align-items:center; margin:16px 0 8px;">
+            ${miniWalletsHtml}
+            <div style="display:flex; justify-content:space-between; align-items:center; margin:12px 0 8px;">
                 <div style="font-size:11px;font-weight:800;text-transform:uppercase;letter-spacing:.4px;color:var(--text-muted);">Movimientos (${movs.length})</div>
                 <button class="dv2-mini-btn" id="dv2WDAddMov" style="padding:4px 8px;"><i class="fas fa-plus"></i> Añadir</button>
             </div>
@@ -1966,11 +2337,33 @@ const DineroApp = (function () {
                         <span style="flex:1;font-weight:600;">${escapeHtml(m.concept || '—')} ${m.subcategory ? `(${escapeHtml(m.subcategory)})` : ''}</span>
                         <span class="${m.type === 'out' ? 'dv2-neg' : 'dv2-pos'}">${m.type === 'out' ? '−' : '+'}${fmtMoney(Math.abs(m.amount))}</span>
                     </div>`).join('') : '<div class="dv2-empty">Sin movimientos</div>'}
-            </div>`,
+            </div>`;
+        }
+
+        const body = openModal(
+            `<span class="dv2-badge" style="background:${w.color}">${renderIcon(w.emoji || '👛', 16)}</span> ${escapeHtml(w.name)}`,
+            w.color,
+            renderDetailContent(),
             `<button class="dv2-danger-link" id="dv2WDDel">Eliminar monedero</button>
              <button class="btn btn-secondary" id="dv2WDClose">Cerrar</button>
              <button class="btn btn-primary" id="dv2WDEdit"><i class="fas fa-pen"></i> Editar monedero</button>`
         );
+
+        function bindDetailEvents() {
+            body.querySelector('[data-subcat-versions]').onclick = () => openVersionsModal(w.id);
+            body.querySelector('#dv2WDAddMov').onclick = () => openWalletMovementModal(w.id, null, activeSubFilter !== 'all' ? activeSubFilter : '');
+            body.querySelectorAll('[data-mov-id]').forEach(el => {
+                el.onclick = () => openWalletMovementModal(w.id, el.dataset.movId);
+            });
+            body.querySelectorAll('[data-mw-filter]').forEach(btn => {
+                btn.onclick = () => {
+                    activeSubFilter = btn.dataset.mwFilter;
+                    body.innerHTML = renderDetailContent();
+                    bindDetailEvents();
+                };
+            });
+        }
+        bindDetailEvents();
 
         body.parentElement.querySelector('#dv2WDClose').onclick = closeModal;
         body.parentElement.querySelector('#dv2WDEdit').onclick = () => { closeModal(); openWalletModal(w.id); };
@@ -1981,15 +2374,9 @@ const DineroApp = (function () {
             renderAll();
             toast('Monedero eliminado');
         });
-
-        body.querySelector('[data-subcat-versions]').onclick = () => openVersionsModal(w.id);
-        body.querySelector('#dv2WDAddMov').onclick = () => openWalletMovementModal(w.id, null);
-        body.querySelectorAll('[data-mov-id]').forEach(el => {
-            el.onclick = () => openWalletMovementModal(w.id, el.dataset.movId);
-        });
     }
 
-    function openWalletMovementModal(walletId, movId) {
+    function openWalletMovementModal(walletId, movId, defaultSubcat) {
         const w = data.wallets.find(x => x.id === walletId);
         if (!w) return;
         const mv = movId ? w.movements.find(m => m.id === movId) : null;
@@ -1997,8 +2384,9 @@ const DineroApp = (function () {
 
         let subcatField = '';
         if (subs.length > 0) {
-            const opts = subs.map(s => ({ v: s.name, l: s.name })).concat([{ v: '', l: '— General —' }]);
-            subcatField = f('wmvSubcat', 'Subcategoría', sel('wmvSubcat', opts, mv ? (mv.subcategory || '') : ''));
+            const opts = subs.map(s => ({ v: s.name, l: `${s.name}` })).concat([{ v: '', l: '— General —' }]);
+            const initialSub = mv ? (mv.subcategory || '') : (defaultSubcat || subs[0].name);
+            subcatField = f('wmvSubcat', 'Mini-Wallet / Subcategoría', sel('wmvSubcat', opts, initialSub));
         }
 
         const body = openModal(
@@ -2019,7 +2407,7 @@ const DineroApp = (function () {
              <button class="btn btn-primary" id="wmvSave">Guardar</button>`
         );
 
-        body.parentElement.querySelector('#wmvCancel').onclick = () => { closeModal(); openWalletDetailModal(walletId); };
+        body.parentElement.querySelector('#wmvCancel').onclick = () => { closeModal(); openWalletDetailModal(walletId, defaultSubcat || ''); };
 
         body.parentElement.querySelector('#wmvSave').onclick = () => {
             const concept = body.querySelector('#wmvConcept').value.trim() || 'Movimiento manual';
@@ -2031,16 +2419,23 @@ const DineroApp = (function () {
 
             if (isNaN(amt) || amt <= 0) { toast('Importe no válido', 'error'); return; }
 
+            const subObj = subcat ? subs.find(s => s.name === subcat) : null;
+            const targetAcc = subObj ? resolveSubAccount(w, subObj) : resolveAccount(w);
+            const targetAccId = targetAcc ? targetAcc.id : w.accountId;
+            const formattedConcept = `${w.name}${subcat ? ' (' + subcat + ')' : ''}: ${concept}`;
+
             if (mv) {
                 /* Actualizar movimiento enlazado en historial general si existe */
                 const linkedGlobal = data.movements.find(x => x.link && x.link.wmId === mv.id);
                 if (linkedGlobal) {
-                    const acc = getAccounts().find(a => a.id === linkedGlobal.accountId);
-                    if (acc) acc.balance = round2(Number(acc.balance || 0) - linkedGlobal.amount + signedAmt);
-                    linkedGlobal.concept = `${w.name}: ${concept}`;
+                    const oldAcc = getAccounts().find(a => a.id === linkedGlobal.accountId);
+                    if (oldAcc) oldAcc.balance = round2(Number(oldAcc.balance || 0) - linkedGlobal.amount);
+                    if (targetAcc) targetAcc.balance = round2(Number(targetAcc.balance || 0) + signedAmt);
+                    linkedGlobal.concept = formattedConcept;
                     linkedGlobal.amount = signedAmt;
                     linkedGlobal.date = date;
                     linkedGlobal.type = type;
+                    linkedGlobal.accountId = targetAccId;
                     linkedGlobal.subcategory = subcat;
                     App.saveData();
                 }
@@ -2053,15 +2448,15 @@ const DineroApp = (function () {
                 const wmId = uid('wm');
                 w.movements.push({ id: wmId, concept, amount: amt, date, type, subcategory: subcat });
                 registerMovement({
-                    date, concept: `${w.name}: ${concept}`, amount: signedAmt, type,
-                    accountId: w.accountId, module: 'Wallets', category: w.name, subcategory: subcat,
+                    date, concept: formattedConcept, amount: signedAmt, type,
+                    accountId: targetAccId, module: 'Wallets', category: w.name, subcategory: subcat,
                     link: { kind: 'wallet', id: w.id, wmId }
                 });
             }
 
             saveData();
             closeModal();
-            openWalletDetailModal(walletId);
+            openWalletDetailModal(walletId, subcat || defaultSubcat || '');
         };
 
         if (mv) {
@@ -2077,7 +2472,7 @@ const DineroApp = (function () {
                 saveData();
                 closeModal();
                 renderAll();
-                openWalletDetailModal(walletId);
+                openWalletDetailModal(walletId, defaultSubcat || '');
             };
         }
     }
@@ -2133,12 +2528,12 @@ const DineroApp = (function () {
             ${f('fd5', 'Contraparte', inp('dv2DCounterparty', { value: d ? d.counterparty || '' : '' }))}
             ${f('fd7', 'Nota', inp('dv2DNote', { value: d ? d.note || '' : '' }))}
 
-            ${subcatEditorHTML(d || { subcategories: [] })}
+            ${subcatEditorHTML(d || { subcategories: [] }, false)}
             `,
             `${d ? '<button class="dv2-danger-link" id="dv2DDel">Eliminar</button>' : ''}<button class="btn btn-secondary" id="dv2DCancel">Cancelar</button><button class="btn btn-primary" id="dv2DSave"><i class="fas fa-save"></i> Guardar</button>`
         );
         bindEmojiPicker(body, 'dv2DEmoji');
-        bindSubcatEditor(body);
+        bindSubcatEditor(body, false);
 
         const seg = body.querySelector('#dv2DKind');
         seg.addEventListener('click', (e) => {
@@ -2285,12 +2680,13 @@ const DineroApp = (function () {
         body.parentElement.querySelector('#dv2DEdit').onclick = () => { closeModal(); openDebtModal(d.id); };
     }
 
-    /* --- LOAN MODAL --- */
+    /* --- LOAN MODAL (Fase 4: cálculo bidireccional + capital pendiente en vivo) --- */
     function openLoanModal(editId) {
         const l = editId ? data.loans.find(x => x.id === editId) : null;
         const accNames = [{ v: '', l: '— Sin cuenta —' }].concat(getAccounts().map(a => ({ v: a.name, l: a.name })));
         const matchedLoanAcc = l ? resolveAccount(l) : null;
         const currentAccName = matchedLoanAcc ? matchedLoanAcc.name : (l && l.accountName ? l.accountName : '');
+        const initialPending = l ? loanPending(l) : 0;
 
         const body = openModal(
             `<span class="dv2-badge" style="background:#8b5cf6">${l ? renderIcon(l.emoji, 16) : '🏦'}</span> ${l ? 'Editar préstamo' : 'Nuevo préstamo'}`,
@@ -2303,8 +2699,12 @@ const DineroApp = (function () {
                 ${f('fl3', 'Nº total de cuotas', inp('dv2LInst', { type: 'number', min: '1', value: l ? l.installments : '' }))}
             </div>
             <div class="dv2-row2">
-                ${f('fl4', 'Por cuota (€)', inp('dv2LQi', { type: 'number', step: '0.01', min: '0', value: l ? l.installmentAmount : '' }))}
+                ${f('fl4', 'Cuota mensual (€)', inp('dv2LQi', { type: 'number', step: '0.01', min: '0', value: l ? l.installmentAmount : '' }))}
                 ${f('fl5', 'Cuotas pagadas', inp('dv2LPaid', { type: 'number', min: '0', value: l ? l.paidCount : 0 }))}
+            </div>
+            <div class="dv2-info-box" id="dv2LPendingPreview">
+                <span style="color:var(--text-muted);font-weight:700;">Capital pendiente estimado:</span>
+                <strong style="color:#8b5cf6;font-size:14px;" id="dv2LPendingVal">${fmtMoney(initialPending)}</strong>
             </div>
             ${f('fl6', 'Próximo recibo', inp('dv2LNext', { type: 'date', value: l ? l.nextDate || '' : todayISO() }))}
             ${f('fl7', 'Cuenta', sel('dv2LAcc', accNames, currentAccName))}
@@ -2318,25 +2718,61 @@ const DineroApp = (function () {
                     <input class="dv2-input" type="number" step="0.01" min="0" id="dv2LBudgetAmt" value="${l && l.budgetAmount > 0 ? l.budgetAmount : ''}" style="width:100%">
                 </div>
             </div>
-            ${subcatEditorHTML(l || { subcategories: [] })}`,
+            ${subcatEditorHTML(l || { subcategories: [] }, false)}`,
             `${l ? '<button class="dv2-danger-link" id="dv2LDel">Eliminar</button>' : ''}<button class="btn btn-secondary" id="dv2LCancel">Cancelar</button><button class="btn btn-primary" id="dv2LSave">Guardar</button>`
         );
-        bindSubcatEditor(body);
+        bindSubcatEditor(body, false);
 
-        const calcFin = () => {
-            const qi = parseFloat(body.querySelector('#dv2LQi').value);
-            const n = parseInt(body.querySelector('#dv2LInst').value, 10);
-            if (qi > 0 && n > 0) body.querySelector('#dv2LAmt').value = round2(qi * n);
-        };
-        const calcQi = () => {
-            const tot = parseFloat(body.querySelector('#dv2LAmt').value);
-            const n = parseInt(body.querySelector('#dv2LInst').value, 10);
-            if (tot > 0 && n > 0) body.querySelector('#dv2LQi').value = round2(tot / n);
+        const amtInput = body.querySelector('#dv2LAmt');
+        const instInput = body.querySelector('#dv2LInst');
+        const qiInput = body.querySelector('#dv2LQi');
+        const paidInput = body.querySelector('#dv2LPaid');
+        const pendingValEl = body.querySelector('#dv2LPendingVal');
+        let lastEdited = l ? 'installment' : 'financed';
+
+        const updatePendingPreview = () => {
+            const qi = parseFloat(qiInput.value) || 0;
+            const n = Math.max(0, parseInt(instInput.value, 10) || 0);
+            const paid = Math.max(0, Math.min(n, parseInt(paidInput.value, 10) || 0));
+            const pending = round2(qi * (n - paid));
+            if (pendingValEl) pendingValEl.textContent = fmtMoney(pending);
         };
 
-        body.querySelector('#dv2LQi').addEventListener('input', calcFin);
-        body.querySelector('#dv2LInst').addEventListener('input', calcFin);
-        body.querySelector('#dv2LAmt').addEventListener('input', calcQi);
+        /* De Cuota a Importe Financiado: C_total = Cuota * N */
+        const calcFinFromQi = () => {
+            lastEdited = 'installment';
+            const qi = parseFloat(qiInput.value);
+            const n = parseInt(instInput.value, 10);
+            if (qi > 0 && n > 0) amtInput.value = round2(qi * n);
+            updatePendingPreview();
+        };
+
+        /* De Importe Financiado a Cuota: Cuota = C_total / N */
+        const calcQiFromFin = () => {
+            lastEdited = 'financed';
+            const tot = parseFloat(amtInput.value);
+            const n = parseInt(instInput.value, 10);
+            if (tot > 0 && n > 0) qiInput.value = round2(tot / n);
+            updatePendingPreview();
+        };
+
+        /* Al cambiar N (Nº total de cuotas), recalcula según el último campo editado */
+        const onInstallmentsChange = () => {
+            const n = parseInt(instInput.value, 10);
+            if (n > 0) {
+                if (lastEdited === 'installment' && parseFloat(qiInput.value) > 0) {
+                    amtInput.value = round2(parseFloat(qiInput.value) * n);
+                } else if (parseFloat(amtInput.value) > 0) {
+                    qiInput.value = round2(parseFloat(amtInput.value) / n);
+                }
+            }
+            updatePendingPreview();
+        };
+
+        qiInput.addEventListener('input', calcFinFromQi);
+        amtInput.addEventListener('input', calcQiFromFin);
+        instInput.addEventListener('input', onInstallmentsChange);
+        paidInput.addEventListener('input', updatePendingPreview);
 
         const lTgl = body.querySelector('#dv2LInclBudget');
         const lWrap = body.querySelector('#dv2LBudgetAmtWrap');
@@ -2345,10 +2781,16 @@ const DineroApp = (function () {
         body.parentElement.querySelector('#dv2LCancel').onclick = closeModal;
         body.parentElement.querySelector('#dv2LSave').onclick = () => {
             const name = body.querySelector('#dv2LName').value.trim();
-            const financed = round2(parseFloat(body.querySelector('#dv2LAmt').value));
-            const installments = parseInt(body.querySelector('#dv2LInst').value, 10);
-            const qi = round2(parseFloat(body.querySelector('#dv2LQi').value));
-            const paid = Math.max(0, parseInt(body.querySelector('#dv2LPaid').value, 10) || 0);
+            const installments = parseInt(instInput.value, 10);
+            let qi = round2(parseFloat(qiInput.value));
+            let financed = round2(parseFloat(amtInput.value));
+            if ((!financed || isNaN(financed)) && qi > 0 && installments > 0) {
+                financed = round2(qi * installments);
+            }
+            if ((!qi || isNaN(qi)) && financed > 0 && installments > 0) {
+                qi = round2(financed / installments);
+            }
+            const paid = Math.max(0, parseInt(paidInput.value, 10) || 0);
             if (!name || isNaN(financed) || isNaN(installments) || isNaN(qi)) { toast('Revisa los datos', 'error'); return; }
 
             const isIncl = lTgl.checked;
@@ -2407,8 +2849,12 @@ const DineroApp = (function () {
             '#8b5cf6',
             `
             <div class="dv2-wallet-amt" style="color:${done ? 'var(--success)' : 'var(--danger)'};margin-bottom:6px">${done ? '✅ Completado' : fmtMoney(pending) + ' pendientes'}</div>
+            <div class="dv2-loan-meta-strip">
+                <span>Cuota mensual: <strong>${fmtMoney(l.installmentAmount)}</strong></span>
+                <span>${done ? 'Finalizado' : `Próximo pago: <strong>${l.nextDate ? fmtDate(l.nextDate) : 'Sin fecha'}</strong>`}</span>
+            </div>
             <div class="dv2-progress" style="--dv2-accent:#8b5cf6"><div class="dv2-progress-fill" style="width:${pct}%"></div></div>
-            <div class="dv2-progress-meta"><span>Pagado: ${fmtMoney(l.financed - pending)}</span><span>${l.paidCount}/${l.installments} cuotas (${pct}%)</span></div>
+            <div class="dv2-progress-meta"><span>Pagado: ${fmtMoney(round2(l.financed - pending))}</span><span>${l.paidCount}/${l.installments} cuotas (${pct}%)</span></div>
             <div style="font-size:11px;font-weight:800;text-transform:uppercase;letter-spacing:.4px;color:var(--text-muted);margin:12px 0 6px">Cuotas (${movs.length})</div>
             ${movs.slice(0, 20).map(p => `
                 <div class="dv2-mov-line">
@@ -2426,7 +2872,6 @@ const DineroApp = (function () {
         if (payBtn) {
             payBtn.onclick = () => {
                 payLoanInstallment(l.id);
-                App.notifyModuleChange && App.notifyModuleChange('mi-dinero', { reason: 'loan-paid', loanId: l.id });
                 closeModal();
             };
         }
@@ -2485,12 +2930,12 @@ const DineroApp = (function () {
                 </div>
             </div>
 
-            ${subcatEditorHTML(g || { subcategories: [] })}
+            ${subcatEditorHTML(g || { subcategories: [] }, false)}
             `,
             `${g && !isTripFund ? '<button class="dv2-danger-link" id="dv2GDel">Eliminar</button>' : ''}<button class="btn btn-secondary" id="dv2GCancel">Cancelar</button><button class="btn btn-primary" id="dv2GSave"><i class="fas fa-save"></i> Guardar</button>`
         );
         bindEmojiPicker(body, 'dv2GEmoji');
-        bindSubcatEditor(body);
+        bindSubcatEditor(body, false);
 
         const gTgl = body.querySelector('#dv2GInclBudget');
         const gWrap = body.querySelector('#dv2GBudgetAmtWrap');
@@ -2733,12 +3178,12 @@ const DineroApp = (function () {
                 </div>
             </div>
 
-            ${subcatEditorHTML(r || { subcategories: [] })}
+            ${subcatEditorHTML(r || { subcategories: [] }, false)}
             `,
             `${r ? '<button class="dv2-danger-link" id="dv2RDel">Eliminar</button>' : ''}<button class="btn btn-secondary" id="dv2RCancel">Cancelar</button><button class="btn btn-primary" id="dv2RSave"><i class="fas fa-save"></i> Guardar</button>`
         );
         bindEmojiPicker(body, 'dv2REmoji');
-        bindSubcatEditor(body);
+        bindSubcatEditor(body, false);
 
         let active = r ? r.active : true;
         body.querySelector('#dv2RActive').addEventListener('click', (e) => {
@@ -2874,33 +3319,147 @@ const DineroApp = (function () {
         }
     }
 
-    /* --- MOVEMENT MODAL --- */
-    function openMovementModal(editId) {
+    /* --- MOVEMENT MODAL ENRIQUECIDO (Fase 5: Ajuste, Ingreso, Gasto, Traspaso) --- */
+    function openMovementModal(editId, preset) {
         const mv = editId ? data.movements.find(x => x.id === editId) : null;
-        const types = [
-            ['out', 'Salida (gasto)'], ['in', 'Entrada (ingreso)'],
-            ['transfer-out', 'Transferencia (salida)'], ['transfer-in', 'Transferencia (entrada)']
-        ].map(([v, l]) => ({ v, l }));
-        const accOpts = getAccounts().map(a => ({ v: a.id, l: a.name }));
+        const accounts = getAccounts();
+        const accOpts = accounts.map(a => ({ v: a.id, l: a.name }));
+
+        const initialMode = (() => {
+            if (!mv) return (preset && preset.mode) || 'out';
+            if (mv.type === 'adjustment') return 'adjustment';
+            if (mv.type === 'in') return 'in';
+            if (String(mv.type || '').startsWith('transfer')) return 'transfer';
+            return 'out';
+        })();
+
+        const defaultAccId = mv
+            ? (mv.accountId || (accOpts[0] || {}).v || '')
+            : ((preset && preset.accountId) || (viewFilters.accountId !== 'all' ? viewFilters.accountId : (accOpts[0] || {}).v || ''));
+
+        const peerAccIdFromMv = mv && mv.link && mv.link.peerAccountId ? mv.link.peerAccountId : '';
+        const defaultToAccId = peerAccIdFromMv
+            || (accounts.find(a => a.id !== defaultAccId) || accounts[0] || {}).id
+            || '';
+
+        const modes = [
+            { v: 'adjustment', label: '⚖️ Ajuste de saldo' },
+            { v: 'in', label: '💰 Ingreso' },
+            { v: 'out', label: '💸 Gasto' },
+            { v: 'transfer', label: '🔁 Traspaso entre cuentas' }
+        ];
 
         const body = openModal(
-            `<span class="dv2-badge" style="background:#64748b">${mv ? '✏️' : '↕️'}</span> ${mv ? 'Editar movimiento' : 'Nuevo movimiento'}`,
+            `<span class="dv2-badge" style="background:#64748b">${mv ? '✏️' : '🏦'}</span> ${mv ? 'Editar movimiento bancario' : 'Nuevo movimiento bancario'}`,
             '#64748b',
             `
-            ${f('fm1', 'Concepto', inp('dv2MConcept', { value: mv ? mv.concept : '' }))}
-            <div class="dv2-row2">
-                ${f('fm2', 'Importe', inp('dv2MAmt', { type: 'number', step: '0.01', min: '0', value: mv ? Math.abs(mv.amount) : '' }))}
-                ${f('fm2b', 'Divisa', sel('dv2MCur', [{ v: 'EUR', l: '€ Euro' }, { v: 'USD', l: '$ Dólar' }], mv && mv.currency ? mv.currency : 'EUR'))}
+            <div class="dv2-field">
+                <label>Tipo de movimiento</label>
+                <div class="dv2-mode-grid" id="dv2MModes">
+                    ${modes.map(m => `<button type="button" class="dv2-mode-btn ${m.v === initialMode ? 'sel' : ''}" data-mmode="${m.v}">${m.label}</button>`).join('')}
+                </div>
             </div>
+
+            <!-- Bloques dinámicos según modo -->
+            <div id="dv2MSingleAccWrap">
+                ${f('fm5', 'Cuenta bancaria', sel('dv2MAcc', accOpts, defaultAccId))}
+            </div>
+
+            <div id="dv2MTransferWrap" style="display:none;">
+                <div class="dv2-row2">
+                    ${f('fmFrom', 'Cuenta origen', sel('dv2MFromAcc', accOpts, defaultAccId))}
+                    ${f('fmTo', 'Cuenta destino', sel('dv2MToAcc', accOpts, defaultToAccId))}
+                </div>
+            </div>
+
+            <div id="dv2MAdjWrap" style="display:none;">
+                <div class="dv2-info-box">
+                    <span style="color:var(--text-muted);font-weight:700;">Saldo registrado actual:</span>
+                    <strong id="dv2MCurrentBal">0,00 €</strong>
+                </div>
+                ${f('fmRealBal', 'Saldo real actual en el banco (€)', inp('dv2MRealBal', { type: 'number', step: '0.01', placeholder: 'Ej. 1420.50' }))}
+                <div class="dv2-info-box">
+                    <span style="color:var(--text-muted);font-weight:700;">Diferencia (asiento de ajuste):</span>
+                    <strong id="dv2MAdjDiff">0,00 €</strong>
+                </div>
+            </div>
+
+            <div id="dv2MAmountWrap">
+                <div class="dv2-row2">
+                    ${f('fm2', 'Importe', inp('dv2MAmt', { type: 'number', step: '0.01', min: '0', value: mv ? Math.abs(mv.amount) : '' }))}
+                    ${f('fm2b', 'Divisa', sel('dv2MCur', [{ v: 'EUR', l: '€ Euro' }, { v: 'USD', l: '$ Dólar' }], mv && mv.currency ? mv.currency : 'EUR'))}
+                </div>
+            </div>
+
             <div class="dv2-row2">
+                ${f('fm1', 'Concepto', inp('dv2MConcept', { value: mv ? mv.concept : '', placeholder: 'Opcional en ajuste/traspaso' }))}
                 ${f('fm3', 'Fecha', inp('dv2MDate', { type: 'date', value: mv ? mv.date : todayISO() }))}
-                ${f('fm4', 'Tipo', sel('dv2MType', types, mv ? mv.type : 'out'))}
-            </div>
-            ${f('fm5', 'Cuenta', sel('dv2MAcc', accOpts, mv ? mv.accountId : (accOpts[0] || {}).v))}`,
+            </div>`,
             `${mv ? '<button class="dv2-danger-link" id="dv2MDelete">Eliminar</button>' : ''}
              <button class="btn btn-secondary" id="dv2MCancel">Cancelar</button>
              <button class="btn btn-primary" id="dv2MSave"><i class="fas fa-save"></i> Guardar</button>`
         );
+
+        let currentMode = initialMode;
+        const singleAccWrap = body.querySelector('#dv2MSingleAccWrap');
+        const transferWrap = body.querySelector('#dv2MTransferWrap');
+        const adjWrap = body.querySelector('#dv2MAdjWrap');
+        const amountWrap = body.querySelector('#dv2MAmountWrap');
+        const accSelect = body.querySelector('#dv2MAcc');
+        const realBalInput = body.querySelector('#dv2MRealBal');
+        const curBalEl = body.querySelector('#dv2MCurrentBal');
+        const adjDiffEl = body.querySelector('#dv2MAdjDiff');
+
+        function updateAdjPreview() {
+            const acc = accounts.find(a => a.id === accSelect.value);
+            const currentBal = round2(Number(acc ? acc.balance : 0));
+            curBalEl.textContent = fmtMoney(currentBal);
+            const rawReal = parseFloat(realBalInput.value);
+            if (isNaN(rawReal)) {
+                adjDiffEl.textContent = '0,00 €';
+                adjDiffEl.style.color = 'var(--text-muted)';
+                return;
+            }
+            const diff = round2(rawReal - currentBal);
+            adjDiffEl.textContent = (diff >= 0 ? '+' : '−') + fmtMoney(Math.abs(diff));
+            adjDiffEl.style.color = diff > 0 ? 'var(--success)' : diff < 0 ? 'var(--danger)' : 'var(--text-muted)';
+        }
+
+        function applyModeUI() {
+            body.querySelectorAll('[data-mmode]').forEach(btn => {
+                btn.classList.toggle('sel', btn.dataset.mmode === currentMode);
+            });
+            singleAccWrap.style.display = (currentMode === 'transfer') ? 'none' : 'block';
+            transferWrap.style.display = (currentMode === 'transfer') ? 'block' : 'none';
+            adjWrap.style.display = (currentMode === 'adjustment') ? 'block' : 'none';
+            amountWrap.style.display = (currentMode === 'adjustment') ? 'none' : 'block';
+            if (currentMode === 'adjustment') {
+                const acc = accounts.find(a => a.id === accSelect.value);
+                if (acc && realBalInput.value === '') {
+                    realBalInput.value = mv && mv.type === 'adjustment'
+                        ? round2(Number(acc.balance || 0))
+                        : round2(Number(acc.balance || 0));
+                }
+                updateAdjPreview();
+            }
+        }
+
+        body.querySelector('#dv2MModes').addEventListener('click', (e) => {
+            const btn = e.target.closest('[data-mmode]');
+            if (!btn) return;
+            currentMode = btn.dataset.mmode;
+            applyModeUI();
+        });
+        accSelect.addEventListener('change', () => {
+            const acc = accounts.find(a => a.id === accSelect.value);
+            if (acc && currentMode === 'adjustment') {
+                realBalInput.value = round2(Number(acc.balance || 0));
+            }
+            updateAdjPreview();
+        });
+        realBalInput.addEventListener('input', updateAdjPreview);
+        applyModeUI();
+
         body.parentElement.querySelector('#dv2MCancel').onclick = closeModal;
 
         if (mv) {
@@ -2908,6 +3467,15 @@ const DineroApp = (function () {
                 confirmDelete('¿Eliminar este movimiento?', () => {
                     const acc = getAccounts().find(a => a.id === mv.accountId);
                     if (acc) acc.balance = round2(Number(acc.balance || 0) - mv.amount);
+                    /* Si es un traspaso vinculado entre dos cuentas, revertir también el asiento gemelo */
+                    if (mv.link && mv.link.kind === 'transfer' && mv.link.id) {
+                        const peerMv = data.movements.find(x => x.id !== mv.id && x.link && x.link.kind === 'transfer' && x.link.id === mv.link.id);
+                        if (peerMv) {
+                            const peerAcc = getAccounts().find(a => a.id === peerMv.accountId);
+                            if (peerAcc) peerAcc.balance = round2(Number(peerAcc.balance || 0) - peerMv.amount);
+                            data.movements = data.movements.filter(x => x.id !== peerMv.id);
+                        }
+                    }
                     data.movements = data.movements.filter(x => x.id !== mv.id);
                     App.saveData();
                     saveData();
@@ -2918,34 +3486,171 @@ const DineroApp = (function () {
         }
 
         body.parentElement.querySelector('#dv2MSave').onclick = () => {
-            const concept = body.querySelector('#dv2MConcept').value.trim();
+            const date = body.querySelector('#dv2MDate').value || todayISO();
+            const rawConcept = body.querySelector('#dv2MConcept').value.trim();
+
+            /* MODO 1: Ajuste de saldo */
+            if (currentMode === 'adjustment') {
+                const accountId = accSelect.value;
+                const acc = accounts.find(a => a.id === accountId);
+                if (!acc) { toast('Selecciona una cuenta', 'error'); return; }
+                const realBal = round2(parseFloat(realBalInput.value));
+                if (isNaN(realBal)) { toast('Introduce el saldo real actual del banco', 'error'); return; }
+
+                if (mv) {
+                    const oldAcc = accounts.find(a => a.id === mv.accountId);
+                    if (oldAcc) oldAcc.balance = round2(Number(oldAcc.balance || 0) - mv.amount);
+                }
+
+                const baseBalance = round2(Number(acc.balance || 0));
+                const diff = round2(realBal - baseBalance);
+                if (Math.abs(diff) < 0.005 && !mv) {
+                    toast('El saldo real coincide con el registrado (sin diferencia)', 'info');
+                    closeModal();
+                    return;
+                }
+
+                const concept = rawConcept || `Ajuste de saldo (${acc.name})`;
+                acc.balance = realBal;
+
+                if (mv) {
+                    Object.assign(mv, {
+                        concept,
+                        amount: diff,
+                        date,
+                        type: 'adjustment',
+                        accountId: acc.id,
+                        module: 'Cuentas',
+                        category: 'Ajuste de saldo',
+                        link: { kind: 'adjustment', id: mv.id }
+                    });
+                } else {
+                    const mvId = uid('mv');
+                    data.movements.unshift({
+                        id: mvId,
+                        concept,
+                        amount: diff,
+                        date,
+                        type: 'adjustment',
+                        accountId: acc.id,
+                        module: 'Cuentas',
+                        category: 'Ajuste de saldo',
+                        link: { kind: 'adjustment', id: mvId }
+                    });
+                }
+                App.saveData();
+                saveData('account-adjusted');
+                closeModal();
+                renderAll();
+                toast(`Saldo de ${acc.name} ajustado (${diff >= 0 ? '+' : '−'}${fmtMoney(Math.abs(diff))})`);
+                return;
+            }
+
+            /* MODO 4: Traspaso entre cuentas */
+            if (currentMode === 'transfer') {
+                const fromAccId = body.querySelector('#dv2MFromAcc').value;
+                const toAccId = body.querySelector('#dv2MToAcc').value;
+                const rawAmount = round2(parseFloat(body.querySelector('#dv2MAmt').value));
+                if (!fromAccId || !toAccId || fromAccId === toAccId) {
+                    toast('Selecciona cuentas origen y destino distintas', 'error');
+                    return;
+                }
+                if (isNaN(rawAmount) || rawAmount <= 0) {
+                    toast('Introduce un importe válido', 'error');
+                    return;
+                }
+                const fromAcc = accounts.find(a => a.id === fromAccId);
+                const toAcc = accounts.find(a => a.id === toAccId);
+                if (!fromAcc || !toAcc) { toast('Cuentas no válidas', 'error'); return; }
+
+                if (mv) {
+                    const oldAcc = accounts.find(a => a.id === mv.accountId);
+                    if (oldAcc) oldAcc.balance = round2(Number(oldAcc.balance || 0) - mv.amount);
+                    if (mv.link && mv.link.kind === 'transfer' && mv.link.id) {
+                        const peerMv = data.movements.find(x => x.id !== mv.id && x.link && x.link.kind === 'transfer' && x.link.id === mv.link.id);
+                        if (peerMv) {
+                            const peerAcc = accounts.find(a => a.id === peerMv.accountId);
+                            if (peerAcc) peerAcc.balance = round2(Number(peerAcc.balance || 0) - peerMv.amount);
+                            data.movements = data.movements.filter(x => x.id !== peerMv.id);
+                        }
+                    }
+                    data.movements = data.movements.filter(x => x.id !== mv.id);
+                }
+
+                const concept = rawConcept || `Traspaso: ${fromAcc.name} → ${toAcc.name}`;
+                const transferId = uid('tr');
+
+                fromAcc.balance = round2(Number(fromAcc.balance || 0) - rawAmount);
+                toAcc.balance = round2(Number(toAcc.balance || 0) + rawAmount);
+
+                data.movements.unshift({
+                    id: uid('mv'),
+                    concept,
+                    amount: rawAmount,
+                    type: 'transfer-in',
+                    date,
+                    accountId: toAcc.id,
+                    module: 'Cuentas',
+                    category: 'Traspaso',
+                    link: { kind: 'transfer', id: transferId, peerAccountId: fromAcc.id }
+                });
+                data.movements.unshift({
+                    id: uid('mv'),
+                    concept,
+                    amount: -rawAmount,
+                    type: 'transfer-out',
+                    date,
+                    accountId: fromAcc.id,
+                    module: 'Cuentas',
+                    category: 'Traspaso',
+                    link: { kind: 'transfer', id: transferId, peerAccountId: toAcc.id }
+                });
+
+                App.saveData();
+                saveData('account-transfer');
+                closeModal();
+                renderAll();
+                toast(`Traspaso de ${fmtMoney(rawAmount)} registrado`);
+                return;
+            }
+
+            /* MODOS 2 y 3: Ingreso ('in') o Gasto ('out') */
+            const concept = rawConcept;
             const rawAmount = round2(parseFloat(body.querySelector('#dv2MAmt').value));
-            const type = body.querySelector('#dv2MType').value;
-            const accountId = body.querySelector('#dv2MAcc').value;
+            const type = currentMode;
+            const accountId = accSelect.value;
+            const currency = body.querySelector('#dv2MCur').value;
             if (!concept || isNaN(rawAmount) || rawAmount <= 0) { toast('Datos incompletos', 'error'); return; }
-            const amount = type === 'in' || type === 'transfer-in' ? rawAmount : -rawAmount;
+            const eurAmount = currency === 'USD' ? round2(rawAmount / eurUsdRate) : rawAmount;
+            const amount = type === 'in' ? eurAmount : -eurAmount;
 
             if (mv) {
                 const oldAcc = getAccounts().find(a => a.id === mv.accountId);
                 if (oldAcc) oldAcc.balance = round2(Number(oldAcc.balance || 0) - mv.amount);
                 Object.assign(mv, {
-                    concept, amount, date: body.querySelector('#dv2MDate').value,
-                    type, accountId, currency: body.querySelector('#dv2MCur').value
+                    concept, amount, date,
+                    type, accountId, currency,
+                    module: mv.module || 'Cuentas'
                 });
+                if (currency === 'USD') mv.eurEquivalent = eurAmount;
+                else delete mv.eurEquivalent;
             } else {
-                data.movements.unshift({
+                const newMv = {
                     id: uid('mv'), concept, amount, type,
-                    date: body.querySelector('#dv2MDate').value, accountId,
-                    currency: body.querySelector('#dv2MCur').value
-                });
+                    date, accountId,
+                    module: 'Cuentas',
+                    currency
+                };
+                if (currency === 'USD') newMv.eurEquivalent = eurAmount;
+                data.movements.unshift(newMv);
             }
 
             const newAcc = getAccounts().find(a => a.id === accountId);
-            if (newAcc && ['in', 'out', 'transfer-in', 'transfer-out'].includes(type)) {
+            if (newAcc && ['in', 'out'].includes(type)) {
                 newAcc.balance = round2(Number(newAcc.balance || 0) + amount);
             }
             App.saveData();
-            saveData();
+            saveData('account-movement');
             closeModal();
             renderAll();
             toast('Movimiento guardado');
@@ -2979,18 +3684,26 @@ const DineroApp = (function () {
     }
 
     /* =========================================================
-       LISTENER DE CAMBIOS ENTRE MÓDULOS
+       LISTENER DE CAMBIOS ENTRE MÓDULOS (Fase 1)
        ========================================================= */
     let _dineroBound = false;
+    let _lastHandledEvent = null;
     function bindModuleChange() {
         if (_dineroBound) return;
-        document.addEventListener('app:module-changed', (e) => {
+        const handler = (e) => {
+            if (!e || e === _lastHandledEvent) return;
+            _lastHandledEvent = e;
             const src = e.detail && e.detail.source;
             if (!src || src === 'mi-dinero') return;
+            if (e.detail && e.detail.reloadFromStorage) {
+                data = loadData();
+            }
             if (containerEl && containerEl.isConnected) {
                 try { renderAll(); } catch (err) {}
             }
-        });
+        };
+        document.addEventListener('app:module-changed', handler);
+        window.addEventListener('app:module-changed', handler);
         _dineroBound = true;
     }
 
@@ -3058,13 +3771,16 @@ const DineroApp = (function () {
         if (savingsAmt > 0) {
             const savingsAcc = getAccounts().find(a => a.id === 'acc-tr') || getAccounts().find(a => a.type === 'inversion');
             if (savingsAcc && accId) {
+                const trId = uid('tr');
                 registerMovement({
                     date, concept: `${concept} → Ahorro`, amount: -savingsAmt,
-                    type: 'transfer-out', accountId: accId, module: 'Ingresos', category: 'Ahorro'
+                    type: 'transfer-out', accountId: accId, module: 'Ingresos', category: 'Ahorro',
+                    link: { kind: 'transfer', id: trId, peerAccountId: savingsAcc.id }
                 });
                 registerMovement({
                     date, concept: `${concept} → Ahorro`, amount: savingsAmt,
-                    type: 'transfer-in', accountId: savingsAcc.id, module: 'Ingresos', category: 'Ahorro'
+                    type: 'transfer-in', accountId: savingsAcc.id, module: 'Ingresos', category: 'Ahorro',
+                    link: { kind: 'transfer', id: trId, peerAccountId: accId }
                 });
             }
         }
@@ -3082,28 +3798,81 @@ const DineroApp = (function () {
         return { income: mv, savings: savingsAmt, trips: tripsAmt, personal: round2(total - savingsAmt - tripsAmt) };
     }
 
-    function registerExternalIncome(payload) {
-        const amt = Math.abs(Number(payload.amount) || 0);
+    /* Fase 3 & Checklist: Registro idempotente de nóminas e ingresos personales */
+    function registerIncomeMovement(payload) {
+        const p = payload || {};
+        const amt = round2(Math.abs(Number(p.amount) || 0));
         if (!amt) return null;
-        const link = payload.link || null;
-        if (link && link.kind && link.id) {
-            const exists = data.movements.find(m => m.link && m.link.kind === link.kind && m.link.id === link.id);
-            if (exists) return exists;
+        const link = p.link || null;
+
+        if (link) {
+            if (link.dedupeKey) {
+                const exists = data.movements.find(m => m.link && m.link.dedupeKey === link.dedupeKey);
+                if (exists) return exists;
+            }
+            if (link.id) {
+                const exists = data.movements.find(m =>
+                    m.link && m.link.id === link.id && (!link.kind || m.link.kind === link.kind)
+                );
+                if (exists) return exists;
+            }
         }
-        const accId = payload.accountId || (getAccounts()[0] || {}).id;
+
+        const accId = p.accountId || (getAccounts()[0] || {}).id || null;
+        const date = p.date || todayISO();
+        const concept = p.concept || 'Ingreso';
+        const effectiveLink = link || { kind: 'income', id: uid('inc') };
+
         const mv = {
-            id: uid('mv'), date: payload.date || todayISO(),
-            concept: payload.concept || 'Ingreso', amount: amt, type: 'in',
-            accountId: accId, module: payload.module || 'Ingresos',
-            category: payload.category || '', link
+            id: uid('mv'),
+            date,
+            concept,
+            amount: amt,
+            type: 'in',
+            accountId: accId,
+            module: p.module || 'Ingresos',
+            category: p.category || 'Nóminas y Extras',
+            subcategory: p.subcategory || '',
+            link: effectiveLink
         };
         data.movements.unshift(mv);
+
         const acc = getAccounts().find(a => a.id === accId);
-        if (acc) acc.balance = round2(Number(acc.balance || 0) + amt);
+        if (acc) {
+            acc.balance = round2(Number(acc.balance || 0) + amt);
+        }
+
+        /* Abono opcional a Wallets / Mini-Wallets asociado al ingreso (idempotente) */
+        const allocations = Array.isArray(p.walletAllocations)
+            ? p.walletAllocations
+            : (p.walletId ? [{ walletId: p.walletId, amount: amt, subcategory: p.subcategory || '', concept }] : []);
+
+        allocations.forEach(alloc => {
+            const w = data.wallets.find(x => x.id === alloc.walletId);
+            const allocAmt = round2(Math.abs(Number(alloc.amount) || 0));
+            if (!w || !allocAmt) return;
+            const wmId = uid('wm');
+            w.movements.push({
+                id: wmId,
+                date,
+                concept: alloc.concept || concept,
+                amount: allocAmt,
+                type: 'in',
+                subcategory: alloc.subcategory || ''
+            });
+        });
+
         App.saveData();
-        saveData();
+        saveData('income-movement-registered');
         renderAll();
         return mv;
+    }
+
+    function registerExternalIncome(payload) {
+        return registerIncomeMovement({
+            ...payload,
+            module: (payload && payload.module) || 'Ingresos'
+        });
     }
 
     function registerExternalExpense(payload) {
@@ -3118,8 +3887,8 @@ const DineroApp = (function () {
         const mv = {
             id: uid('mv'), date: payload.date || todayISO(),
             concept: payload.concept || 'Gasto', amount: -amt, type: 'out',
-            accountId: accId, module: payload.module || 'Gastos',
-            category: payload.category || '', link
+            accountId: accId, module: payload.module || 'Presupuesto',
+            category: payload.category || '', subcategory: payload.subcategory || '', link
         };
         data.movements.unshift(mv);
         const acc = getAccounts().find(a => a.id === accId);
@@ -3159,6 +3928,7 @@ const DineroApp = (function () {
 
     return {
         render, init, onThemeChange,
+        getDefaultDineroData,
         reloadFromStorage: () => {
             data = loadData();
             try { checkAndResetWalletsForNewMonth(); } catch (e) {}
@@ -3173,13 +3943,13 @@ const DineroApp = (function () {
         /* Fase 2 · API */
         getState: () => clone(data),
 
-        /* Fase 5 · Integración con Presupuesto Común */
+        /* Fase 5 · Integración con Presupuesto Común (incluye Mini-Wallets) */
         getBudgetItems: () => {
             const items = [];
             const mk = currentMonthKey();
             const accIndex = buildAccountIndex();
 
-            data.debts.filter(d => d.includeInBudget && d.returned < d.total).forEach(d => {
+            data.debts.filter(d => d.includeInBudget === true && d.returned < d.total).forEach(d => {
                 const acc = resolveAccount(d, accIndex);
                 items.push({
                     id: d.id, type: 'debt', name: d.name, icon: d.emoji,
@@ -3190,18 +3960,41 @@ const DineroApp = (function () {
                 });
             });
 
-            data.wallets.filter(w => w.includeInBudget).forEach(w => {
+            data.wallets.filter(w => w.includeInBudget === true).forEach(w => {
                 const acc = resolveAccount(w, accIndex);
+                const subs = (w.subcategories || []).map(sub => {
+                    const subAcc = resolveSubAccount(w, sub, accIndex);
+                    return {
+                        id: sub.id,
+                        name: sub.name,
+                        icon: sub.icon || '·',
+                        budgetAmount: subWalletBudget(sub, mk),
+                        spentAmount: subWalletSpent(w, sub, mk),
+                        balance: subWalletBalance(w, sub),
+                        accountId: subAcc ? subAcc.id : null,
+                        accountName: subAcc ? subAcc.name : '',
+                        includeInBudget: sub.includeInBudget !== false
+                    };
+                });
+                const totalBudget = subs.length > 0
+                    ? round2(subs.reduce((s, sc) => s + sc.budgetAmount, 0))
+                    : getEffectiveAmount(w, mk);
+                const totalSpent = subs.length > 0
+                    ? round2(subs.reduce((s, sc) => s + sc.spentAmount, 0))
+                    : walletSpentThisMonth(w, mk);
                 items.push({
                     id: w.id, type: 'wallet', name: w.name, icon: w.emoji,
-                    budgetAmount: getEffectiveAmount(w, mk),
-                    spentAmount: round2((w.movements || []).filter(m => m.type === 'out' && String(m.date).startsWith(mk)).reduce((s, m) => s + Number(m.amount || 0), 0)),
+                    budgetAmount: totalBudget,
+                    spentAmount: totalSpent,
+                    balance: walletBalance(w),
                     accountId: acc ? acc.id : w.accountId,
+                    accountName: acc ? acc.name : (w.accountName || ''),
+                    subcategories: subs,
                     includeInBudget: true
                 });
             });
 
-            data.loans.filter(l => l.includeInBudget && l.paidCount < l.installments).forEach(l => {
+            data.loans.filter(l => l.includeInBudget === true && l.paidCount < l.installments).forEach(l => {
                 const acc = resolveAccount(l, accIndex);
                 items.push({
                     id: l.id, type: 'loan', name: l.name, icon: l.emoji,
@@ -3213,7 +4006,7 @@ const DineroApp = (function () {
                 });
             });
 
-            data.goals.filter(g => g.includeInBudget && (g.target == null || g.saved < g.target)).forEach(g => {
+            data.goals.filter(g => g.includeInBudget === true && (g.target == null || g.target === 0 || g.saved < g.target)).forEach(g => {
                 const acc = resolveAccount(g, accIndex);
                 items.push({
                     id: g.id, type: 'goal', name: g.name, icon: g.emoji,
@@ -3224,7 +4017,7 @@ const DineroApp = (function () {
                 });
             });
 
-            data.recurring.filter(r => r.active && r.includeInBudget).forEach(r => {
+            data.recurring.filter(r => r.active && r.includeInBudget === true).forEach(r => {
                 const acc = resolveAccount(r, accIndex);
                 items.push({
                     id: r.id, type: 'recurring', name: r.name, icon: r.emoji,
@@ -3239,6 +4032,7 @@ const DineroApp = (function () {
             return items;
         },
 
+        /* Fase 2 & Checklist: Edición de presupuesto en Wallets padre o Mini-Wallets */
         updateBudgetItemAmount: (id, type, amount, period) => {
             const amt = round2(Math.abs(Number(amount) || 0));
             const collectionMap = {
@@ -3248,30 +4042,44 @@ const DineroApp = (function () {
                 goal: data.goals,
                 recurring: data.recurring
             };
-            const list = collectionMap[type] || [];
-            let target = list.find(x => x.id === id);
-            if (!target) {
+            const collectionsToSearch = collectionMap[type]
+                ? [collectionMap[type]]
+                : [data.wallets, data.debts, data.loans, data.goals, data.recurring];
+
+            let target = null;
+            let parent = null;
+
+            for (const list of collectionsToSearch) {
+                const direct = list.find(x => x.id === id);
+                if (direct) {
+                    target = direct;
+                    break;
+                }
                 for (const candidate of list) {
                     const sub = (candidate.subcategories || []).find(s => s.id === id);
                     if (sub) {
                         target = sub;
+                        parent = candidate;
                         break;
                     }
                 }
+                if (target) break;
             }
             if (!target) return;
+
             const mk = period || currentMonthKey();
             setVersionBudget(target, mk, amt);
-            if (target !== list.find(x => x.id === target.id)) {
-                const parent = list.find(p => (p.subcategories || []).some(s => s.id === target.id));
-                if (parent) recalcParentBudget(parent);
+            if (parent) {
+                recalcParentBudget(parent, mk);
             }
             saveData('budget-item-updated');
             renderAll();
         },
 
-        payBudgetItem: (id, type, amount, subcategory) => {
+        /* Fase 3 & Checklist: Pago / tick de presupuesto trazable */
+        payBudgetItem: (id, type, amount, subcategory, date) => {
             const amt = round2(Math.abs(Number(amount) || 0));
+            const actionDate = date || todayISO();
             const collectionMap = {
                 debt: data.debts,
                 loan: data.loans,
@@ -3281,6 +4089,7 @@ const DineroApp = (function () {
             };
             const list = collectionMap[type] || [];
             let targetItem = list.find(x => x.id === id);
+            let subObj = null;
             let resolvedSubcat = subcategory || '';
 
             /* Si se recibe el ID de una subcategoría desde Presupuesto Común, resolver su padre */
@@ -3289,10 +4098,16 @@ const DineroApp = (function () {
                     const sub = (candidate.subcategories || []).find(s => s.id === id);
                     if (sub) {
                         targetItem = candidate;
+                        subObj = sub;
                         resolvedSubcat = sub.name || resolvedSubcat;
                         break;
                     }
                 }
+            } else if (resolvedSubcat && Array.isArray(targetItem.subcategories)) {
+                subObj = targetItem.subcategories.find(s =>
+                    s.id === resolvedSubcat || String(s.name || '').trim().toLowerCase() === String(resolvedSubcat).trim().toLowerCase()
+                ) || null;
+                if (subObj) resolvedSubcat = subObj.name;
             }
             if (!targetItem) return;
             const targetId = targetItem.id;
@@ -3301,11 +4116,11 @@ const DineroApp = (function () {
                 const d = targetItem;
                 d.returned = round2(d.returned + amt);
                 d.history = d.history || [];
-                d.history.push({ id: uid('dh'), date: todayISO(), amount: amt, note: resolvedSubcat ? `Pago (${resolvedSubcat})` : 'Pago desde Presupuesto' });
+                d.history.push({ id: uid('dh'), date: actionDate, amount: amt, note: resolvedSubcat ? `Pago (${resolvedSubcat})` : 'Pago desde Presupuesto' });
                 const acc = resolveAccount(d);
                 if (acc) {
                     registerMovement({
-                        date: todayISO(), concept: `Deuda: ${d.name}${resolvedSubcat ? ' · ' + resolvedSubcat : ''}`,
+                        date: actionDate, concept: `Deuda: ${d.name}${resolvedSubcat ? ' · ' + resolvedSubcat : ''}`,
                         amount: d.kind === 'pay' ? -amt : amt,
                         type: d.kind === 'pay' ? 'out' : 'in',
                         accountId: acc.id, module: 'Deudas', category: d.name, subcategory: resolvedSubcat,
@@ -3319,14 +4134,14 @@ const DineroApp = (function () {
                 const w = targetItem;
                 const wmId = uid('wm');
                 w.movements.push({
-                    id: wmId, date: todayISO(),
+                    id: wmId, date: actionDate,
                     concept: resolvedSubcat ? `Aportación (${resolvedSubcat})` : 'Aportación desde Presupuesto',
                     amount: amt, type: 'in', subcategory: resolvedSubcat
                 });
-                const acc = resolveAccount(w);
+                const acc = subObj ? resolveSubAccount(w, subObj) : resolveAccount(w);
                 if (acc) {
                     registerMovement({
-                        date: todayISO(), concept: `Monedero: ${w.name}${resolvedSubcat ? ' · ' + resolvedSubcat : ''}`,
+                        date: actionDate, concept: `Monedero: ${w.name}${resolvedSubcat ? ' · ' + resolvedSubcat : ''}`,
                         amount: -amt, type: 'out', accountId: acc.id,
                         module: 'Wallets', category: w.name, subcategory: resolvedSubcat,
                         link: { kind: 'wallet', id: w.id, wmId }
@@ -3336,11 +4151,11 @@ const DineroApp = (function () {
                 const g = targetItem;
                 g.saved = round2(g.saved + amt);
                 g.contributions = g.contributions || [];
-                g.contributions.push({ id: uid('gc'), date: todayISO(), amount: amt, note: resolvedSubcat });
+                g.contributions.push({ id: uid('gc'), date: actionDate, amount: amt, note: resolvedSubcat });
                 const acc = resolveAccount(g);
                 if (acc) {
                     registerMovement({
-                        date: todayISO(), concept: `Objetivo: ${g.name}${resolvedSubcat ? ' · ' + resolvedSubcat : ''}`,
+                        date: actionDate, concept: `Objetivo: ${g.name}${resolvedSubcat ? ' · ' + resolvedSubcat : ''}`,
                         amount: -amt, type: 'out', accountId: acc.id,
                         module: 'Objetivos', category: g.name, subcategory: resolvedSubcat,
                         link: { kind: 'goal', id: g.id }
@@ -3350,11 +4165,11 @@ const DineroApp = (function () {
                 const r = targetItem;
                 if (r && r.active) {
                     r.history = r.history || [];
-                    r.history.push({ id: uid('rh'), date: todayISO(), amount: amt, note: resolvedSubcat ? `Pago (${resolvedSubcat})` : 'Pago desde Presupuesto' });
+                    r.history.push({ id: uid('rh'), date: actionDate, amount: amt, note: resolvedSubcat ? `Pago (${resolvedSubcat})` : 'Pago desde Presupuesto' });
                     const acc = resolveAccount(r);
                     if (acc) {
                         registerMovement({
-                            date: todayISO(), concept: `${r.name}${resolvedSubcat ? ' · ' + resolvedSubcat : ''}`,
+                            date: actionDate, concept: `${r.name}${resolvedSubcat ? ' · ' + resolvedSubcat : ''}`,
                             amount: -amt, type: 'out', accountId: acc.id,
                             module: 'Recurrentes', category: r.name, subcategory: resolvedSubcat,
                             link: { kind: 'recurring', id: r.id }
@@ -3366,7 +4181,7 @@ const DineroApp = (function () {
                             : r.period === 'semiannual' ? 182
                             : r.period === 'annual' ? 365 : 30;
                         let nd = r.nextDate;
-                        while (nd <= todayISO()) nd = addDays(nd, stepDays);
+                        while (nd <= actionDate) nd = addDays(nd, stepDays);
                         r.nextDate = nd;
                     }
                 }
@@ -3376,6 +4191,7 @@ const DineroApp = (function () {
             renderAll();
         },
 
+        registerIncomeMovement,
         registerExternalIncome,
         registerExternalExpense,
         getTripCommitments: () => data.commitments.filter(c => c.tripId && !c.executed),
@@ -3395,12 +4211,14 @@ const DineroApp = (function () {
             horizon: data.settings.horizonDays
         }),
         resetDemo: () => {
-            data = clone(DEFAULT_MOCK);
+            data = getDefaultDineroData();
             saveData();
             renderAll();
         },
 
         /* Modales públicos para Presupuesto */
+        openAccountEditor,
+        openMovementModal,
         openWalletModal,
         openWalletDetailModal,
         openDebtModal,
@@ -3412,29 +4230,54 @@ const DineroApp = (function () {
         openRecurringModal,
         openRecurringDetailModal,
 
+        /* Fase 2 & Fase 3: Registro trazable de movimientos en Wallets / Mini-Wallets y Cuadre Groceries */
         addWalletMovement: (walletId, amount, type, concept, date, subcategory) => {
             const w = data.wallets.find(x => x.id === walletId);
             if (!w) return;
+            const rawAmt = round2(Number(amount) || 0);
+            const absAmt = Math.abs(rawAmt);
+            if (!absAmt) return;
+
+            const subs = w.subcategories || [];
+            const subObj = subcategory
+                ? subs.find(s => s.id === subcategory || String(s.name || '').trim().toLowerCase() === String(subcategory).trim().toLowerCase())
+                : null;
+            const resolvedSubName = subObj ? subObj.name : (subcategory || '');
+            const subAcc = subObj ? resolveSubAccount(w, subObj) : resolveAccount(w);
+            const effectiveAccId = subAcc ? subAcc.id : w.accountId;
+
+            const wmType = type === 'adjustment'
+                ? (rawAmt >= 0 ? 'in' : 'out')
+                : (type === 'in' ? 'in' : 'out');
+            const signedAmt = type === 'adjustment'
+                ? rawAmt
+                : (wmType === 'out' ? -absAmt : absAmt);
+
             const wmId = uid('wm');
             const wm = {
                 id: wmId,
                 date: date || todayISO(),
-                concept,
-                amount,
-                type,
-                subcategory: subcategory || ''
+                concept: concept || 'Movimiento',
+                amount: absAmt,
+                type: wmType,
+                subcategory: resolvedSubName
             };
             w.movements.push(wm);
+
+            const formattedConcept = (!concept || /ajuste\s+groceries/i.test(concept))
+                ? (concept || `Ajuste ${w.name}`)
+                : (concept.startsWith(w.name) ? concept : `${w.name}${resolvedSubName ? ' · ' + resolvedSubName : ''}: ${concept}`);
+
             const mv = {
                 id: uid('mv'),
                 date: date || todayISO(),
-                concept,
-                amount: type === 'out' ? -amount : amount,
-                type,
-                accountId: w.accountId,
+                concept: formattedConcept,
+                amount: signedAmt,
+                type: type === 'adjustment' ? 'adjustment' : wmType,
+                accountId: effectiveAccId,
                 module: 'Wallets',
                 category: w.name,
-                subcategory: subcategory || '',
+                subcategory: resolvedSubName,
                 link: { kind: 'wallet', id: w.id, wmId }
             };
             data.movements.unshift(mv);
@@ -3450,7 +4293,8 @@ if (window.App) {
     App.getDineroData = () => DineroApp.getState();
     App.getBudgetItems = () => window.DineroApp.getBudgetItems();
     App.updateBudgetItemAmount = (id, type, amt, period) => window.DineroApp.updateBudgetItemAmount(id, type, amt, period);
-    App.payBudgetItem = (id, type, amt, subcategory) => window.DineroApp.payBudgetItem(id, type, amt, subcategory);
+    App.payBudgetItem = (id, type, amt, subcategory, date) => window.DineroApp.payBudgetItem(id, type, amt, subcategory, date);
     App.addWalletMovement = (walletId, amount, type, concept, date, subcategory) => window.DineroApp.addWalletMovement(walletId, amount, type, concept, date, subcategory);
+    App.registerIncomeMovement = (payload) => window.DineroApp.registerIncomeMovement(payload);
 }
 window.DineroApp = DineroApp;
