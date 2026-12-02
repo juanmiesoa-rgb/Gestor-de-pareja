@@ -164,6 +164,8 @@ const DineroApp = (function () {
     let containerEl = null;
 
     function getAccounts() {
+        if (!window.App) return [];
+        if (!App.data) App.data = {};
         if (!App.data.accounts) App.data.accounts = [];
         return App.data.accounts;
     }
@@ -374,7 +376,7 @@ const DineroApp = (function () {
             });
         });
 
-        (App.data.expenses || []).filter(e => (e.status === 'previsto' || e.status === 'pendiente') && e.date >= today).forEach(e => {
+        ((window.App && App.data && App.data.expenses) || []).filter(e => (e.status === 'previsto' || e.status === 'pendiente') && e.date >= today).forEach(e => {
             list.push({
                 id: e.id, name: e.concept, amount: e.amount,
                 dueDate: e.date,
@@ -695,7 +697,9 @@ const DineroApp = (function () {
        ========================================================= */
     function render(container) {
         App.injectStylesheet('dinero-v2-styles', moduleCSS());
-        containerEl = container;
+        if (container) containerEl = container;
+        const target = container || containerEl;
+        if (!target) return;
 
         const accountOptions = getAccounts().map(a => {
             const active = viewFilters.accountId === a.id;
@@ -712,7 +716,7 @@ const DineroApp = (function () {
             `<button class="dv2-filter-pill ${viewFilters.budgetStatus === o.v ? 'sel' : ''}" data-budget-filter="${o.v}">${o.l}</button>`
         ).join('');
 
-        container.innerHTML = `
+        target.innerHTML = `
             <div class="dv2-global-filters" id="dv2GlobalFilters">
                 <span class="dv2-global-filters-label">Cuenta:</span>
                 <button class="dv2-filter-pill ${viewFilters.accountId === 'all' ? 'sel' : ''}" data-account-filter="all">Todas</button>
@@ -1201,21 +1205,24 @@ const DineroApp = (function () {
         }
 
         /* Delegación en todo el contenedor: cubre barra superior + tarjetas KPI dinámicas */
-        containerEl.addEventListener('click', (e) => {
-            const accBtn = e.target.closest('[data-account-filter]');
-            if (accBtn) {
-                e.stopPropagation();
-                viewFilters.accountId = accBtn.dataset.accountFilter;
-                renderAll();
-                return;
-            }
-            const budBtn = e.target.closest('[data-budget-filter]');
-            if (budBtn) {
-                e.stopPropagation();
-                viewFilters.budgetStatus = budBtn.dataset.budgetFilter;
-                renderAll();
-            }
-        });
+        if (containerEl && !containerEl.dataset.dv2Bound) {
+            containerEl.dataset.dv2Bound = '1';
+            containerEl.addEventListener('click', (e) => {
+                const accBtn = e.target.closest('[data-account-filter]');
+                if (accBtn) {
+                    e.stopPropagation();
+                    viewFilters.accountId = accBtn.dataset.accountFilter;
+                    renderAll();
+                    return;
+                }
+                const budBtn = e.target.closest('[data-budget-filter]');
+                if (budBtn) {
+                    e.stopPropagation();
+                    viewFilters.budgetStatus = budBtn.dataset.budgetFilter;
+                    renderAll();
+                }
+            });
+        }
 
         const left = containerEl.querySelector('#dv2Left');
         const right = containerEl.querySelector('#dv2Right');
@@ -2238,8 +2245,9 @@ const DineroApp = (function () {
     /* --- LOAN MODAL --- */
     function openLoanModal(editId) {
         const l = editId ? data.loans.find(x => x.id === editId) : null;
-        const accNames = getAccounts().map(a => ({ v: a.name, l: a.name }));
-        const currentAccName = l ? getAccountName(l) : ((accNames[0] || {}).v || '');
+        const accNames = [{ v: '', l: '— Sin cuenta —' }].concat(getAccounts().map(a => ({ v: a.name, l: a.name })));
+        const matchedLoanAcc = l ? resolveAccount(l) : null;
+        const currentAccName = matchedLoanAcc ? matchedLoanAcc.name : (l && l.accountName ? l.accountName : '');
 
         const body = openModal(
             `<span class="dv2-badge" style="background:#8b5cf6">${l ? renderIcon(l.emoji, 16) : '🏦'}</span> ${l ? 'Editar préstamo' : 'Nuevo préstamo'}`,
@@ -2624,8 +2632,9 @@ const DineroApp = (function () {
             ['weekly', 'Semanal'], ['monthly', 'Mensual'], ['quarterly', 'Trimestral'],
             ['semiannual', 'Semestral'], ['annual', 'Anual']
         ].map(([v, l]) => ({ v, l }));
-        const accNames = getAccounts().map(a => ({ v: a.name, l: `${a.icon || '🏦'} ${a.name}` }));
-        const currentAccName = r ? getAccountName(r) : ((accNames[0] || {}).v || '');
+        const accNames = [{ v: '', l: '— Sin cuenta —' }].concat(getAccounts().map(a => ({ v: a.name, l: `${a.icon || '🏦'} ${a.name}` })));
+        const matchedRecAcc = r ? resolveAccount(r) : null;
+        const currentAccName = matchedRecAcc ? matchedRecAcc.name : (r && r.accountName ? r.accountName : '');
 
         const body = openModal(
             `<span class="dv2-badge" style="background:#0ea5e9">${r ? renderIcon(r.emoji, 16) : '🔁'}</span> ${r ? 'Editar pago recurrente' : 'Nuevo pago recurrente'}`,
