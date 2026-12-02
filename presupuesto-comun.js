@@ -151,6 +151,20 @@ const BudgetApp = (function () {
         return round2(Number(w.balance || 0));
     }
 
+    /** Saldo real de una subcategoría (mini-wallet) dentro de un wallet */
+    function subWalletRealBalance(parentWallet, sub) {
+        if (!parentWallet || !sub) return 0;
+        const subName = String(sub.name || '').trim().toLowerCase();
+        if (!subName) return 0;
+        return round2((parentWallet.movements || [])
+            .filter(m => {
+                if (m.subcategory && String(m.subcategory).trim().toLowerCase() === subName) return true;
+                const txt = String(m.note || m.concept || '').toLowerCase();
+                return txt.includes(`(${subName})`);
+            })
+            .reduce((s, m) => s + (m.type === 'out' ? -Number(m.amount || 0) : Number(m.amount || 0)), 0));
+    }
+
     /** Gastos reales del mes para un item padre */
     function spentFor(type, item, mk) {
         mk = mk || currentPeriod;
@@ -205,7 +219,11 @@ const BudgetApp = (function () {
         if (type === 'wallet') {
             return round2((parentItem.movements || [])
                 .filter(m => String(m.date || '').startsWith(mk) && matchesSub(m))
-                .reduce((s, m) => s + Number(m.amount || 0), 0));
+                .reduce((s, m) => {
+                    if (m.type === 'out') return s + Number(m.amount || 0);
+                    if (isWalletBalanceRefund(m)) return s - Number(m.amount || 0);
+                    return s;
+                }, 0));
         }
         if (type === 'recurring') {
             return round2((parentItem.history || [])
@@ -245,16 +263,34 @@ const BudgetApp = (function () {
             }));
 
         const wallets = (d.wallets || [])
-            .filter(w => effectiveBudget(w, mk) > 0 || w.includeInBudget)
-            .map(w => ({
-                id: w.id, type: 'wallet',
-                icon: w.emoji, name: w.name,
-                budget: effectiveBudget(w, mk),
-                spent: spentFor('wallet', w, mk),
-                realBalance: walletRealBalance(w),
-                subcats: w.subcategories || [],
-                raw: w
-            }));
+            .filter(w => {
+                const subs = Array.isArray(w.subcategories) ? w.subcategories : [];
+                const subSum = subs.reduce((s, sc) => s + effectiveBudget(sc, mk), 0);
+                return effectiveBudget(w, mk) > 0 || subSum > 0 || w.includeInBudget;
+            })
+            .map(w => {
+                const subs = Array.isArray(w.subcategories) ? w.subcategories : [];
+                const hasSubs = subs.length > 0;
+                const budget = hasSubs
+                    ? round2(subs.reduce((s, sc) => s + effectiveBudget(sc, mk), 0))
+                    : effectiveBudget(w, mk);
+                const spent = hasSubs
+                    ? round2(subs.reduce((s, sc) => s + spentForSubcat('wallet', w, sc, mk), 0))
+                    : spentFor('wallet', w, mk);
+                const realBalance = hasSubs
+                    ? round2(subs.reduce((s, sc) => s + subWalletRealBalance(w, sc), 0))
+                    : walletRealBalance(w);
+
+                return {
+                    id: w.id, type: 'wallet',
+                    icon: w.emoji, name: w.name,
+                    budget,
+                    spent,
+                    realBalance,
+                    subcats: subs,
+                    raw: w
+                };
+            });
 
         const loans = (d.loans || [])
             .filter(l => l.includeInBudget && (l.paidCount || 0) < (l.installments || 0))
@@ -268,7 +304,7 @@ const BudgetApp = (function () {
             }));
 
         const goals = (d.goals || [])
-            .filter(g => g.includeInBudget && (g.target == null || g.saved < g.target))
+            .filter(g => g.includeInBudget && (g.target == null || g.target === 0 || g.saved < g.target))
             .map(g => ({
                 id: g.id, type: 'goal',
                 icon: g.emoji, name: g.name,
@@ -276,7 +312,8 @@ const BudgetApp = (function () {
                 spent: spentFor('goal', g, mk),
                 subcats: g.subcategories || [],
                 raw: g
-            }));
+            }))
+            .filter(g => g.budget > 0 || g.spent > 0);
 
         const debts = (d.debts || [])
             .filter(x => x.includeInBudget && Number(x.returned || 0) < Number(x.total || 0))
@@ -423,6 +460,99 @@ const BudgetApp = (function () {
         breakdown.availableAfterPending = round2(balance - breakdown.totalPendingAll);
 
         return breakdown;
+    }
+
+    /** Extrae el día del mes (1..31) de vencimiento/cobro de un ítem para ordenar la cascada */
+    function extractDueDay(type, raw, mk) {
+        if (!raw) return 99;
+        const iso = type === 'debt' ? raw.dueDate : raw.nextDate;
+        if (!iso) return 99;
+        const clean = String(iso).slice(0, 10);
+        const parts = clean.split('-').map(Number);
+        if (parts.length === 3 && parts[2] >= 1 && parts[2] <= 31) {
+            return parts[2];
+        }
+        return 99;
+    }
+
+    /**
+     * Cascada de Liquidez por Fecha (Waterfall Allocation):
+     * Para cada tarjeta/cuenta, descuenta primero los Wallets reservados en ella
+     * y reparte el saldo real restante por orden cronológico del mes entre los
+     * compromisos pendientes (préstamos, recurrentes, deudas y objetivos).
+     */
+    function computeWaterfallAvailability(mk) {
+        mk = mk || currentPeriod;
+        const rows = getMoneyRows(mk);
+        const map = new Map();
+        const accounts = getAccounts();
+        const typePriority = { loan: 1, recurring: 2, debt: 3, goal: 4 };
+
+        const allCommitments = []
+            .concat(rows.recurring, rows.loans, rows.debts, rows.goals);
+
+        /* Primero marcar los ya pagados del mes o sin cuenta asociada */
+        allCommitments.forEach(r => {
+            const pending = round2(Math.max(0, r.budget - r.spent));
+            const acc = resolveItemAccount(r.raw);
+            if (pending <= 0.005) {
+                map.set(`${r.type}::${r.id}`, {
+                    status: 'paid', available: 0, pending: 0, shortfall: 0,
+                    dueDay: extractDueDay(r.type, r.raw, mk),
+                    accountName: acc ? acc.name : null
+                });
+            } else if (!acc) {
+                map.set(`${r.type}::${r.id}`, {
+                    status: 'unassigned', available: pending, pending, shortfall: 0,
+                    dueDay: extractDueDay(r.type, r.raw, mk),
+                    accountName: null
+                });
+            }
+        });
+
+        /* Para cada cuenta/tarjeta, repartir saldo disponible en cascada por fecha */
+        accounts.forEach(acc => {
+            const bd = getAccountBreakdown(acc.id, mk);
+            const walletsReserve = round2(bd.totalOtherWalletsReserved + bd.groceriesPending);
+            let remainingPool = round2(bd.balance - walletsReserve);
+
+            const accItems = allCommitments
+                .filter(r => {
+                    const pending = round2(Math.max(0, r.budget - r.spent));
+                    if (pending <= 0.005) return false;
+                    const itemAcc = resolveItemAccount(r.raw);
+                    return itemAcc && itemAcc.id === acc.id;
+                })
+                .map(r => ({
+                    row: r,
+                    pending: round2(Math.max(0, r.budget - r.spent)),
+                    dueDay: extractDueDay(r.type, r.raw, mk),
+                    prio: typePriority[r.type] || 9
+                }))
+                .sort((a, b) => (a.dueDay - b.dueDay) || (a.prio - b.prio));
+
+            accItems.forEach(item => {
+                const covered = round2(Math.min(item.pending, Math.max(0, remainingPool)));
+                const shortfall = round2(Math.max(0, item.pending - covered));
+                remainingPool = round2(remainingPool - covered);
+
+                let status = 'covered';
+                if (shortfall > 0.005) {
+                    status = covered > 0.005 ? 'partial' : 'uncovered';
+                }
+
+                map.set(`${item.row.type}::${item.row.id}`, {
+                    status,
+                    available: covered,
+                    pending: item.pending,
+                    shortfall,
+                    dueDay: item.dueDay,
+                    accountName: acc.name
+                });
+            });
+        });
+
+        return map;
     }
 
     function accountsPanelHtml() {
@@ -814,34 +944,52 @@ const BudgetApp = (function () {
        RENDER · TABLAS DINERO (Con ticks en padre y subcategorías)
        ========================================================= */
     function renderMoneyTable(config) {
-        const { icon, title, accent, rows, headerAction } = config;
+        const { icon, title, accent, rows, headerAction, waterfallMap } = config;
         if ((!rows || !rows.length) && !headerAction) return '';
         const totalBudget = round2((rows || []).reduce((s, r) => s + r.budget, 0));
         const totalSpent = round2((rows || []).reduce((s, r) => s + r.spent, 0));
+        const wfMap = waterfallMap || computeWaterfallAvailability(currentPeriod);
 
         const rowsHtml = (rows || []).map(r => {
             const pct = r.budget > 0 ? Math.min(100, Math.round(r.spent / r.budget * 100)) : (r.spent > 0 ? 100 : 0);
             const done = r.budget > 0 && r.spent >= r.budget - 0.005;
 
-            /* Disponible / Pendiente según naturaleza de la entidad */
-            let avail = 0;
+            /* Disponible: en Wallets es el saldo real del monedero; en el resto aplica la Cascada de Liquidez */
+            let availHtml = '';
             let availTitle = '';
             if (r.type === 'wallet') {
-                avail = round2(r.realBalance != null ? r.realBalance : walletRealBalance(r.raw));
+                const avail = round2(r.realBalance != null ? r.realBalance : walletRealBalance(r.raw));
                 const monthRem = round2(r.budget - r.spent);
+                const cls = avail < 0 ? 'pc-neg' : (avail > 0 ? 'pc-pos' : '');
                 availTitle = `Saldo real en wallet: ${fmt(avail)} · Restante presupuesto mes: ${fmt(monthRem)}`;
-            } else if (r.type === 'debt') {
-                avail = Math.max(0, round2(Number(r.raw.total || 0) - Number(r.raw.returned || 0)));
-                availTitle = 'Deuda pendiente total';
-            } else if (r.type === 'loan') {
-                avail = round2((Number(r.raw.installments || 0) - Number(r.raw.paidCount || 0)) * Number(r.raw.installmentAmount || 0));
-                availTitle = 'Capital pendiente del préstamo';
-            } else if (r.type === 'goal') {
-                avail = r.raw.target != null ? Math.max(0, round2(Number(r.raw.target) - Number(r.raw.saved || 0))) : round2(r.budget - r.spent);
-                availTitle = 'Pendiente para completar objetivo';
+                availHtml = `<td class="pc-td-num ${cls}" title="${esc(availTitle)}">${fmt(avail)}</td>`;
             } else {
-                avail = round2(r.budget - r.spent);
-                availTitle = 'Pendiente del presupuesto del mes';
+                const wf = wfMap.get(`${r.type}::${r.id}`);
+                if (!wf || wf.status === 'paid') {
+                    availTitle = 'Pagado este mes';
+                    availHtml = `<td class="pc-td-num" style="color:var(--text-muted);" title="${esc(availTitle)}">${fmt(0)}</td>`;
+                } else if (wf.status === 'unassigned') {
+                    availTitle = 'Sin cuenta vinculada (pendiente del mes)';
+                    availHtml = `<td class="pc-td-num" title="${esc(availTitle)}">${fmt(wf.available)}</td>`;
+                } else if (wf.status === 'covered') {
+                    const dayTxt = wf.dueDay < 99 ? ` · día ${wf.dueDay}` : '';
+                    availTitle = `Cubierto en ${wf.accountName}${dayTxt}`;
+                    availHtml = `<td class="pc-td-num pc-pos" title="${esc(availTitle)}">${fmt(wf.available)}</td>`;
+                } else if (wf.status === 'partial') {
+                    const dayTxt = wf.dueDay < 99 ? ` (día ${wf.dueDay})` : '';
+                    availTitle = `Cobertura parcial en ${wf.accountName}${dayTxt}: cubre ${fmt(wf.available)} de ${fmt(wf.pending)}`;
+                    availHtml = `<td class="pc-td-num pc-warn" title="${esc(availTitle)}">
+                        <div>${fmt(wf.available)}</div>
+                        <div style="font-size:10px;line-height:1.1;opacity:0.9;">faltan ${fmt(wf.shortfall)}</div>
+                    </td>`;
+                } else {
+                    const dayTxt = wf.dueDay < 99 ? ` (día ${wf.dueDay})` : '';
+                    availTitle = `Sin saldo en ${wf.accountName}${dayTxt} para cubrir ${fmt(wf.pending)}`;
+                    availHtml = `<td class="pc-td-num pc-neg" title="${esc(availTitle)}">
+                        <div>${fmt(0)}</div>
+                        <div style="font-size:10px;line-height:1.1;opacity:0.9;">faltan ${fmt(wf.shortfall)}</div>
+                    </td>`;
+                }
             }
 
             const hasSubcats = (r.subcats || []).length > 0;
@@ -862,7 +1010,7 @@ const BudgetApp = (function () {
                 </td>
                 <td class="pc-td-num"><span class="pc-cell-edit" data-mbudget="${r.type}::${r.id}" title="Editar presupuesto del mes">${r.budget > 0 ? fmt(r.budget) : '—'}</span></td>
                 <td class="pc-td-num"><span class="pc-cell-edit" data-mspent="${r.type}::${r.id}" title="Registrar o ver gastos reales">${fmt(r.spent)}</span></td>
-                <td class="pc-td-num ${avail < 0 ? 'pc-neg' : (avail > 0 ? 'pc-pos' : '')}" title="${esc(availTitle)}">${fmt(avail)}</td>
+                ${availHtml}
                 <td class="pc-td-num" style="width:40px;text-align:center;" title="${esc(accTitle)}">${renderIcon(accIcon, 16)}</td>
             </tr>`;
 
@@ -872,7 +1020,12 @@ const BudgetApp = (function () {
                     const subSpent = spentForSubcat(r.type, r.raw, sub, currentPeriod);
                     const subPct = subBudget > 0 ? Math.min(100, Math.round((subSpent / subBudget) * 100)) : (subSpent > 0 ? 100 : 0);
                     const subDone = subBudget > 0 && subSpent >= subBudget - 0.005;
-                    const subAvail = round2(subBudget - subSpent);
+                    const subAvail = r.type === 'wallet'
+                        ? subWalletRealBalance(r.raw, sub)
+                        : round2(subBudget - subSpent);
+                    const subAcc = resolveItemAccount(sub) || acc;
+                    const subAccIcon = subAcc ? (subAcc.icon || '🏦') : '';
+                    const subAccTitle = subAcc ? `Cuenta: ${subAcc.name}` : '';
 
                     html += `<tr class="pc-row-sub" data-parent="${r.type}-${r.id}" style="--cat-accent:${accent};display:none">
                         <td class="pc-td-cat">
@@ -887,7 +1040,7 @@ const BudgetApp = (function () {
                         <td class="pc-td-num"><span class="pc-cell-edit" data-mbudget="${r.type}::${sub.id}" title="Editar presupuesto de subcategoría">${subBudget > 0 ? fmt(subBudget) : '—'}</span></td>
                         <td class="pc-td-num"><span class="pc-cell-edit" data-mspent="${r.type}::${r.id}::${sub.id}" title="Registrar o ver gastos reales de subcategoría">${fmt(subSpent)}</span></td>
                         <td class="pc-td-num ${subAvail < 0 ? 'pc-neg' : (subAvail > 0 ? 'pc-pos' : '')}">${fmt(subAvail)}</td>
-                        <td class="pc-td-num"></td>
+                        <td class="pc-td-num" style="width:40px;text-align:center;" title="${esc(subAccTitle)}">${renderIcon(subAccIcon, 14)}</td>
                     </tr>`;
                 });
             }
@@ -926,17 +1079,18 @@ const BudgetApp = (function () {
 
     function budgetTablesHtml() {
         const rows = getMoneyRows();
+        const wfMap = computeWaterfallAvailability(currentPeriod);
         const extraWallets = getUnbudgetedWallets(currentPeriod);
         const addWalletBtn = extraWallets.length > 0
             ? `<button class="btn btn-ghost btn-sm" onclick="BudgetApp.openAddWalletToBudgetModal()" style="padding:2px 8px;font-size:11px;border:1px dashed var(--border);" title="Asignar presupuesto este mes a otro wallet">＋ Wallet</button>`
             : '';
 
         const parts = [
-            renderMoneyTable({ icon: '🔄', title: 'Gastos recurrentes', accent: '#0ea5e9', rows: rows.recurring }),
-            renderMoneyTable({ icon: '👛', title: 'Wallets',             accent: '#f59e0b', rows: rows.wallets, headerAction: addWalletBtn }),
-            renderMoneyTable({ icon: '🏦', title: 'Préstamos',           accent: '#8b5cf6', rows: rows.loans }),
-            renderMoneyTable({ icon: '🎯', title: 'Objetivos de ahorro', accent: '#10b981', rows: rows.goals }),
-            renderMoneyTable({ icon: '🔄', title: 'Deudas',              accent: '#ef4444', rows: rows.debts })
+            renderMoneyTable({ icon: '🔄', title: 'Gastos recurrentes', accent: '#0ea5e9', rows: rows.recurring, waterfallMap: wfMap }),
+            renderMoneyTable({ icon: '👛', title: 'Wallets',             accent: '#f59e0b', rows: rows.wallets, headerAction: addWalletBtn, waterfallMap: wfMap }),
+            renderMoneyTable({ icon: '🏦', title: 'Préstamos',           accent: '#8b5cf6', rows: rows.loans, waterfallMap: wfMap }),
+            renderMoneyTable({ icon: '🎯', title: 'Objetivos de ahorro', accent: '#10b981', rows: rows.goals, waterfallMap: wfMap }),
+            renderMoneyTable({ icon: '🔄', title: 'Deudas',              accent: '#ef4444', rows: rows.debts, waterfallMap: wfMap })
         ].filter(Boolean);
 
         if (!parts.length) {
@@ -1438,7 +1592,7 @@ const BudgetApp = (function () {
                     : rawConcept;
 
                 if (window.App && typeof App.addWalletMovement === 'function') {
-                    App.addWalletMovement(parentRaw.id, amount, movType, finalConcept, dateVal);
+                    App.addWalletMovement(parentRaw.id, amount, movType, finalConcept, dateVal, chosenSubName || '');
                     if (window.App && App.showToast) App.showToast(`Movimiento guardado (${fmt(amount)})`, 'success');
                     setTimeout(() => { render(); openEntityDetailModal(type, parentId, subId, false); }, 60);
                 }
