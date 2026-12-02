@@ -142,6 +142,15 @@ const BudgetApp = (function () {
         return c.includes('ajuste groceries') || c.includes('ajuste de saldo') || c.includes('devolución compra');
     }
 
+    /** Saldo real acumulado en un wallet (aportaciones - gastos) */
+    function walletRealBalance(w) {
+        if (!w) return 0;
+        if (Array.isArray(w.movements) && w.movements.length > 0) {
+            return round2(w.movements.reduce((s, m) => s + (m.type === 'out' ? -Number(m.amount || 0) : Number(m.amount || 0)), 0));
+        }
+        return round2(Number(w.balance || 0));
+    }
+
     /** Gastos reales del mes para un item padre */
     function spentFor(type, item, mk) {
         mk = mk || currentPeriod;
@@ -236,12 +245,13 @@ const BudgetApp = (function () {
             }));
 
         const wallets = (d.wallets || [])
-            .filter(w => w.includeInBudget)
+            .filter(w => effectiveBudget(w, mk) > 0 || w.includeInBudget)
             .map(w => ({
                 id: w.id, type: 'wallet',
                 icon: w.emoji, name: w.name,
                 budget: effectiveBudget(w, mk),
                 spent: spentFor('wallet', w, mk),
+                realBalance: walletRealBalance(w),
                 subcats: w.subcategories || [],
                 raw: w
             }));
@@ -804,27 +814,34 @@ const BudgetApp = (function () {
        RENDER · TABLAS DINERO (Con ticks en padre y subcategorías)
        ========================================================= */
     function renderMoneyTable(config) {
-        const { icon, title, accent, rows } = config;
-        if (!rows || !rows.length) return '';
-        const totalBudget = round2(rows.reduce((s, r) => s + r.budget, 0));
-        const totalSpent = round2(rows.reduce((s, r) => s + r.spent, 0));
+        const { icon, title, accent, rows, headerAction } = config;
+        if ((!rows || !rows.length) && !headerAction) return '';
+        const totalBudget = round2((rows || []).reduce((s, r) => s + r.budget, 0));
+        const totalSpent = round2((rows || []).reduce((s, r) => s + r.spent, 0));
 
-        const rowsHtml = rows.map(r => {
+        const rowsHtml = (rows || []).map(r => {
             const pct = r.budget > 0 ? Math.min(100, Math.round(r.spent / r.budget * 100)) : (r.spent > 0 ? 100 : 0);
             const done = r.budget > 0 && r.spent >= r.budget - 0.005;
 
             /* Disponible / Pendiente según naturaleza de la entidad */
             let avail = 0;
+            let availTitle = '';
             if (r.type === 'wallet') {
-                avail = round2(r.budget - r.spent);
+                avail = round2(r.realBalance != null ? r.realBalance : walletRealBalance(r.raw));
+                const monthRem = round2(r.budget - r.spent);
+                availTitle = `Saldo real en wallet: ${fmt(avail)} · Restante presupuesto mes: ${fmt(monthRem)}`;
             } else if (r.type === 'debt') {
                 avail = Math.max(0, round2(Number(r.raw.total || 0) - Number(r.raw.returned || 0)));
+                availTitle = 'Deuda pendiente total';
             } else if (r.type === 'loan') {
                 avail = round2((Number(r.raw.installments || 0) - Number(r.raw.paidCount || 0)) * Number(r.raw.installmentAmount || 0));
+                availTitle = 'Capital pendiente del préstamo';
             } else if (r.type === 'goal') {
                 avail = r.raw.target != null ? Math.max(0, round2(Number(r.raw.target) - Number(r.raw.saved || 0))) : round2(r.budget - r.spent);
+                availTitle = 'Pendiente para completar objetivo';
             } else {
                 avail = round2(r.budget - r.spent);
+                availTitle = 'Pendiente del presupuesto del mes';
             }
 
             const hasSubcats = (r.subcats || []).length > 0;
@@ -838,14 +855,14 @@ const BudgetApp = (function () {
                     <button class="pc-tick-btn ${done ? 'done' : ''}" data-mtick="${r.type}::${r.id}" title="${done ? 'Pagado este mes' : 'Marcar como pagado'}"></button>
                     <div class="pc-title-bar" style="--fill:${pct}%;--fill-col:color-mix(in srgb, ${accent} 30%, transparent);border:none">
                         <span class="pc-title-inner" style="padding:4px 8px;font-size:13px; text-transform:uppercase;">
-                            ${renderIcon(r.icon, 16)} <span class="pc-cat-name" data-mname="${r.type}::${r.id}" style="cursor:pointer;">${esc(r.name)}</span>
+                            ${renderIcon(r.icon, 16)} <span class="pc-cat-name" data-mname="${r.type}::${r.id}" style="cursor:pointer;" title="Abrir detalle y movimientos">${esc(r.name)}</span>
                         </span>
                         <b class="pc-title-pct pc-num">${pct}%</b>
                     </div>
                 </td>
                 <td class="pc-td-num"><span class="pc-cell-edit" data-mbudget="${r.type}::${r.id}" title="Editar presupuesto del mes">${r.budget > 0 ? fmt(r.budget) : '—'}</span></td>
-                <td class="pc-td-num"><span class="pc-cell-edit" data-mspent="${r.type}::${r.id}" title="Ver detalle y movimientos">${fmt(r.spent)}</span></td>
-                <td class="pc-td-num ${avail < 0 ? 'pc-neg' : (avail > 0 ? 'pc-pos' : '')}">${fmt(avail)}</td>
+                <td class="pc-td-num"><span class="pc-cell-edit" data-mspent="${r.type}::${r.id}" title="Registrar o ver gastos reales">${fmt(r.spent)}</span></td>
+                <td class="pc-td-num ${avail < 0 ? 'pc-neg' : (avail > 0 ? 'pc-pos' : '')}" title="${esc(availTitle)}">${fmt(avail)}</td>
                 <td class="pc-td-num" style="width:40px;text-align:center;" title="${esc(accTitle)}">${renderIcon(accIcon, 16)}</td>
             </tr>`;
 
@@ -862,13 +879,13 @@ const BudgetApp = (function () {
                             <button class="pc-tick-btn ${subDone ? 'done' : ''}" data-mtick="${r.type}::${sub.id}" title="${subDone ? 'Pagado este mes' : 'Marcar subcategoría como pagada'}"></button>
                             <div class="pc-title-bar" style="--fill:${subPct}%;--fill-col:color-mix(in srgb, ${accent} 20%, transparent);border:none">
                                 <span class="pc-title-inner" style="padding:3px 6px;font-size:12px; text-transform:uppercase;">
-                                    ${renderIcon(sub.icon || '·', 14)} ${esc(sub.name)}
+                                    ${renderIcon(sub.icon || '·', 14)} <span class="pc-cat-name" data-mname="${r.type}::${r.id}::${sub.id}" style="cursor:pointer;" title="Abrir detalle de subcategoría">${esc(sub.name)}</span>
                                 </span>
                                 <b class="pc-title-pct pc-num">${subPct}%</b>
                             </div>
                         </td>
                         <td class="pc-td-num"><span class="pc-cell-edit" data-mbudget="${r.type}::${sub.id}" title="Editar presupuesto de subcategoría">${subBudget > 0 ? fmt(subBudget) : '—'}</span></td>
-                        <td class="pc-td-num"><span class="pc-cell-edit" data-mspent="${r.type}::${r.id}" title="Ver movimientos">${fmt(subSpent)}</span></td>
+                        <td class="pc-td-num"><span class="pc-cell-edit" data-mspent="${r.type}::${r.id}::${sub.id}" title="Registrar o ver gastos reales de subcategoría">${fmt(subSpent)}</span></td>
                         <td class="pc-td-num ${subAvail < 0 ? 'pc-neg' : (subAvail > 0 ? 'pc-pos' : '')}">${fmt(subAvail)}</td>
                         <td class="pc-td-num"></td>
                     </tr>`;
@@ -878,10 +895,13 @@ const BudgetApp = (function () {
         }).join('');
 
         return `<div class="pc-panel pc-money-table-panel" style="--panel-accent:${accent};padding:0;overflow:hidden;margin-bottom:16px">
-            <div class="pc-panel-title" style="margin:0;padding:14px 18px;background:color-mix(in srgb, ${accent} 8%, var(--bg));border-bottom:1px solid var(--border)">
+            <div class="pc-panel-title" style="margin:0;padding:14px 18px;background:color-mix(in srgb, ${accent} 8%, var(--bg));border-bottom:1px solid var(--border);gap:8px;">
                 <span class="pc-dot"></span>
                 <span>${icon} ${title}</span>
-                <span class="pc-badge pc-badge-blue pc-num" style="margin-left:auto">${fmt(totalSpent)} / ${fmt(totalBudget)}</span>
+                <div style="margin-left:auto;display:flex;align-items:center;gap:8px;">
+                    ${headerAction || ''}
+                    <span class="pc-badge pc-badge-blue pc-num">${fmt(totalSpent)} / ${fmt(totalBudget)}</span>
+                </div>
             </div>
             <div class="pc-table-wrap" style="border:none;box-shadow:none;border-radius:0">
                 <table class="pc-table pc-table-compact">
@@ -892,17 +912,28 @@ const BudgetApp = (function () {
                         <th class="pc-th-num">DISPONIBLE</th>
                         <th class="pc-th-num" style="width:40px;"></th>
                     </tr></thead>
-                    <tbody>${rowsHtml}</tbody>
+                    <tbody>${rowsHtml || '<tr><td colspan="5" style="text-align:center;color:var(--text-muted);padding:14px;font-size:12px;">Sin elementos presupuestados este mes</td></tr>'}</tbody>
                 </table>
             </div>
         </div>`;
     }
 
+    function getUnbudgetedWallets(mk) {
+        const d = getDinero();
+        if (!d || !Array.isArray(d.wallets)) return [];
+        return d.wallets.filter(w => effectiveBudget(w, mk) <= 0 && !w.includeInBudget);
+    }
+
     function budgetTablesHtml() {
         const rows = getMoneyRows();
+        const extraWallets = getUnbudgetedWallets(currentPeriod);
+        const addWalletBtn = extraWallets.length > 0
+            ? `<button class="btn btn-ghost btn-sm" onclick="BudgetApp.openAddWalletToBudgetModal()" style="padding:2px 8px;font-size:11px;border:1px dashed var(--border);" title="Asignar presupuesto este mes a otro wallet">＋ Wallet</button>`
+            : '';
+
         const parts = [
             renderMoneyTable({ icon: '🔄', title: 'Gastos recurrentes', accent: '#0ea5e9', rows: rows.recurring }),
-            renderMoneyTable({ icon: '👛', title: 'Wallets',             accent: '#f59e0b', rows: rows.wallets }),
+            renderMoneyTable({ icon: '👛', title: 'Wallets',             accent: '#f59e0b', rows: rows.wallets, headerAction: addWalletBtn }),
             renderMoneyTable({ icon: '🏦', title: 'Préstamos',           accent: '#8b5cf6', rows: rows.loans }),
             renderMoneyTable({ icon: '🎯', title: 'Objetivos de ahorro', accent: '#10b981', rows: rows.goals }),
             renderMoneyTable({ icon: '🔄', title: 'Deudas',              accent: '#ef4444', rows: rows.debts })
@@ -991,15 +1022,15 @@ const BudgetApp = (function () {
                 const sp = e.target.closest('[data-mspent]');
                 if (sp) {
                     e.stopPropagation();
-                    const [t, id] = sp.dataset.mspent.split('::');
-                    openMoneySpentModal(t, id);
+                    const [t, id, subId] = sp.dataset.mspent.split('::');
+                    openMoneySpentModal(t, id, subId || null);
                     return;
                 }
                 const nm = e.target.closest('[data-mname]');
                 if (nm) {
                     e.stopPropagation();
-                    const [t, id] = nm.dataset.mname.split('::');
-                    openMoneyModal(t, id);
+                    const [t, id, subId] = nm.dataset.mname.split('::');
+                    openMoneyModal(t, id, subId || null);
                     return;
                 }
                 const exp = e.target.closest('[data-expand]');
@@ -1095,23 +1126,339 @@ const BudgetApp = (function () {
         inp.addEventListener('keydown', e => { if (e.key === 'Enter') save(); });
     }
 
-    function openMoneyModal(type, id) {
-        if (!window.DineroApp) return;
-        if (type === 'wallet' && window.DineroApp.openWalletModal) window.DineroApp.openWalletModal(id);
-        else if (type === 'debt' && window.DineroApp.openDebtModal) window.DineroApp.openDebtModal(id);
-        else if (type === 'loan' && window.DineroApp.openLoanModal) window.DineroApp.openLoanModal(id);
-        else if (type === 'goal' && window.DineroApp.openGoalModal) window.DineroApp.openGoalModal(id);
-        else if (type === 'recurring' && window.DineroApp.openRecurringModal) window.DineroApp.openRecurringModal(id);
+    /** Modal rápido para incluir cualquier otro wallet en el presupuesto del mes actual */
+    function openAddWalletToBudgetModal() {
+        const available = getUnbudgetedWallets(currentPeriod);
+        if (!available.length) {
+            if (window.App && App.showToast) App.showToast('Todos los wallets ya están en el presupuesto', 'info');
+            return;
+        }
+        closeModal();
+        const div = document.createElement('div');
+        div.className = 'pc-modal-backdrop show';
+        div.id = 'pcBackdrop';
+        div.innerHTML = `<div class="pc-modal" style="max-width:440px;">
+            <h3>👛 Añadir Wallet al Presupuesto</h3>
+            <div style="font-size:12px;color:var(--text-muted);margin-bottom:12px;">
+                Al escribir un presupuesto para <b>${esc(App.formatPeriod(currentPeriod))}</b>, este wallet entrará en el presupuesto desde este mes en adelante.
+            </div>
+            <div class="pc-field">
+                <label>Wallet</label>
+                <select id="awWalletId" style="width:100%;">
+                    ${available.map(w => `<option value="${esc(w.id)}">${esc(w.name)} (Saldo actual: ${fmt(walletRealBalance(w))})</option>`).join('')}
+                </select>
+            </div>
+            <div class="pc-field">
+                <label>Presupuesto mensual (€)</label>
+                <input id="awBudgetVal" type="number" step="0.01" min="0.01" value="50.00">
+            </div>
+            <div class="pc-modal-actions">
+                <button class="pc-btn pc-btn-ghost" id="awCancel">Cancelar</button>
+                <button class="pc-btn pc-btn-primary" id="awSave">Añadir al mes</button>
+            </div>
+        </div>`;
+        document.body.appendChild(div);
+        div.addEventListener('click', e => { if (e.target === div) closeModal(); });
+
+        const inp = div.querySelector('#awBudgetVal');
+        focusInput(inp);
+        div.querySelector('#awCancel').onclick = closeModal;
+
+        const save = () => {
+            const wid = div.querySelector('#awWalletId').value;
+            const amt = round2(parseFloat(inp.value));
+            if (!wid || isNaN(amt) || amt <= 0) return;
+            if (window.App && typeof App.updateBudgetItemAmount === 'function') {
+                App.updateBudgetItemAmount(wid, 'wallet', amt, currentPeriod);
+            }
+            if (window.App && App.showToast) App.showToast('Wallet añadido al presupuesto del mes', 'success');
+            closeModal();
+            render();
+        };
+        div.querySelector('#awSave').onclick = save;
+        inp.addEventListener('keydown', e => { if (e.key === 'Enter') save(); });
     }
 
-    function openMoneySpentModal(type, id) {
-        if (!window.DineroApp) return;
-        if (type === 'wallet' && window.DineroApp.openWalletDetailModal) window.DineroApp.openWalletDetailModal(id);
-        else if (type === 'debt' && window.DineroApp.openDebtDetailModal) window.DineroApp.openDebtDetailModal(id);
-        else if (type === 'loan' && window.DineroApp.openLoanDetailModal) window.DineroApp.openLoanDetailModal(id);
-        else if (type === 'goal' && window.DineroApp.openGoalDetailModal) window.DineroApp.openGoalDetailModal(id);
-        else if (type === 'recurring' && window.DineroApp.openRecurringDetailModal) window.DineroApp.openRecurringDetailModal(id);
-        else openMoneyModal(type, id);
+    /** Obtiene la lista de movimientos/pagos del mes para el modal unificado */
+    function getMonthEntriesForEntity(type, rawItem, sub, mk) {
+        mk = mk || currentPeriod;
+        if (!rawItem) return [];
+        const subName = sub ? String(sub.name || '').trim().toLowerCase() : null;
+        const matchesSub = (entry) => {
+            if (!subName) return true;
+            if (entry.subcategory && String(entry.subcategory).trim().toLowerCase() === subName) return true;
+            const txt = String(entry.note || entry.concept || '').toLowerCase();
+            return txt.includes(`(${subName})`);
+        };
+
+        let list = [];
+        if (type === 'wallet') {
+            list = (rawItem.movements || [])
+                .filter(m => String(m.date || '').startsWith(mk) && matchesSub(m))
+                .map(m => ({
+                    date: m.date,
+                    concept: m.concept || (m.type === 'in' ? 'Aportación' : 'Gasto'),
+                    amount: Number(m.amount || 0),
+                    sign: m.type === 'in' ? '+' : '−',
+                    cls: m.type === 'in' ? 'pc-pos' : 'pc-neg',
+                    sub: m.subcategory || ''
+                }));
+        } else if (type === 'recurring') {
+            list = (rawItem.history || [])
+                .filter(h => String(h.date || '').startsWith(mk) && matchesSub(h))
+                .map(h => ({
+                    date: h.date,
+                    concept: h.note || h.concept || rawItem.name,
+                    amount: Math.abs(Number(h.amount || 0)),
+                    sign: '−',
+                    cls: 'pc-neg',
+                    sub: h.subcategory || ''
+                }));
+        } else if (type === 'loan') {
+            list = (rawItem.payments || [])
+                .filter(p => String(p.date || '').startsWith(mk))
+                .map(p => ({
+                    date: p.date,
+                    concept: p.note || `Cuota ${rawItem.name}`,
+                    amount: Number(p.amount || 0),
+                    sign: '−',
+                    cls: 'pc-neg',
+                    sub: ''
+                }));
+        } else if (type === 'goal') {
+            list = (rawItem.contributions || [])
+                .filter(c => String(c.date || '').startsWith(mk) && matchesSub(c))
+                .map(c => ({
+                    date: c.date,
+                    concept: c.note || `Aportación ${rawItem.name}`,
+                    amount: Number(c.amount || 0),
+                    sign: '+',
+                    cls: 'pc-pos',
+                    sub: c.subcategory || ''
+                }));
+        } else if (type === 'debt') {
+            list = (rawItem.history || [])
+                .filter(h => String(h.date || '').startsWith(mk) && matchesSub(h))
+                .map(h => ({
+                    date: h.date,
+                    concept: h.note || `Devolución ${rawItem.name}`,
+                    amount: Number(h.amount || 0),
+                    sign: '−',
+                    cls: 'pc-neg',
+                    sub: h.subcategory || ''
+                }));
+        }
+        return list.sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
+    }
+
+    /** Modal operativo unificado (idéntico al de Dinero, sin salir de Presupuesto Común) */
+    function openEntityDetailModal(type, parentId, subId, focusSpent) {
+        const targetId = subId || parentId;
+        const found = findRowOrSubcat(type, targetId, currentPeriod);
+        if (!found) return;
+
+        const parentRaw = found.parent.raw;
+        const sub = found.isSub ? found.sub : null;
+        const acc = resolveItemAccount(parentRaw);
+        const mk = currentPeriod;
+
+        const budget = found.row.budget;
+        const spent = found.row.spent;
+        const pendingMonth = round2(Math.max(0, budget - spent));
+
+        let availLabel = 'Disponible';
+        let availVal = round2(budget - spent);
+        if (type === 'wallet' && !found.isSub) {
+            availLabel = 'Saldo Real Wallet';
+            availVal = walletRealBalance(parentRaw);
+        } else if (type === 'loan') {
+            availLabel = 'Capital Pendiente';
+            availVal = round2((Number(parentRaw.installments || 0) - Number(parentRaw.paidCount || 0)) * Number(parentRaw.installmentAmount || 0));
+        } else if (type === 'goal' && parentRaw.target != null) {
+            availLabel = 'Falta para Meta';
+            availVal = Math.max(0, round2(Number(parentRaw.target) - Number(parentRaw.saved || 0)));
+        } else if (type === 'debt') {
+            availLabel = 'Deuda Pendiente';
+            availVal = Math.max(0, round2(Number(parentRaw.total || 0) - Number(parentRaw.returned || 0)));
+        }
+
+        const entries = getMonthEntriesForEntity(type, parentRaw, sub, mk);
+        const today = localTodayISO();
+        const defaultDate = today.startsWith(mk) ? today : `${mk}-01`;
+        const subcats = Array.isArray(parentRaw.subcategories) ? parentRaw.subcategories : [];
+
+        const titleLabel = found.isSub
+            ? `${found.parent.name} · ${found.row.name}`
+            : found.row.name;
+
+        const typeActionLabel = {
+            wallet: 'Registrar movimiento',
+            recurring: 'Registrar pago real',
+            loan: 'Registrar cuota / pago',
+            goal: 'Registrar aportación',
+            debt: 'Registrar devolución'
+        }[type] || 'Registrar movimiento';
+
+        const subcatSelectorHtml = (type === 'wallet' && subcats.length > 0)
+            ? `<div class="pc-field" style="margin:0;">
+                <label>Subcategoría</label>
+                <select id="emSubcat" style="width:100%;">
+                    <option value="">(General · ${esc(found.parent.name)})</option>
+                    ${subcats.map(s => `<option value="${esc(s.name)}" ${sub && sub.id === s.id ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}
+                </select>
+               </div>`
+            : '';
+
+        const walletTypeHtml = type === 'wallet'
+            ? `<div class="pc-field" style="margin:0;">
+                <label>Tipo</label>
+                <select id="emMovType" style="width:100%;">
+                    <option value="out" selected>💸 Gasto (salida)</option>
+                    <option value="in">💰 Aportación / Ingreso</option>
+                </select>
+               </div>`
+            : '';
+
+        const loanQuickBtn = (type === 'loan' && !found.isSub)
+            ? `<button class="pc-btn pc-btn-primary" id="emPayLoanCuota" style="width:100%;margin-bottom:10px;">✔ Pagar cuota mensual (${fmt(parentRaw.installmentAmount || budget)})</button>`
+            : '';
+
+        const entriesHtml = entries.length
+            ? entries.map(en => `<div style="display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px dashed var(--border-light);font-size:13px;gap:8px;">
+                <div style="min-width:0;">
+                    <div style="font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(en.concept)}</div>
+                    <div style="font-size:11px;color:var(--text-muted);">${App.formatDate(en.date)}${en.sub ? ` · ${esc(en.sub)}` : ''}</div>
+                </div>
+                <b class="${en.cls}" style="flex-shrink:0;">${en.sign}${fmt(en.amount)}</b>
+            </div>`).join('')
+            : `<div class="pc-empty" style="padding:12px;font-size:12px;">Sin movimientos registrados en ${esc(App.formatPeriod(mk))}</div>`;
+
+        closeModal();
+        const div = document.createElement('div');
+        div.className = 'pc-modal-backdrop show';
+        div.id = 'pcBackdrop';
+        div.innerHTML = `<div class="pc-modal" style="max-width:540px;">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:6px;">
+                <h3 style="margin:0;display:flex;align-items:center;gap:8px;">
+                    ${renderIcon(found.row.icon || found.parent.icon, 20)}
+                    <span>${esc(titleLabel)}</span>
+                </h3>
+                ${acc ? `<span style="font-size:11px;padding:3px 8px;border-radius:999px;background:var(--bg);border:1px solid var(--border);color:var(--text-secondary);font-weight:700;">${renderIcon(acc.icon || '🏦', 13)} ${esc(acc.name)}</span>` : ''}
+            </div>
+            <div style="font-size:11.5px;color:var(--text-muted);margin-bottom:12px;">
+                Periodo: <b>${esc(App.formatPeriod(mk))}</b>
+            </div>
+
+            <div class="pc-week-modal-kpis">
+                <div class="pc-wm-kpi" style="cursor:pointer;" id="emEditBudgetKpi" title="Clic para editar presupuesto">
+                    <small>Presupuesto ✏️</small>
+                    <strong>${fmt(budget)}</strong>
+                </div>
+                <div class="pc-wm-kpi">
+                    <small>Gasto Real</small>
+                    <strong class="${spent > budget && budget > 0 ? 'pc-neg' : 'pc-pos'}">${fmt(spent)}</strong>
+                </div>
+                <div class="pc-wm-kpi">
+                    <small>${esc(availLabel)}</small>
+                    <strong class="${availVal < 0 ? 'pc-neg' : 'pc-pos'}">${fmt(availVal)}</strong>
+                </div>
+            </div>
+
+            <div style="background:var(--bg);border:1px solid var(--border);border-radius:10px;padding:12px;margin:12px 0;">
+                <div style="font-weight:700;font-size:12.5px;margin-bottom:10px;color:var(--text-secondary);">➕ ${esc(typeActionLabel)}</div>
+                ${loanQuickBtn}
+                <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px;">
+                    <div class="pc-field" style="margin:0;">
+                        <label>Importe (€)</label>
+                        <input id="emAmount" type="number" step="0.01" min="0.01" value="${pendingMonth > 0 ? pendingMonth.toFixed(2) : ''}" placeholder="0.00">
+                    </div>
+                    <div class="pc-field" style="margin:0;">
+                        <label>Fecha</label>
+                        <input id="emDate" type="date" value="${defaultDate}">
+                    </div>
+                    ${walletTypeHtml}
+                    ${subcatSelectorHtml}
+                </div>
+                <div class="pc-field" style="margin:0 0 10px 0;">
+                    <label>Concepto / Nota</label>
+                    <input id="emConcept" type="text" placeholder="${esc(found.row.name)}" value="">
+                </div>
+                <button class="pc-btn pc-btn-primary" id="emAddMov" style="width:100%;">💾 Guardar movimiento</button>
+            </div>
+
+            <div class="pc-wm-section" style="margin-top:10px;">
+                <div class="pc-wm-title">🧾 Movimientos de ${esc(App.formatPeriod(mk))} (${entries.length})</div>
+                <div style="max-height:200px;overflow-y:auto;">${entriesHtml}</div>
+            </div>
+
+            <div class="pc-modal-actions" style="margin-top:14px;border-top:1px solid var(--border);padding-top:12px;">
+                <button class="pc-btn pc-btn-ghost" id="emEditBudgetBtn">✏️ Cambiar presupuesto</button>
+                <button class="pc-btn pc-btn-ghost" id="emClose" style="margin-left:auto;">Cerrar</button>
+            </div>
+        </div>`;
+
+        document.body.appendChild(div);
+        div.addEventListener('click', e => { if (e.target === div) closeModal(); });
+
+        const amtInp = div.querySelector('#emAmount');
+        if (focusSpent && amtInp) focusInput(amtInp);
+
+        div.querySelector('#emClose').onclick = closeModal;
+        const goEditBudget = () => { closeModal(); openMoneyBudgetModal(type, targetId); };
+        div.querySelector('#emEditBudgetBtn').onclick = goEditBudget;
+        div.querySelector('#emEditBudgetKpi').onclick = goEditBudget;
+
+        const loanBtn = div.querySelector('#emPayLoanCuota');
+        if (loanBtn) {
+            loanBtn.onclick = () => {
+                if (window.DineroApp && typeof window.DineroApp.payLoanInstallment === 'function') {
+                    window.DineroApp.payLoanInstallment(parentRaw.id);
+                    if (window.App && App.showToast) App.showToast(`Cuota registrada: ${parentRaw.name}`, 'success');
+                    setTimeout(() => { render(); openEntityDetailModal(type, parentId, subId, false); }, 60);
+                }
+            };
+        }
+
+        const submitMove = () => {
+            const amount = round2(parseFloat(amtInp.value));
+            if (isNaN(amount) || amount <= 0) {
+                if (window.App && App.showToast) App.showToast('Introduce un importe válido mayor que 0', 'warning');
+                focusInput(amtInp);
+                return;
+            }
+            const dateVal = (div.querySelector('#emDate') && div.querySelector('#emDate').value) || defaultDate;
+            const rawConcept = (div.querySelector('#emConcept') && div.querySelector('#emConcept').value.trim()) || found.row.name;
+            const subSel = div.querySelector('#emSubcat');
+            const chosenSubName = subSel ? subSel.value : (sub ? sub.name : '');
+
+            if (type === 'wallet') {
+                const movType = (div.querySelector('#emMovType') && div.querySelector('#emMovType').value) || 'out';
+                const finalConcept = chosenSubName && !rawConcept.toLowerCase().includes(`(${chosenSubName.toLowerCase()})`)
+                    ? `${rawConcept} (${chosenSubName})`
+                    : rawConcept;
+
+                if (window.App && typeof App.addWalletMovement === 'function') {
+                    App.addWalletMovement(parentRaw.id, amount, movType, finalConcept, dateVal);
+                    if (window.App && App.showToast) App.showToast(`Movimiento guardado (${fmt(amount)})`, 'success');
+                    setTimeout(() => { render(); openEntityDetailModal(type, parentId, subId, false); }, 60);
+                }
+            } else if (window.DineroApp && typeof window.DineroApp.payBudgetItem === 'function') {
+                window.DineroApp.payBudgetItem(targetId, type, amount, chosenSubName || undefined);
+                if (window.App && App.showToast) App.showToast(`Registro guardado (${fmt(amount)})`, 'success');
+                setTimeout(() => { render(); openEntityDetailModal(type, parentId, subId, false); }, 60);
+            }
+        };
+
+        div.querySelector('#emAddMov').onclick = submitMove;
+        if (amtInp) amtInp.addEventListener('keydown', e => { if (e.key === 'Enter') submitMove(); });
+    }
+
+    function openMoneyModal(type, id, subId) {
+        openEntityDetailModal(type, id, subId || null, false);
+    }
+
+    function openMoneySpentModal(type, id, subId) {
+        openEntityDetailModal(type, id, subId || null, true);
     }
 
     /* =========================================================
@@ -1747,6 +2094,9 @@ const BudgetApp = (function () {
         payMoneyRow,
         openMoneyBudgetModal,
         openMoneySpentModal,
+        openEntityDetailModal,
+        openAddWalletToBudgetModal,
+        getAccountBreakdown,
 
         /* Compatibilidad con el bridge App */
         getState: () => ({
@@ -1757,13 +2107,37 @@ const BudgetApp = (function () {
             weekConfig: data().pcWeekConfig || {},
             expenses: data().expenses || []
         }),
-        getPcSummary: () => {
-            const rows = getMoneyRows();
-            const all = [].concat(rows.recurring, rows.wallets, rows.loans, rows.goals, rows.debts);
+        getPcSummary: (mk) => {
+            const period = mk || currentPeriod;
+            const rows = getMoneyRows(period);
+            const fixedList = [].concat(rows.recurring, rows.loans, rows.debts);
+            const variableList = [].concat(rows.wallets, rows.goals);
+            const all = [].concat(fixedList, variableList);
+
+            const byAccount = {};
+            all.forEach(r => {
+                if (r.budget <= 0) return;
+                const acc = resolveItemAccount(r.raw);
+                const accId = acc ? acc.id : 'unassigned';
+                if (!byAccount[accId]) {
+                    byAccount[accId] = {
+                        accountId: acc ? acc.id : null,
+                        accountName: acc ? acc.name : 'Sin cuenta',
+                        total: 0,
+                        items: []
+                    };
+                }
+                byAccount[accId].total = round2(byAccount[accId].total + r.budget);
+                byAccount[accId].items.push({ id: r.id, type: r.type, name: r.name, budget: r.budget });
+            });
+
             return {
-                period: currentPeriod,
+                period,
+                fixed: round2(fixedList.reduce((s, r) => s + r.budget, 0)),
+                variable: round2(variableList.reduce((s, r) => s + r.budget, 0)),
                 total: round2(all.reduce((s, r) => s + r.budget, 0)),
-                spent: round2(all.reduce((s, r) => s + r.spent, 0))
+                spent: round2(all.reduce((s, r) => s + r.spent, 0)),
+                byAccount
             };
         },
 
