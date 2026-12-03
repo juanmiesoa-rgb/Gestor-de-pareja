@@ -401,64 +401,168 @@ const DineroApp = (function () {
         return Number(v.budgetAmount || 0);
     }
 
-    function setVersionBudget(item, mk, amount) {
-        if (!item.versions) item.versions = {};
-        if (!item.versions[mk]) item.versions[mk] = {};
-        item.versions[mk].budgetAmount = round2(Number(amount) || 0);
-        item.versions[mk]._manualOverride = true;
-        if (mk === currentMonthKey()) item.budgetAmount = item.versions[mk].budgetAmount;
+    function setVersionBudget(target, mk, amt, isManualOverride) {
+        mk = mk || currentMonthKey();
+        if (!target) return;
+        if (!target.versions || typeof target.versions !== 'object') target.versions = {};
+        const val = round2(Number(amt) || 0);
+        target.versions[mk] = {
+            ...(target.versions[mk] || {}),
+            budgetAmount: val
+        };
+        if (isManualOverride) {
+            target.versions[mk]._manualOverride = true;
+        }
+        if (mk === currentMonthKey()) {
+            target.budgetAmount = val;
+        }
+        if (Array.isArray(target.plannedSplits) && target.plannedSplits.length > 0) {
+            const existingSplit = target.plannedSplits.find(s => s.month === mk);
+            if (existingSplit) {
+                existingSplit.amount = val;
+            } else {
+                target.plannedSplits.push({ month: mk, amount: val });
+                target.plannedSplits.sort((a, b) => String(a.month || '').localeCompare(String(b.month || '')));
+            }
+        }
     }
 
-    function recalcParentBudget(item, mk) {
-        const targetMk = mk || currentMonthKey();
-        const includedSubs = (item.subcategories || []).filter(s => s.includeInBudget !== false);
-        if (includedSubs.length === 0) return;
-        let sum = 0;
-        includedSubs.forEach(sub => {
-            const v = getEffectiveVersion(sub, targetMk);
-            sum += Number(v.budgetAmount || 0);
-        });
-        setVersionBudget(item, targetMk, sum);
-        if (!item.versions[targetMk]) item.versions[targetMk] = {};
-        item.versions[targetMk].subcategories = item.subcategories.map(s => ({
-            id: s.id,
-            name: s.name,
-            icon: s.icon,
-            budgetAmount: Number(getEffectiveVersion(s, targetMk).budgetAmount || 0)
-        }));
+    function recalcParentBudget(parent, mk) {
+        mk = mk || currentMonthKey();
+        if (!parent || !Array.isArray(parent.subcategories) || parent.subcategories.length === 0) return;
+        const includedSubs = parent.subcategories.filter(s => s.includeInBudget !== false);
+        const total = round2(includedSubs.reduce((s, sub) => s + Number(getEffectiveVersion(sub, mk).budgetAmount || 0), 0));
+        if (!parent.versions || typeof parent.versions !== 'object') parent.versions = {};
+        parent.versions[mk] = {
+            ...(parent.versions[mk] || {}),
+            budgetAmount: total,
+            subcategories: parent.subcategories.map(s => ({
+                id: s.id,
+                name: s.name,
+                icon: s.icon,
+                budgetAmount: Number(getEffectiveVersion(s, mk).budgetAmount || 0)
+            }))
+        };
+        if (mk === currentMonthKey()) {
+            parent.budgetAmount = total;
+        }
     }
 
-    /* =========================================================
-       MINI-WALLETS: CÁLCULOS Y TRAZABILIDAD POR SUBCATEGORÍA (Fase 2)
-       ========================================================= */
+    function openVersionsModal(itemId, subcatId) {
+        const collections = ['wallets', 'debts', 'loans', 'goals', 'recurring'];
+        let parentItem = null;
+        for (const key of collections) {
+            const found = (data[key] || []).find(x => x.id === itemId);
+            if (found) {
+                parentItem = found;
+                break;
+            }
+        }
+        if (!parentItem) return;
+
+        const subItem = subcatId
+            ? (parentItem.subcategories || []).find(s => s.id === subcatId)
+            : null;
+        const target = subItem || parentItem;
+        if (!target.versions || typeof target.versions !== 'object') target.versions = {};
+
+        const titleName = subItem
+            ? `${parentItem.name} · ${subItem.name}`
+            : parentItem.name;
+
+        function buildVersionsHTML() {
+            const keys = new Set([currentMonthKey(), ...Object.keys(target.versions || {})]);
+            const sortedMonths = Array.from(keys).filter(Boolean).sort().reverse();
+            const rowsHtml = sortedMonths.map(mk => {
+                const eff = getEffectiveVersion(target, mk);
+                const isExplicit = !!(target.versions && target.versions[mk]);
+                const subsSummary = !subItem && Array.isArray(eff.subcategories) && eff.subcategories.length > 0
+                    ? eff.subcategories.map(s => `${escapeHtml(s.name)}: ${fmtMoney(s.budgetAmount)}`).join(' · ')
+                    : (isExplicit ? 'Versión guardada' : 'Heredado');
+                return `
+                <tr>
+                    <td class="col-month">${escapeHtml(fmtMonth(mk))}</td>
+                    <td class="col-budget">${fmtMoney(eff.budgetAmount || 0)}</td>
+                    <td class="col-subs">${subsSummary}</td>
+                    <td class="col-actions">
+                        ${isExplicit ? `<button type="button" class="dv2-acc-quick-btn" data-ver-del="${escapeHtml(mk)}" title="Eliminar versión de ${escapeHtml(fmtMonth(mk))}"><i class="fas fa-trash"></i></button>` : ''}
+                    </td>
+                </tr>`;
+            }).join('');
+
+            return `
+            <div class="dv2-debt-entry-bar">
+                <div style="font-size:11px;font-weight:800;text-transform:uppercase;letter-spacing:.4px;color:var(--text-muted);">Definir presupuesto por mes</div>
+                <div class="dv2-row3">
+                    <input type="month" class="dv2-input" id="dv2VerMonth" value="${currentMonthKey()}">
+                    <input type="number" step="0.01" min="0" class="dv2-input" id="dv2VerAmt" placeholder="Importe (€)" value="${Number(getEffectiveVersion(target, currentMonthKey()).budgetAmount || 0)}">
+                    <button type="button" class="btn btn-primary" id="dv2VerSave" style="padding:7px 12px;font-size:12px;"><i class="fas fa-check"></i> Aplicar</button>
+                </div>
+            </div>
+            <div style="max-height:260px;overflow-y:auto;">
+                <table class="dv2-vers-table">
+                    <thead>
+                        <tr>
+                            <th>Mes</th>
+                            <th>Importe</th>
+                            <th>Detalle</th>
+                            <th></th>
+                        </tr>
+                    </thead>
+                    <tbody>${rowsHtml}</tbody>
+                </table>
+            </div>`;
+        }
+
+        const body = openSubModal(
+            `<span class="dv2-badge" style="background:var(--primary)"><i class="fas fa-clock-rotate-left"></i></span> Versiones · ${escapeHtml(titleName)}`,
+            buildVersionsHTML(),
+            `<button type="button" class="btn btn-secondary" id="dv2VerClose">Cerrar</button>`
+        );
+
+        function refreshVersions() {
+            body.innerHTML = buildVersionsHTML();
+            bindVersionEvents();
+        }
+
+        function bindVersionEvents() {
+            body.querySelector('#dv2VerSave')?.addEventListener('click', () => {
+                const mk = body.querySelector('#dv2VerMonth').value || currentMonthKey();
+                const amt = round2(parseFloat(body.querySelector('#dv2VerAmt').value) || 0);
+                setVersionBudget(target, mk, amt, true);
+                if (subItem) {
+                    recalcParentBudget(parentItem, mk);
+                }
+                saveData('version-updated');
+                renderAll();
+                refreshVersions();
+                toast(`Presupuesto de ${fmtMonth(mk)} actualizado`);
+            });
+
+            body.querySelectorAll('[data-ver-del]').forEach(btn => {
+                btn.onclick = () => {
+                    const mk = btn.dataset.verDel;
+                    if (target.versions) delete target.versions[mk];
+                    if (subItem) recalcParentBudget(parentItem, mk);
+                    saveData('version-deleted');
+                    renderAll();
+                    refreshVersions();
+                    toast(`Versión de ${fmtMonth(mk)} eliminada`);
+                };
+            });
+        }
+
+        bindVersionEvents();
+        body.parentElement.querySelector('#dv2VerClose').onclick = closeSubModal;
+    }
+
     function movementMatchesSubcat(m, sub) {
         if (!m || !sub) return false;
+        const mSub = String(m.subcategory || '').trim().toLowerCase();
+        if (!mSub) return false;
+        const subId = String(sub.id || '').trim().toLowerCase();
         const subName = String(sub.name || '').trim().toLowerCase();
-        const subId = String(sub.id || '').trim();
-        if (m.subcategory) {
-            const mSub = String(m.subcategory).trim();
-            if (subId && mSub === subId) return true;
-            if (subName && mSub.toLowerCase() === subName) return true;
-            return false;
-        }
-        /* Compatibilidad con formato histórico 'Concepto (Subcategoría)' */
-        if (subName && m.concept) {
-            const c = String(m.concept).trim().toLowerCase();
-            if (c.endsWith(`(${subName})`)) return true;
-        }
-        return false;
-    }
-
-    function subWalletBudget(sub, mk) {
-        const v = getEffectiveVersion(sub, mk || currentMonthKey());
-        return round2(Number(v.budgetAmount || 0));
-    }
-
-    function subWalletSpent(w, sub, mk) {
-        const targetMk = mk || currentMonthKey();
-        return round2((w.movements || [])
-            .filter(m => m.type === 'out' && String(m.date || '').startsWith(targetMk) && movementMatchesSubcat(m, sub))
-            .reduce((s, m) => s + Number(m.amount || 0), 0));
+        return mSub === subId || mSub === subName;
     }
 
     function subWalletBalance(w, sub) {
@@ -467,102 +571,198 @@ const DineroApp = (function () {
             .reduce((s, m) => s + (m.type === 'out' ? -Number(m.amount || 0) : Number(m.amount || 0)), 0));
     }
 
+    function subWalletBudget(sub, mk) {
+        mk = mk || currentMonthKey();
+        if (!sub || sub.includeInBudget === false) return 0;
+        return round2(Number(getEffectiveVersion(sub, mk).budgetAmount || 0));
+    }
+
+    function subWalletSpent(w, sub, mk) {
+        mk = mk || currentMonthKey();
+        return round2((w.movements || [])
+            .filter(m => m.type === 'out' && String(m.date || '').startsWith(mk) && movementMatchesSubcat(m, sub))
+            .reduce((s, m) => s + Number(m.amount || 0), 0));
+    }
+
     function walletBudgetAmount(w, mk) {
-        const targetMk = mk || currentMonthKey();
+        mk = mk || currentMonthKey();
+        if (!w) return 0;
         const subs = w.subcategories || [];
         if (subs.length > 0) {
-            return round2(subs.reduce((s, sub) => s + subWalletBudget(sub, targetMk), 0));
+            return round2(subs.reduce((s, sub) => s + subWalletBudget(sub, mk), 0));
         }
-        return round2(Number(getEffectiveVersion(w, targetMk).budgetAmount || 0));
+        return round2(getEffectiveAmount(w, mk));
     }
 
-    /* =========================================================
-       CÁLCULOS FINANCIEROS
-       ========================================================= */
     function realBalance(accountId) {
+        const accounts = getAccounts();
         if (accountId && accountId !== 'all') {
-            const acc = getAccounts().find(a => a.id === accountId);
-            return Number(acc ? acc.balance : 0) || 0;
+            const acc = accounts.find(a => a.id === accountId);
+            return round2(acc ? Number(acc.balance || 0) : 0);
         }
-        return getAccounts().reduce((s, a) => s + (Number(a.balance) || 0), 0);
+        return round2(accounts.reduce((s, a) => s + Number(a.balance || 0), 0));
     }
 
-    function pendingCommitments() {
+    function pendingCommitments(maxDays) {
         const list = [];
         const today = todayISO();
         const mk = currentMonthKey();
         const accIndex = buildAccountIndex();
+        const horizonLimit = typeof maxDays === 'number' ? maxDays : 0;
 
+        /* 1. Compromisos puntuales */
         data.commitments.filter(c => !c.executed).forEach(c => {
-            list.push({ ...c, accountId: c.accountId || null, source: 'commitment' });
+            const acc = resolveAccount(c, accIndex);
+            list.push({
+                id: c.id,
+                name: c.name,
+                amount: round2(Number(c.amount) || 0),
+                dueDate: c.dueDate || '2099-12-31',
+                accountId: acc ? acc.id : (c.accountId || null),
+                source: 'commitment'
+            });
         });
 
-        /* Solo las filas de Debts con saldo neto negativo (< 0 €) restan liquidez disponible */
+        /* 2. Debts: saldo neto negativo (< 0 €) con cuenta bancaria asociada */
         data.debts.forEach(d => {
             ensureDebtEntries(d);
             if (d.netBalance >= -0.005) return;
+            const acc = resolveAccount(d, accIndex);
+            if (!acc) return;
             const absOwed = Math.abs(d.netBalance);
             const hasSplits = Array.isArray(d.plannedSplits) && d.plannedSplits.length > 0;
             const effectiveAmt = hasSplits
                 ? Math.min(absOwed, Math.max(0, round2(getEffectiveAmount(d, mk))))
                 : absOwed;
             if (effectiveAmt <= 0) return;
-            const acc = resolveAccount(d, accIndex);
             list.push({
-                id: d.id, name: d.name, amount: effectiveAmt,
+                id: d.id,
+                name: d.name,
+                amount: effectiveAmt,
                 dueDate: d.dueDate || '2099-12-31',
-                accountId: acc ? acc.id : (d.accountId || null),
+                accountId: acc.id,
                 source: 'debt'
             });
         });
 
+        /* 3. Loans activos: proyecta las cuotas que caen dentro del horizonte */
         data.loans.filter(l => l.paidCount < l.installments).forEach(l => {
             const acc = resolveAccount(l, accIndex);
-            list.push({
-                id: l.id, name: 'Cuota ' + l.name, amount: l.installmentAmount,
-                dueDate: l.nextDate || '2099-12-31',
-                accountId: acc ? acc.id : (l.accountId || null),
-                source: 'loan'
-            });
+            const accId = acc ? acc.id : (l.accountId || null);
+            const remainingInst = Math.max(0, (Number(l.installments) || 0) - (Number(l.paidCount) || 0));
+            const instAmt = round2(Number(l.installmentAmount) || 0);
+            if (remainingInst <= 0 || instAmt <= 0) return;
+
+            if (!l.nextDate) {
+                list.push({
+                    id: l.id, name: 'Cuota ' + l.name, amount: instAmt,
+                    dueDate: '2099-12-31', accountId: accId, source: 'loan'
+                });
+                return;
+            }
+
+            let dt = l.nextDate;
+            for (let k = 0; k < remainingInst; k++) {
+                const diff = daysFromToday(dt);
+                if (k > 0 && diff > horizonLimit) break;
+                list.push({
+                    id: `${l.id}-inst-${k}`,
+                    name: 'Cuota ' + l.name,
+                    amount: instAmt,
+                    dueDate: dt,
+                    accountId: accId,
+                    source: 'loan'
+                });
+                dt = addMonths(dt, 1);
+            }
         });
 
-        /* Los gastos de Recurring activos restan liquidez como compromisos periódicos directos */
+        /* 4. Recurring activos: proyecta los cargos periódicos dentro del horizonte */
         data.recurring.filter(r => r.active).forEach(r => {
             const acc = resolveAccount(r, accIndex);
-            list.push({
-                id: r.id, name: r.name, amount: r.amount,
-                dueDate: r.nextDate || '2099-12-31',
-                accountId: acc ? acc.id : (r.accountId || null),
-                source: 'recurring'
-            });
+            const accId = acc ? acc.id : (r.accountId || null);
+            const amt = round2(Number(r.amount) || 0);
+            if (amt <= 0) return;
+
+            if (!r.nextDate) {
+                list.push({
+                    id: r.id, name: r.name, amount: amt,
+                    dueDate: '2099-12-31', accountId: accId, source: 'recurring'
+                });
+                return;
+            }
+
+            let dt = r.nextDate;
+            let guard = 0;
+            while (guard < 24) {
+                const diff = daysFromToday(dt);
+                if (guard > 0 && diff > horizonLimit) break;
+                list.push({
+                    id: `${r.id}-occ-${guard}`,
+                    name: r.name,
+                    amount: amt,
+                    dueDate: dt,
+                    accountId: accId,
+                    source: 'recurring'
+                });
+                const nextDt = advanceRecurringDate(dt, r.period || 'monthly');
+                if (!nextDt || nextDt <= dt) break;
+                dt = nextDt;
+                guard++;
+            }
         });
 
-        data.goals.filter(g => g.nextDate && g.frequency !== 'none').forEach(g => {
+        /* 5. Saving Goals con aportación programada */
+        data.goals.filter(g => g.nextDate && g.frequency && g.frequency !== 'none').forEach(g => {
             const acc = resolveAccount(g, accIndex);
-            list.push({
-                id: g.id, name: 'Ahorro ' + g.name, amount: g.contribution,
-                dueDate: g.nextDate,
-                accountId: acc ? acc.id : (g.accountId || null),
-                source: 'goal'
-            });
+            const accId = acc ? acc.id : (g.accountId || null);
+            const amt = round2(Number(g.contribution) || 0);
+            if (amt <= 0) return;
+
+            let dt = g.nextDate;
+            let guard = 0;
+            while (guard < 24) {
+                const diff = daysFromToday(dt);
+                if (guard > 0 && diff > horizonLimit) break;
+                list.push({
+                    id: `${g.id}-occ-${guard}`,
+                    name: 'Ahorro ' + g.name,
+                    amount: amt,
+                    dueDate: dt,
+                    accountId: accId,
+                    source: 'goal'
+                });
+                const nextDt = advanceRecurringDate(dt, g.frequency);
+                if (!nextDt || nextDt <= dt) break;
+                dt = nextDt;
+                guard++;
+            }
         });
 
-        ((window.App && App.data && App.data.expenses) || []).filter(e => (e.status === 'previsto' || e.status === 'pendiente') && e.date >= today).forEach(e => {
-            list.push({
-                id: e.id, name: e.concept, amount: e.amount,
-                dueDate: e.date,
-                accountId: e.accountId || null,
-                source: 'budget'
+        /* 6. Gastos previstos/pendientes de Presupuesto Común (sin duplicar ítems ya enlazados a Dinero) */
+        ((window.App && App.data && App.data.expenses) || [])
+            .filter(e => (e.status === 'previsto' || e.status === 'pendiente') && e.date >= today)
+            .filter(e => !e.dineroId && !e.fromDinero && !e.linkedDineroId)
+            .forEach(e => {
+                const acc = resolveAccount(e, accIndex);
+                list.push({
+                    id: e.id,
+                    name: e.concept,
+                    amount: round2(Number(e.amount) || 0),
+                    dueDate: e.date,
+                    accountId: acc ? acc.id : (e.accountId || null),
+                    source: 'budget'
+                });
             });
-        });
 
         return list;
     }
 
     function commitmentsWithin(days) {
-        return pendingCommitments().filter(c => {
+        return pendingCommitments(days).filter(c => {
+            if (!c.dueDate || c.dueDate === '2099-12-31') return false;
             const d = daysFromToday(c.dueDate);
-            return d >= 0 && d <= days;
+            return d <= days;
         });
     }
 
@@ -575,7 +775,7 @@ const DineroApp = (function () {
     }
 
     function availableGlobal(accountId) {
-        let commitments = pendingCommitments();
+        let commitments = pendingCommitments(0);
         if (accountId && accountId !== 'all') {
             commitments = commitments.filter(c => c.accountId === accountId);
         }
@@ -1040,15 +1240,19 @@ const DineroApp = (function () {
         .dv2-subcat-editor { margin-top: 12px; border-top: 1px dashed var(--border); padding-top: 10px; }
         .dv2-subcat-editor-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
         .dv2-subcat-editor-head strong { font-size: 12px; text-transform: uppercase; letter-spacing: .4px; color: var(--text-muted); }
-        .dv2-subcat-editor-row { display: grid; grid-template-columns: 30px 1fr 86px auto 30px; gap: 6px; align-items: center; margin-bottom: 6px; }
-        .dv2-subcat-editor-row.with-acc { grid-template-columns: 30px 1fr 82px 105px auto 30px; }
-        @media (max-width: 560px) { .dv2-subcat-editor-row.with-acc { grid-template-columns: 30px 1fr 78px 30px; } .dv2-subcat-editor-row.with-acc select, .dv2-subcat-editor-row.with-acc [data-sub-sched-btn] { grid-column: 2 / 4; } }
-        .dv2-subcat-sched-pill { border: 1px solid var(--border); background: var(--bg); color: var(--text-secondary); border-radius: 6px; padding: 5px 8px; font-size: 11px; font-weight: 700; cursor: pointer; font-family: inherit; white-space: nowrap; display: inline-flex; align-items: center; gap: 4px; transition: all .15s; }
-        .dv2-subcat-sched-pill:hover, .dv2-subcat-sched-pill.active { border-color: #f59e0b; color: #d97706; background: color-mix(in srgb, #f59e0b 10%, var(--bg)); }
-        .dv2-subcat-editor-row input, .dv2-subcat-editor-row select { width: 100%; padding: 6px 8px; font-size: 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--text); }
-        .dv2-subcat-editor-row .icon-prev { width: 30px; height: 30px; display: flex; align-items: center; justify-content: center; font-size: 16px; background: var(--bg); border: 1px solid var(--border); border-radius: 6px; cursor: pointer; }
-        .dv2-subcat-editor-row .del { background: none; border: none; color: var(--text-muted); cursor: pointer; width: 30px; height: 30px; border-radius: 6px; }
-        .dv2-subcat-editor-row .del:hover { color: var(--danger); background: var(--danger-light); }
+        .dv2-subcat-editor-card { display: flex; flex-direction: column; gap: 6px; padding: 8px; border: 1px solid var(--border); border-radius: 9px; background: color-mix(in srgb, var(--bg) 55%, var(--bg-card)); margin-bottom: 8px; }
+        .dv2-subcat-editor-top { display: grid; grid-template-columns: 32px minmax(0, 1fr) 98px 30px; gap: 6px; align-items: center; }
+        .dv2-subcat-editor-sub { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: center; padding-left: 38px; }
+        .dv2-subcat-editor-sub.no-acc { grid-template-columns: auto; justify-content: start; }
+        @media (max-width: 520px) { .dv2-subcat-editor-sub { grid-template-columns: 1fr; padding-left: 0; } }
+        .dv2-subcat-date-wrap { display: inline-flex; align-items: center; gap: 6px; font-size: 11px; font-weight: 700; color: var(--text-muted); white-space: nowrap; }
+        .dv2-subcat-editor-card input, .dv2-subcat-editor-card select { width: 100%; padding: 6px 8px; font-size: 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--text); min-width: 0; }
+        .dv2-subcat-date-wrap input[type="date"] { width: 132px; padding: 5px 7px; font-size: 11.5px; }
+        .dv2-subcat-editor-card .icon-prev { width: 32px; height: 32px; display: flex; align-items: center; justify-content: center; font-size: 16px; background: var(--bg); border: 1px solid var(--border); border-radius: 6px; cursor: pointer; }
+        .dv2-subcat-editor-card .del { background: none; border: none; color: var(--text-muted); cursor: pointer; width: 30px; height: 30px; border-radius: 6px; }
+        .dv2-subcat-editor-card .del:hover { color: var(--danger); background: var(--danger-light); }
+        .dv2-debt-settle-btn { border: 1px solid color-mix(in srgb, var(--success) 45%, var(--border)); background: color-mix(in srgb, var(--success) 10%, var(--bg-card)); color: var(--success); border-radius: 8px; padding: 4px 9px; font-size: 11px; font-weight: 800; cursor: pointer; font-family: inherit; display: inline-flex; align-items: center; gap: 4px; transition: all .15s; white-space: nowrap; }
+        .dv2-debt-settle-btn:hover { background: var(--success); color: #fff; border-color: var(--success); }
         .dv2-expand-btn { background: none; border: 1px solid var(--border); color: var(--text-secondary); width: 30px; height: 30px; border-radius: 9px; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; transition: all .2s; flex-shrink: 0; font-size: 12px; }
         .dv2-expand-btn:hover { border-color: var(--dv2-accent, var(--primary)); color: var(--dv2-accent, var(--primary)); }
         .dv2-hist-filters { display: flex; flex-direction: column; gap: 8px; margin-bottom: 12px; }
@@ -1308,7 +1512,7 @@ const DineroApp = (function () {
 
     const HORIZON_OPTIONS = [
         { v: 1, l: '1 día' }, { v: 3, l: '3 días' }, { v: 7, l: '1 semana' },
-        { v: 14, l: '2 semanas' }, { v: 30, l: '1 mes' }
+        { v: 14, l: '2 semanas' }, { v: 30, l: '1 mes' }, { v: 60, l: '2 meses' }
     ];
 
     /* --------------------- RESUMEN / KPIs --------------------- */
@@ -1382,13 +1586,18 @@ const DineroApp = (function () {
         const mk = currentMonthKey();
 
         const rows = item.subcategories.map(sub => {
-            const hasSched = sub.frequency && sub.frequency !== 'none';
+            const refDateLabel = (sub.baseDate && /^\d{4}-\d{2}-\d{2}$/.test(sub.baseDate))
+                ? (() => {
+                    const [, m, d] = sub.baseDate.split('-').map(Number);
+                    return `📅 ${d} ${(MONTH_NAMES[m - 1] || '').toLowerCase()}`;
+                })()
+                : '';
+
             if (isWallet) {
                 const subBal = subWalletBalance(item, sub);
                 const subBud = subWalletBudget(sub, mk);
                 const subSpent = subWalletSpent(item, sub, mk);
                 const subAcc = resolveSubAccount(item, sub);
-                const fc = hasSched ? getWalletSubcatForecast(item, sub, mk) : null;
                 const encodedSub = encodeURIComponent(sub.name || '');
                 return `
                 <div class="dv2-subcat-row" data-miniwallet-open="${item.id}::${encodedSub}" style="cursor:pointer;" title="Abrir detalle de ${escapeHtml(sub.name)}">
@@ -1397,26 +1606,23 @@ const DineroApp = (function () {
                         <div class="dv2-subcat-name">${escapeHtml(sub.name)}</div>
                         <div style="font-size:10px;color:var(--text-muted);display:flex;gap:6px;flex-wrap:wrap;">
                             ${subAcc ? `<span><i class="fas fa-link"></i> ${escapeHtml(subAcc.name)}</span>` : ''}
-                            ${fc ? `<span>${fc.state === 'offmonth' ? 'Próximo mes' : fc.approxDateLabel}</span>` : ''}
+                            ${refDateLabel ? `<span>${refDateLabel}</span>` : ''}
                         </div>
                     </div>
                     <div style="text-align:right;">
                         <div class="dv2-subcat-amt" style="color:${subBal < 0 ? 'var(--danger)' : 'var(--text)'};">${fmtMoney(subBal)}</div>
-                        ${subBud > 0 ? `<div style="font-size:10px;color:var(--text-muted);">${fmtMoney(subSpent)} / ${sub.isEstimated ? '~' : ''}${fmtMoney(subBud)}</div>` : ''}
+                        ${subBud > 0 ? `<div style="font-size:10px;color:var(--text-muted);">${fmtMoney(subSpent)} / ${fmtMoney(subBud)}</div>` : ''}
                     </div>
                 </div>`;
             }
 
             const v = getEffectiveVersion(sub, mk);
             const amt = Number(v.budgetAmount || 0);
-            const schedTag = hasSched && sub.baseDate
-                ? ` · Día ${Number(sub.baseDate.split('-')[2] || 1)} (${periodLabel(sub.frequency)})`
-                : (hasSched ? ` · ${periodLabel(sub.frequency)}` : '');
             return `
             <div class="dv2-subcat-row">
                 <span>${renderIcon(sub.icon || '·', 14)}</span>
-                <span class="dv2-subcat-name">${escapeHtml(sub.name)}<span style="font-size:10px;color:var(--text-muted);">${escapeHtml(schedTag)}</span></span>
-                <span class="dv2-subcat-amt">${sub.isEstimated ? '~' : ''}${fmtMoney(amt)}</span>
+                <span class="dv2-subcat-name">${escapeHtml(sub.name)}${refDateLabel ? `<span style="font-size:10px;color:var(--text-muted);"> · ${refDateLabel}</span>` : ''}</span>
+                <span class="dv2-subcat-amt">${fmtMoney(amt)}</span>
                 <div class="dv2-subcat-actions">
                     <button type="button" class="dv2-history-btn" data-subcat-versions="${item.id}::${sub.id}" title="Versiones mensuales" style="width:22px;height:22px;font-size:10px;">
                         <i class="fas fa-clock-rotate-left"></i>
@@ -1433,11 +1639,8 @@ const DineroApp = (function () {
         const mk = currentMonthKey();
         const cards = data.wallets.filter(w => passesAllFilters(w, accIndex)).map(w => {
             const bal = walletBalance(w);
-            const forecast = getWalletMonthlyForecast(w, mk);
-            const bud = forecast.budget;
-            const spent = forecast.spent;
-            const reserved = forecast.reserved;
-            const freeMargin = forecast.freeMargin;
+            const bud = walletBudgetAmount(w, mk);
+            const spent = walletSpentThisMonth(w, mk);
             const pct = bud > 0 ? Math.min(100, Math.round((spent / bud) * 100)) : 0;
 
             const accName = escapeHtml(getAccountName(w, accIndex));
@@ -1446,9 +1649,9 @@ const DineroApp = (function () {
             const movCount = (w.movements || []).length;
 
             return `
-            <div class="dv2-card dv2-wallet" style="--dv2-accent:#f59e0b" data-wallet="${w.id}" title="Clic para gestionar movimientos, previsiones y editar">
+            <div class="dv2-card dv2-wallet" style="--dv2-accent:#f59e0b" data-wallet="${w.id}" title="Clic para gestionar movimientos y editar">
                 <div class="dv2-wallet-top">
-                    ${hasSubcats ? `<button type="button" class="dv2-expand-arrow ${isOpen ? 'open' : ''}" data-expand-subcats="${w.id}" title="Ver Mini-Wallets"><i class="fas fa-caret-right"></i></button>` : ''}
+                    ${hasSubcats ? `<button type="button" class="dv2-expand-arrow ${isOpen ? 'open' : ''}" data-expand-subcats="${w.id}" title="Ver subcategorías"><i class="fas fa-caret-right"></i></button>` : ''}
                     <span class="dv2-emoji">${renderIcon(w.emoji || '👛', 19)}</span>
                     <div style="flex:1;min-width:0;">
                         <div class="dv2-wallet-name">${escapeHtml(w.name)}</div>
@@ -1460,20 +1663,16 @@ const DineroApp = (function () {
                     ${w.includeInBudget ? `<span class="dv2-budget-badge">Presupuesto</span>` : ''}
                 </div>
                 ${bud > 0 ? `
-                <div class="dv2-progress" style="--dv2-accent:${freeMargin < 0 ? 'var(--danger)' : '#f59e0b'}" title="Gastado: ${fmtMoney(spent)} · Reservado: ${fmtMoney(reserved)} · Margen libre real: ${fmtMoney(freeMargin)}">
+                <div class="dv2-progress" style="--dv2-accent:${spent > bud ? 'var(--danger)' : '#f59e0b'}">
                     <div class="dv2-progress-fill" style="width:${pct}%"></div>
                 </div>
                 <div class="dv2-progress-meta">
-                    <span>Gastado: ${fmtMoney(spent)}${reserved > 0 ? ` · Res.: ${fmtMoney(reserved)}` : ''}</span>
-                    <span style="color:${freeMargin < 0 ? 'var(--danger)' : 'inherit'};font-weight:700;">Libre: ${fmtMoney(freeMargin)}</span>
-                </div>` : (reserved > 0 ? `
-                <div class="dv2-progress-meta" style="margin-top:8px;">
-                    <span>Reservado mes: ${fmtMoney(reserved)}</span>
-                    <span style="color:${freeMargin < 0 ? 'var(--danger)' : 'inherit'};font-weight:700;">Libre: ${fmtMoney(freeMargin)}</span>
-                </div>` : '')}
+                    <span>Gastado: ${fmtMoney(spent)}</span>
+                    <span>Presup.: ${fmtMoney(bud)}</span>
+                </div>` : ''}
                 <div class="dv2-wallet-foot">
                     <span>${hasSubcats ? `${w.subcategories.length} subcategorías` : `${movCount} mov.`}</span>
-                    <span>${bud > 0 ? `Tope: ${fmtMoney(bud)}` : 'Sin límite mensual'}</span>
+                    <span>${bud > 0 ? `Disponible: ${fmtMoney(bal)}` : 'Sin límite mensual'}</span>
                 </div>
                 ${renderSubcatsHTML(w, true)}
             </div>`;
@@ -1486,7 +1685,7 @@ const DineroApp = (function () {
         </section>`;
     }
 
-    /* --------------------- DEBTS (Tabla de 4 columnas con saldo con signo) --------------------- */
+    /* --------------------- DEBTS (Tabla compacta con saldo con signo y botón Saldar) --------------------- */
     function debtMatchesFilter(d) {
         ensureDebtEntries(d);
         const isSettled = Math.abs(d.netBalance) < 0.005;
@@ -1577,7 +1776,12 @@ const DineroApp = (function () {
                     <div class="dv2-debt-prog-txt">${fmtMoney(cycle.covered)} / ${fmtMoney(cycle.principal)} (${cycle.pct}%)</div>
                 </td>
                 <td class="dv2-debt-pending-cell" style="color:${netColor};">
-                    ${fmtSignedMoney(net)}
+                    <div style="display:inline-flex;align-items:center;justify-content:flex-end;gap:8px;">
+                        <span>${fmtSignedMoney(net)}</span>
+                        ${!isDone
+                            ? `<button type="button" class="dv2-debt-settle-btn" data-settle-debt="${d.id}" title="Saldar deuda (${fmtMoney(Math.abs(net))})"><i class="fas fa-check"></i> Saldar</button>`
+                            : `<span style="font-size:11px;color:var(--success);font-weight:800;"><i class="fas fa-check-circle"></i></span>`}
+                    </div>
                 </td>
             </tr>`;
         }).join('');
@@ -1674,7 +1878,7 @@ const DineroApp = (function () {
 
     /* --------------------- GOALS --------------------- */
     function renderGoals(accIndex) {
-        const cards = data.goals.filter(g => goalMatchesFilter(g, accIndex)).map(g => {
+        const cards = data.goals.filter(g => passesAllFilters(g, accIndex)).map(g => {
             const pct = g.target ? Math.min(100, Math.round(g.saved / g.target * 100)) : null;
             const rem = goalRemaining(g);
             const accName = escapeHtml(getAccountName(g, accIndex));
@@ -1709,8 +1913,7 @@ const DineroApp = (function () {
         return `
         <section class="dv2-section" style="--dv2-accent:${SECTION_COLORS.goals}">
             ${sectionHead('goals', 'SAVING GOALS', 'Metas con seguimiento', '+ Nuevo objetivo', 'dv2AddGoal')}
-            ${filterRowHtml('goalStatus', [{ v: 'dateActive', l: '📅 Fecha activa' }, { v: 'done', l: 'Completados' }, { v: 'all', l: 'Todos' }])}
-            <div class="dv2-grid dv2-grid-wide">${cards || '<div class="dv2-empty">' + (viewFilters.goalStatus === 'dateActive' ? 'Ningún objetivo con aportación programada' : 'Sin objetivos con este filtro') + '</div>'}</div>
+            <div class="dv2-grid dv2-grid-wide">${cards || '<div class="dv2-empty">Sin objetivos registrados</div>'}</div>
         </section>`;
     }
 
@@ -2029,6 +2232,14 @@ const DineroApp = (function () {
             if (contribBtn) {
                 e.stopPropagation();
                 openContributionModal(contribBtn.dataset.goalcontrib);
+                return;
+            }
+
+            /* Botón rápido Saldar deuda en la tabla */
+            const settleDebtBtn = e.target.closest('[data-settle-debt]');
+            if (settleDebtBtn) {
+                e.stopPropagation();
+                openSettleDebtModal(settleDebtBtn.dataset.settleDebt);
                 return;
             }
 
@@ -2419,31 +2630,15 @@ const DineroApp = (function () {
     }
 
     /* =========================================================
-       EDITOR DE SUBCATEGORÍAS / MINI-WALLETS (Con Fecha base, Frecuencia y Estimado ~)
+       EDITOR DE SUBCATEGORÍAS (Diseño limpio de 2 líneas + Fecha ref.)
        ========================================================= */
-    function formatSubcatSchedBadge(freq, baseDate, isEstimated) {
-        const hasFreq = freq && freq !== 'none';
-        if (!hasFreq && !isEstimated) return '📅 Programar';
-        const parts = [];
-        if (isEstimated) parts.push('~');
-        if (baseDate && /^\d{4}-\d{2}-\d{2}$/.test(baseDate)) {
-            const [, m, d] = baseDate.split('-').map(Number);
-            parts.push(`Día ${d} (${MONTH_NAMES[m - 1] || m})`);
-        }
-        if (hasFreq) parts.push(periodLabel(freq));
-        return `📅 ${parts.join(' · ')}`;
-    }
-
     function subcatEditorHTML(item, withAccount) {
         const subs = Array.isArray(item && item.subcategories) ? item.subcategories : [];
         const accOpts = getAccounts().map(a => `<option value="${escapeHtml(a.id)}">${escapeHtml(a.name)}</option>`).join('');
 
         const rowsHtml = subs.map(sub => {
             const iconVal = sub.icon || '🛒';
-            const freq = sub.frequency || 'none';
             const baseDate = sub.baseDate || '';
-            const isEst = !!sub.isEstimated;
-            const hasSched = (freq !== 'none') || isEst;
             const accCell = withAccount
                 ? `<select data-sub-acc title="Cuenta asociada">
                         <option value="">Heredar cuenta padre</option>
@@ -2451,17 +2646,21 @@ const DineroApp = (function () {
                    </select>`
                 : '';
             return `
-            <div class="dv2-subcat-editor-row ${withAccount ? 'with-acc' : ''}" data-sub-id="${escapeHtml(sub.id || '')}">
-                <button type="button" class="icon-prev" data-sub-icon-btn title="Cambiar icono">${renderIcon(iconVal, 16)}</button>
-                <input type="hidden" data-sub-icon value="${escapeHtml(iconVal)}">
-                <input type="hidden" data-sub-basedate value="${escapeHtml(baseDate)}">
-                <input type="hidden" data-sub-freq value="${escapeHtml(freq)}">
-                <input type="hidden" data-sub-est value="${isEst ? '1' : '0'}">
-                <input type="text" data-sub-name placeholder="Nombre" value="${escapeHtml(sub.name || '')}">
-                <input type="number" step="0.01" min="0" data-sub-budget placeholder="0.00 €" value="${sub.budgetAmount ? Number(sub.budgetAmount) : ''}">
-                ${accCell}
-                <button type="button" class="dv2-subcat-sched-pill ${hasSched ? 'active' : ''}" data-sub-sched-btn title="Configurar fecha aproximada, frecuencia e importe estimado">${escapeHtml(formatSubcatSchedBadge(freq, baseDate, isEst))}</button>
-                <button type="button" class="del" data-sub-del title="Eliminar"><i class="fas fa-times"></i></button>
+            <div class="dv2-subcat-editor-card" data-sub-id="${escapeHtml(sub.id || '')}">
+                <div class="dv2-subcat-editor-top">
+                    <button type="button" class="icon-prev" data-sub-icon-btn title="Cambiar icono">${renderIcon(iconVal, 16)}</button>
+                    <input type="hidden" data-sub-icon value="${escapeHtml(iconVal)}">
+                    <input type="text" data-sub-name placeholder="Nombre (ej. Luz, Agua...)" value="${escapeHtml(sub.name || '')}">
+                    <input type="number" step="0.01" min="0" data-sub-budget placeholder="Presup. €" value="${sub.budgetAmount ? Number(sub.budgetAmount) : ''}">
+                    <button type="button" class="del" data-sub-del title="Eliminar"><i class="fas fa-times"></i></button>
+                </div>
+                <div class="dv2-subcat-editor-sub ${withAccount ? '' : 'no-acc'}">
+                    ${accCell}
+                    <label class="dv2-subcat-date-wrap" title="Fecha de referencia aproximada para calendario y cuenta">
+                        <span>Fecha ref.:</span>
+                        <input type="date" data-sub-basedate value="${escapeHtml(baseDate)}">
+                    </label>
+                </div>
             </div>`;
         }).join('');
 
@@ -2484,7 +2683,7 @@ const DineroApp = (function () {
 
         addBtn.addEventListener('click', () => {
             const row = document.createElement('div');
-            row.className = 'dv2-subcat-editor-row' + (withAccount ? ' with-acc' : '');
+            row.className = 'dv2-subcat-editor-card';
             row.dataset.subId = uid('sub');
             const accSelectHtml = withAccount
                 ? `<select data-sub-acc title="Cuenta asociada">
@@ -2493,16 +2692,20 @@ const DineroApp = (function () {
                    </select>`
                 : '';
             row.innerHTML = `
-                <button type="button" class="icon-prev" data-sub-icon-btn title="Cambiar icono">🛒</button>
-                <input type="hidden" data-sub-icon value="🛒">
-                <input type="hidden" data-sub-basedate value="">
-                <input type="hidden" data-sub-freq value="none">
-                <input type="hidden" data-sub-est value="0">
-                <input type="text" data-sub-name placeholder="Nombre">
-                <input type="number" step="0.01" min="0" data-sub-budget placeholder="0.00 €">
-                ${accSelectHtml}
-                <button type="button" class="dv2-subcat-sched-pill" data-sub-sched-btn title="Configurar fecha aproximada, frecuencia e importe estimado">📅 Programar</button>
-                <button type="button" class="del" data-sub-del title="Eliminar"><i class="fas fa-times"></i></button>
+                <div class="dv2-subcat-editor-top">
+                    <button type="button" class="icon-prev" data-sub-icon-btn title="Cambiar icono">🛒</button>
+                    <input type="hidden" data-sub-icon value="🛒">
+                    <input type="text" data-sub-name placeholder="Nombre (ej. Luz, Agua...)">
+                    <input type="number" step="0.01" min="0" data-sub-budget placeholder="Presup. €">
+                    <button type="button" class="del" data-sub-del title="Eliminar"><i class="fas fa-times"></i></button>
+                </div>
+                <div class="dv2-subcat-editor-sub ${withAccount ? '' : 'no-acc'}">
+                    ${accSelectHtml}
+                    <label class="dv2-subcat-date-wrap" title="Fecha de referencia aproximada para calendario y cuenta">
+                        <span>Fecha ref.:</span>
+                        <input type="date" data-sub-basedate value="">
+                    </label>
+                </div>
             `;
             listEl.appendChild(row);
             row.querySelector('[data-sub-name]')?.focus();
@@ -2516,77 +2719,13 @@ const DineroApp = (function () {
         listEl.addEventListener('click', (e) => {
             const delBtn = e.target.closest('[data-sub-del]');
             if (delBtn) {
-                delBtn.closest('.dv2-subcat-editor-row')?.remove();
+                delBtn.closest('.dv2-subcat-editor-card')?.remove();
                 notify();
-                return;
-            }
-            const schedBtn = e.target.closest('[data-sub-sched-btn]');
-            if (schedBtn) {
-                const row = schedBtn.closest('.dv2-subcat-editor-row');
-                const subName = (row.querySelector('[data-sub-name]')?.value || '').trim() || 'Subcategoría';
-                const baseDateInput = row.querySelector('[data-sub-basedate]');
-                const freqInput = row.querySelector('[data-sub-freq]');
-                const estInput = row.querySelector('[data-sub-est]');
-                const budgetInput = row.querySelector('[data-sub-budget]');
-
-                const freqOpts = [
-                    { v: 'none', l: 'Sin programación (solo límite)' },
-                    { v: 'monthly', l: 'Mensual (cada mes)' },
-                    { v: 'bimonthly', l: 'Bimestral (cada 2 meses)' },
-                    { v: 'quarterly', l: 'Trimestral (cada 3 meses)' },
-                    { v: 'semiannual', l: 'Semestral (cada 6 meses)' },
-                    { v: 'annual', l: 'Anual (cada 12 meses)' }
-                ];
-
-                const subBody = openSubModal(
-                    `<span class="dv2-badge" style="background:#f59e0b">📅</span> Programar · ${escapeHtml(subName)}`,
-                    `
-                    <div class="dv2-row2">
-                        ${f('fssDate', 'Fecha base / Día aprox. de pago', inp('dv2SubBaseDate', { type: 'date', value: baseDateInput.value || todayISO() }))}
-                        ${f('fssFreq', 'Frecuencia', sel('dv2SubFreq', freqOpts, freqInput.value === 'none' ? 'monthly' : freqInput.value))}
-                    </div>
-                    <div style="font-size:11.5px;color:var(--text-muted);margin-top:-4px;">
-                        El día de la fecha base indica cuándo suele llegar el recibo (ej. día 20) y el mes marca el inicio para ciclos bimestrales, trimestrales o anuales.
-                    </div>
-                    ${f('fssAmt', 'Importe previsto (€)', inp('dv2SubSchedAmt', { type: 'number', step: '0.01', min: '0', value: budgetInput.value || '' }))}
-                    <div class="dv2-budget-block" style="margin-top:2px;">
-                        <label class="dv2-budget-switch-row">
-                            <span class="dv2-switch">
-                                <input type="checkbox" id="dv2SubIsEst" ${estInput.value === '1' ? 'checked' : ''}>
-                                <span class="dv2-switch-slider"></span>
-                            </span>
-                            <span class="dv2-budget-switch-label">Importe estimado (~) (orientativo)</span>
-                        </label>
-                    </div>
-                    `,
-                    `<button type="button" class="btn btn-secondary" id="dv2SubSchedCancel">Cancelar</button>
-                     <button type="button" class="btn btn-primary" id="dv2SubSchedOk"><i class="fas fa-check"></i> Aplicar</button>`
-                );
-
-                subBody.parentElement.querySelector('#dv2SubSchedCancel').onclick = closeSubModal;
-                subBody.parentElement.querySelector('#dv2SubSchedOk').onclick = () => {
-                    const newFreq = subBody.querySelector('#dv2SubFreq').value || 'none';
-                    const newDate = newFreq === 'none' ? '' : (subBody.querySelector('#dv2SubBaseDate').value || todayISO());
-                    const newEst = !!subBody.querySelector('#dv2SubIsEst').checked;
-                    const newAmt = parseFloat(subBody.querySelector('#dv2SubSchedAmt').value);
-
-                    baseDateInput.value = newDate;
-                    freqInput.value = newFreq;
-                    estInput.value = newEst ? '1' : '0';
-                    if (!isNaN(newAmt) && newAmt >= 0) {
-                        budgetInput.value = newAmt > 0 ? round2(newAmt) : '';
-                    }
-
-                    schedBtn.textContent = formatSubcatSchedBadge(newFreq, newDate, newEst);
-                    schedBtn.classList.toggle('active', newFreq !== 'none' || newEst);
-                    closeSubModal();
-                    notify();
-                };
                 return;
             }
             const iconBtn = e.target.closest('[data-sub-icon-btn]');
             if (iconBtn) {
-                const row = iconBtn.closest('.dv2-subcat-editor-row');
+                const row = iconBtn.closest('.dv2-subcat-editor-card');
                 const hiddenInput = row.querySelector('[data-sub-icon]');
                 const curIcon = hiddenInput ? hiddenInput.value : '🛒';
                 const subBody = openSubModal(
@@ -2615,7 +2754,7 @@ const DineroApp = (function () {
         const accounts = getAccounts();
         const result = [];
 
-        listEl.querySelectorAll('.dv2-subcat-editor-row').forEach(row => {
+        listEl.querySelectorAll('.dv2-subcat-editor-card').forEach(row => {
             const name = (row.querySelector('[data-sub-name]')?.value || '').trim();
             if (!name) return;
             const id = row.dataset.subId || uid('sub');
@@ -2626,8 +2765,6 @@ const DineroApp = (function () {
             const accountId = accSelect ? (accSelect.value || '') : (prev ? prev.accountId || '' : '');
             const accObj = accountId ? accounts.find(a => a.id === accountId) : null;
             const baseDate = (row.querySelector('[data-sub-basedate]')?.value || '').trim();
-            const frequency = (row.querySelector('[data-sub-freq]')?.value || 'none').trim();
-            const isEstimated = row.querySelector('[data-sub-est]')?.value === '1';
             const versions = prev ? { ...(prev.versions || {}) } : {};
             versions[mk] = { budgetAmount };
 
@@ -2638,8 +2775,8 @@ const DineroApp = (function () {
                 accountId,
                 accountName: accObj ? accObj.name : '',
                 baseDate,
-                frequency,
-                isEstimated,
+                frequency: 'none',
+                isEstimated: false,
                 includeInBudget: prev ? prev.includeInBudget !== false : true,
                 budgetAmount,
                 versions
@@ -2766,7 +2903,7 @@ const DineroApp = (function () {
         const wBudLabel = body.querySelector('#dv2WBudgetLabel');
 
         function syncWalletBudgetFromSubs() {
-            const subRows = body.querySelectorAll('[data-subcat-list] .dv2-subcat-editor-row');
+            const subRows = body.querySelectorAll('[data-subcat-list] .dv2-subcat-editor-card');
             if (subRows.length > 0) {
                 let sum = 0;
                 subRows.forEach(r => {
@@ -2774,7 +2911,7 @@ const DineroApp = (function () {
                 });
                 wAmtInput.value = round2(sum);
                 wAmtInput.disabled = true;
-                wBudLabel.textContent = 'Presupuesto total (suma automática de Mini-Wallets)';
+                wBudLabel.textContent = 'Presupuesto total (suma automática de subcategorías)';
                 wWrap.style.display = 'block';
             } else {
                 wAmtInput.disabled = false;
@@ -2860,7 +2997,7 @@ const DineroApp = (function () {
         const w = data.wallets.find(x => x.id === id);
         if (!w) return;
 
-        let selectedSubcat = initialSubcat || '';
+        const selectedSubcat = initialSubcat || '';
         const subs = w.subcategories || [];
 
         function buildWalletDetailHTML() {
@@ -2869,83 +3006,10 @@ const DineroApp = (function () {
                 ? subs.find(s => String(s.name || '').toLowerCase() === selectedSubcat.toLowerCase())
                 : null;
 
-            const forecast = getWalletMonthlyForecast(w, mk);
             const curBal = activeSubObj ? subWalletBalance(w, activeSubObj) : walletBalance(w);
-            const curBud = activeSubObj ? subWalletBudget(activeSubObj, mk) : forecast.budget;
-            const curSpent = activeSubObj ? subWalletSpent(w, activeSubObj, mk) : forecast.spent;
-            const curReserved = activeSubObj
-                ? ((activeSubObj.frequency && activeSubObj.frequency !== 'none') ? getWalletSubcatForecast(w, activeSubObj, mk).reserved : 0)
-                : forecast.reserved;
-            const curFree = curBud > 0 ? round2(curBud - curSpent - curReserved) : round2(curBal - curReserved);
+            const curBud = activeSubObj ? subWalletBudget(activeSubObj, mk) : walletBudgetAmount(w, mk);
+            const curSpent = activeSubObj ? subWalletSpent(w, activeSubObj, mk) : walletSpentThisMonth(w, mk);
             const pct = curBud > 0 ? Math.min(100, Math.round((curSpent / curBud) * 100)) : 0;
-
-            const subPillsHtml = subs.length > 0 ? `
-                <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:4px;">
-                    <button type="button" class="dv2-miniwallet-pill ${selectedSubcat === '' ? 'sel' : ''}" data-wsub-filter="">
-                        Todas (${fmtMoney(walletBalance(w))})
-                    </button>
-                    ${subs.map(s => `
-                        <button type="button" class="dv2-miniwallet-pill ${selectedSubcat.toLowerCase() === String(s.name || '').toLowerCase() ? 'sel' : ''}" data-wsub-filter="${escapeHtml(s.name)}">
-                            ${renderIcon(s.icon || '·', 13)} ${escapeHtml(s.name)} (${fmtMoney(subWalletBalance(w, s))})
-                        </button>`).join('')}
-                </div>` : '';
-
-            const forecastHtml = (!activeSubObj && forecast.bills.length > 0) ? `
-                <div class="dv2-forecast-box">
-                    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
-                        <span style="font-size:11px;font-weight:800;text-transform:uppercase;letter-spacing:.4px;color:var(--text-muted);">Previsiones del mes (${fmtMonth(mk)})</span>
-                        <span style="font-size:11px;font-weight:700;color:#d97706;">Reservado: ${fmtMoney(forecast.reserved)}</span>
-                    </div>
-                    <div class="dv2-forecast-list">
-                        ${forecast.bills.map(b => {
-                            const sub = b.sub;
-                            const estPrefix = sub.isEstimated ? '~' : '';
-                            if (b.state === 'offmonth') {
-                                return `
-                                <div class="dv2-forecast-row inactive">
-                                    <div style="display:flex;align-items:center;gap:8px;min-width:0;">
-                                        <span>${renderIcon(sub.icon || '·', 15)}</span>
-                                        <div style="min-width:0;">
-                                            <div style="font-weight:700;font-size:12.5px;">${escapeHtml(sub.name)}</div>
-                                            <div style="font-size:10.5px;color:var(--text-muted);">${periodLabel(sub.frequency)}${b.nextDateLabel ? ` · Próximo: ${b.nextDateLabel}` : ''}</div>
-                                        </div>
-                                    </div>
-                                    <span class="dv2-forecast-badge offmonth">Próximo mes</span>
-                                </div>`;
-                            }
-                            if (b.state === 'covered') {
-                                return `
-                                <div class="dv2-forecast-row">
-                                    <div style="display:flex;align-items:center;gap:8px;min-width:0;">
-                                        <span>${renderIcon(sub.icon || '·', 15)}</span>
-                                        <div style="min-width:0;">
-                                            <div style="font-weight:700;font-size:12.5px;">${escapeHtml(sub.name)}</div>
-                                            <div style="font-size:10.5px;color:var(--text-muted);">${b.approxDateLabel} · ${periodLabel(sub.frequency)}</div>
-                                        </div>
-                                    </div>
-                                    <div style="display:flex;align-items:center;gap:8px;">
-                                        <span style="font-weight:800;font-size:12.5px;">${fmtMoney(b.amount)}</span>
-                                        <span class="dv2-forecast-badge covered">✓ Cubierta</span>
-                                    </div>
-                                </div>`;
-                            }
-                            return `
-                            <div class="dv2-forecast-row interactive" data-select-bill-sub="${escapeHtml(sub.name)}" title="Clic para registrar el gasto de ${escapeHtml(sub.name)}">
-                                <div style="display:flex;align-items:center;gap:8px;min-width:0;">
-                                    <span>${renderIcon(sub.icon || '·', 15)}</span>
-                                    <div style="min-width:0;">
-                                        <div style="font-weight:700;font-size:12.5px;">${escapeHtml(sub.name)}</div>
-                                        <div style="font-size:10.5px;color:var(--text-muted);">${b.approxDateLabel} · ${periodLabel(sub.frequency)}</div>
-                                    </div>
-                                </div>
-                                <div style="display:flex;align-items:center;gap:8px;flex-shrink:0;">
-                                    <span style="font-weight:800;font-size:12.5px;">${estPrefix}${fmtMoney(b.amount)}</span>
-                                    <span class="dv2-forecast-badge pending">Pendiente</span>
-                                </div>
-                            </div>`;
-                        }).join('')}
-                    </div>
-                </div>` : '';
 
             const subSelectHtml = subs.length > 0
                 ? `<select class="dv2-select" id="dv2WMSubcat">
@@ -2960,27 +3024,20 @@ const DineroApp = (function () {
 
             return `
             <div>
-                <div style="font-size:11px;font-weight:800;text-transform:uppercase;color:var(--text-muted);">${activeSubObj ? `Subcategoría · ${escapeHtml(activeSubObj.name)}` : 'Saldo disponible en monedero'}</div>
+                <div style="font-size:11px;font-weight:800;text-transform:uppercase;color:var(--text-muted);">${activeSubObj ? `Subcategoría · ${escapeHtml(activeSubObj.name)}` : 'Disponible en monedero'}</div>
                 <div class="dv2-wallet-amt" style="color:${curBal < 0 ? 'var(--danger)' : '#f59e0b'}">${fmtMoney(curBal)}</div>
             </div>
 
             ${curBud > 0 ? `
             <div>
-                <div class="dv2-progress" style="margin:4px 0;--dv2-accent:${curFree < 0 ? 'var(--danger)' : '#f59e0b'}">
+                <div class="dv2-progress" style="margin:4px 0;--dv2-accent:${curSpent > curBud ? 'var(--danger)' : '#f59e0b'}">
                     <div class="dv2-progress-fill" style="width:${pct}%"></div>
                 </div>
                 <div class="dv2-progress-meta">
-                    <span>Gastado: <strong>${fmtMoney(curSpent)}</strong>${curReserved > 0 ? ` · Reservado: <strong>${fmtMoney(curReserved)}</strong>` : ''}</span>
-                    <span>Margen libre real: <strong style="color:${curFree < 0 ? 'var(--danger)' : 'var(--success)'}">${fmtMoney(curFree)}</strong> / ${fmtMoney(curBud)}</span>
+                    <span>Gastado (real): <strong>${fmtMoney(curSpent)}</strong></span>
+                    <span>Presupuestado: <strong>${fmtMoney(curBud)}</strong></span>
                 </div>
-            </div>` : (curReserved > 0 ? `
-            <div class="dv2-progress-meta">
-                <span>Reservado mes: <strong>${fmtMoney(curReserved)}</strong></span>
-                <span>Margen libre real: <strong style="color:${curFree < 0 ? 'var(--danger)' : 'var(--success)'}">${fmtMoney(curFree)}</strong></span>
-            </div>` : '')}
-
-            ${subPillsHtml}
-            ${forecastHtml}
+            </div>` : ''}
 
             <div class="dv2-debt-entry-bar">
                 <div style="font-size:11px;font-weight:800;text-transform:uppercase;letter-spacing:.4px;color:var(--text-muted);">Registrar movimiento en monedero</div>
@@ -3010,7 +3067,7 @@ const DineroApp = (function () {
                 <div style="font-size:11px;font-weight:800;text-transform:uppercase;letter-spacing:.4px;color:var(--text-muted);margin-bottom:6px;">
                     Movimientos reales (${filteredMovs.length})
                 </div>
-                <div style="max-height:220px;overflow-y:auto;">
+                <div style="max-height:240px;overflow-y:auto;">
                     ${filteredMovs.slice(0, 30).map(m => `
                         <div class="dv2-mov-line" style="align-items:center;">
                             <span class="dv2-mov-date">${fmtDate(m.date)}</span>
@@ -3031,8 +3088,6 @@ const DineroApp = (function () {
             `<button class="btn btn-secondary" id="dv2WDClose">Cerrar</button>
              <button class="btn btn-secondary" id="dv2WDEdit"><i class="fas fa-pen"></i> Editar</button>`
         );
-        const modalCard = body.closest('.dv2-modal');
-        if (modalCard) modalCard.classList.add('wide');
 
         function refreshWalletDetail() {
             body.innerHTML = buildWalletDetailHTML();
@@ -3040,29 +3095,6 @@ const DineroApp = (function () {
         }
 
         function bindWalletDetailEvents() {
-            body.querySelectorAll('[data-wsub-filter]').forEach(btn => {
-                btn.onclick = () => {
-                    selectedSubcat = btn.dataset.wsubFilter || '';
-                    refreshWalletDetail();
-                };
-            });
-
-            body.querySelectorAll('[data-select-bill-sub]').forEach(row => {
-                row.onclick = () => {
-                    const subName = row.dataset.selectBillSub || '';
-                    const subSel = body.querySelector('#dv2WMSubcat');
-                    const typeSel = body.querySelector('#dv2WMType');
-                    const conceptInp = body.querySelector('#dv2WMConcept');
-                    const amtInp = body.querySelector('#dv2WMAmt');
-                    if (typeSel) typeSel.value = 'out';
-                    if (subSel) subSel.value = subName;
-                    const subObj = subs.find(s => String(s.name || '').toLowerCase() === subName.toLowerCase());
-                    if (conceptInp && !conceptInp.value) conceptInp.value = subName;
-                    if (amtInp && subObj && Number(subObj.budgetAmount) > 0) amtInp.value = Number(subObj.budgetAmount);
-                    amtInp?.focus();
-                };
-            });
-
             body.querySelector('#dv2WMAddBtn')?.addEventListener('click', () => {
                 const type = body.querySelector('#dv2WMType').value;
                 const subcatEl = body.querySelector('#dv2WMSubcat');
@@ -3139,187 +3171,241 @@ const DineroApp = (function () {
         body.parentElement.querySelector('#dv2WDEdit').onclick = () => { closeModal(); openWalletModal(w.id); };
     }
 
-    /* --- DEBT MODAL (Creación de cuenta abierta con saldo con signo) --- */
-    function openDebtModal(editId) {
-        if (editId) {
-            openDebtDetailModal(editId);
+    /* --- SALDAR DEUDA (Modal rápido desde tabla o detalle) --- */
+    function openSettleDebtModal(id, onSettled) {
+        const d = data.debts.find(x => x.id === id);
+        if (!d) return;
+        ensureDebtEntries(d);
+        const net = d.netBalance;
+        if (Math.abs(net) < 0.005) {
+            toast('Esta deuda ya está saldada');
             return;
         }
-        let initialSign = 'against'; // 'against' (− Le debo / Me presta) | 'favor' (+ Me debe / Le presto)
-        const accOpts = getAccounts().map(a => ({ v: a.id, l: a.name }));
-        const plannedSplits = [];
+
+        const absAmt = round2(Math.abs(net));
+        const isOwed = net < 0; // Tú debes -> pagas (+ favor)
+        const accounts = getAccounts();
+        const accOpts = accounts.map(a => ({ v: a.id, l: a.name }));
+        const defaultAcc = resolveAccount(d);
+        const hasAcc = !!defaultAcc;
+
+        const body = openSubModal(
+            `<span class="dv2-badge" style="background:var(--success)">✓</span> Saldar deuda · ${escapeHtml(d.name)}`,
+            `
+            <div style="font-size:13px;line-height:1.45;">
+                ${isOwed
+                    ? `Vas a liquidar el saldo pendiente de <strong style="color:#ef4444;">${fmtMoney(absAmt)}</strong> que debes a <strong>${escapeHtml(d.name)}</strong>.`
+                    : `Vas a registrar el cobro de <strong style="color:#0ea5e9;">${fmtMoney(absAmt)}</strong> que te debía <strong>${escapeHtml(d.name)}</strong>.`}
+            </div>
+            <div class="dv2-row2">
+                ${f('fsdDate', 'Fecha de liquidación', inp('dv2SettleDate', { type: 'date', value: todayISO() }))}
+                ${f('fsdNote', 'Concepto del movimiento', inp('dv2SettleConcept', { value: 'Saldar deuda' }))}
+            </div>
+            ${accOpts.length > 0 ? `
+            <div class="dv2-budget-block" style="margin-top:2px;">
+                <label class="dv2-budget-switch-row">
+                    <span class="dv2-switch">
+                        <input type="checkbox" id="dv2SettleReflect" ${hasAcc ? 'checked' : ''}>
+                        <span class="dv2-switch-slider"></span>
+                    </span>
+                    <span class="dv2-budget-switch-label">Reflejar en cuenta bancaria</span>
+                </label>
+                <div id="dv2SettleAccWrap" style="display:${hasAcc ? 'block' : 'none'};margin-top:8px;">
+                    ${sel('dv2SettleAcc', accOpts, defaultAcc ? defaultAcc.id : ((accOpts[0] || {}).v || ''))}
+                </div>
+            </div>` : ''}
+            `,
+            `<button type="button" class="btn btn-secondary" id="dv2SettleCancel">Cancelar</button>
+             <button type="button" class="btn" id="dv2SettleOk" style="background:var(--success);color:#fff;border-color:var(--success);"><i class="fas fa-check"></i> Confirmar y saldar (${fmtMoney(absAmt)})</button>`
+        );
+
+        const reflectChk = body.querySelector('#dv2SettleReflect');
+        const accWrap = body.querySelector('#dv2SettleAccWrap');
+        if (reflectChk && accWrap) {
+            reflectChk.onchange = () => { accWrap.style.display = reflectChk.checked ? 'block' : 'none'; };
+        }
+
+        body.parentElement.querySelector('#dv2SettleCancel').onclick = closeSubModal;
+        body.parentElement.querySelector('#dv2SettleOk').onclick = () => {
+            const date = body.querySelector('#dv2SettleDate').value || todayISO();
+            const concept = body.querySelector('#dv2SettleConcept').value.trim() || 'Saldar deuda';
+            const chosenAccId = (reflectChk && reflectChk.checked) ? (body.querySelector('#dv2SettleAcc')?.value || '') : '';
+            const entryType = isOwed ? 'favor' : 'against';
+            const entryId = uid('de');
+            let movementId = null;
+
+            if (chosenAccId) {
+                const acc = getAccounts().find(a => a.id === chosenAccId);
+                if (acc) {
+                    const signedAmt = isOwed ? -absAmt : absAmt;
+                    const mv = registerMovement({
+                        date,
+                        concept: `${concept} · ${d.name}`,
+                        amount: signedAmt,
+                        type: isOwed ? 'out' : 'in',
+                        accountId: acc.id,
+                        module: 'Deudas',
+                        category: d.name,
+                        link: { kind: 'debt', id: d.id, entryId }
+                    });
+                    if (mv) movementId = mv.id;
+                }
+            }
+
+            d.entries = d.entries || [];
+            d.entries.push({
+                id: entryId,
+                entryType,
+                date,
+                concept,
+                amount: absAmt,
+                accountId: chosenAccId,
+                affectsAccount: !!chosenAccId,
+                movementId
+            });
+            recalcDebtTotals(d);
+            saveData('debt-settled');
+            closeSubModal();
+            renderAll();
+            if (typeof onSettled === 'function') onSettled();
+            toast(`Deuda con ${d.name} saldada (0,00 €)`);
+        };
+    }
+
+    function openDebtModal(editId) {
+        const d = editId ? data.debts.find(x => x.id === editId) : null;
+        if (d) {
+            openDebtDetailModal(d.id);
+            return;
+        }
+        const accounts = getAccounts();
+        const accOpts = [{ v: '', l: '— Sin cuenta —' }].concat(accounts.map(a => ({ v: a.id, l: a.name })));
+        let initEntryType = 'against';
 
         const body = openModal(
-            `<span class="dv2-badge" style="background:#ef4444">🔄</span> Nueva ficha en Debts`,
+            `<span class="dv2-badge" style="background:#ef4444">🔄</span> Nueva deuda / cuenta abierta`,
             '#ef4444',
             `
-            ${f('fd1', 'Icono', emojiPicker('dv2DEmoji', '🔄'))}
+            ${f('fd0', 'Icono', emojiPicker('dv2DEmoji', '🔄'))}
             <div class="dv2-row2">
-                ${f('fd2', 'Persona / Entidad', inp('dv2DName', { placeholder: 'Ej. Suegra, Compañero piso...' }))}
-                ${f('fdAcc', 'Cuenta vinculada', sel('dv2DAcc', [{ v: '', l: '— Sin cuenta —' }].concat(accOpts), ''))}
+                ${f('fd1', 'Persona o entidad', inp('dv2DName', { placeholder: 'Ej. Laura, Cena grupo, Hacienda...' }))}
+                ${f('fd2', 'Fecha prevista', inp('dv2DDue', { type: 'date', value: '' }))}
             </div>
-            <div class="dv2-field"><label>Sentido del saldo inicial (opcional)</label>
-                <div class="dv2-debt-entry-modes" id="dv2DSignSeg">
-                    <button type="button" class="dv2-debt-emode-btn against sel" data-dsign="against">− Me presta / Le debo</button>
-                    <button type="button" class="dv2-debt-emode-btn favor" data-dsign="favor">+ Le pago / Presto</button>
+            <div class="dv2-field">
+                <label>Saldo inicial (opcional)</label>
+                <div class="dv2-debt-entry-modes" id="dv2DNewModes" style="margin-bottom:8px;">
+                    <button type="button" class="dv2-debt-emode-btn against sel" data-dnewtype="against">− Me presta / Le debo</button>
+                    <button type="button" class="dv2-debt-emode-btn favor" data-dnewtype="favor">+ Me debe / Le presto</button>
+                </div>
+                <div class="dv2-row2">
+                    ${inp('dv2DAmt', { type: 'number', step: '0.01', min: '0', placeholder: 'Importe inicial (€)' })}
+                    ${inp('dv2DNote', { placeholder: 'Concepto (ej. Saldo inicial)' })}
                 </div>
             </div>
             <div class="dv2-row2">
-                ${f('fd3', 'Importe inicial (€) (opcional)', inp('dv2DAmt', { type: 'number', step: '0.01', min: '0', placeholder: '0.00' }))}
-                ${f('fd4', 'Fecha prevista / límite', inp('dv2DDue', { type: 'date', value: '' }))}
-            </div>
-            ${f('fd7', 'Concepto inicial (opcional)', inp('dv2DNote', { placeholder: 'Ej. Compra supermercado' }))}
-
-            <div class="dv2-budget-block">
-                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
-                    <label class="dv2-budget-switch-row">
-                        <span class="dv2-switch">
-                            <input type="checkbox" id="dv2DInclBudget">
-                            <span class="dv2-switch-slider"></span>
-                        </span>
-                        <span class="dv2-budget-switch-label">Añadir al Presupuesto</span>
+                ${f('fd3', 'Cuenta asociada', sel('dv2DAcc', accOpts, ''))}
+                <div class="dv2-field" style="display:flex;align-items:flex-end;padding-bottom:4px;">
+                    <label style="display:inline-flex;align-items:center;gap:6px;text-transform:none;font-size:12px;color:var(--text-secondary);cursor:pointer;margin:0;">
+                        <input type="checkbox" id="dv2DReflectBank"> Reflejar en saldo bancario
                     </label>
                 </div>
-                <div class="dv2-budget-amount-wrap" id="dv2DBudgetAmtWrap" style="display:none;">
-                    <label class="dv2-budget-amount-label">Cuota mensual personalizada (vacío = saldo negativo total)</label>
-                    <input class="dv2-input" type="number" step="0.01" min="0" id="dv2DBudgetAmt" placeholder="Vacío = saldo pendiente" style="width:100%">
-                    
-                    <div style="margin-top:12px; border-top:1px dashed var(--border); padding-top:12px;">
-                        <div style="font-size:11.5px; font-weight:700; color:var(--text-muted); margin-bottom:6px;">TROCEO DEL PAGO (Opcional)</div>
-                        <div id="dv2DSplitsList" style="display:flex; flex-direction:column; gap:6px; margin-bottom:8px;"></div>
-                        <div style="display:flex; gap:8px;">
-                            <button type="button" class="dv2-mini-btn" id="dv2DAddSplit"><i class="fas fa-plus"></i> Añadir Mes</button>
-                            <button type="button" class="dv2-mini-btn" id="dv2DSplitEven" style="color:var(--primary)">Equidistar</button>
-                        </div>
-                    </div>
-                </div>
             </div>
-            `,
-            `<button class="btn btn-secondary" id="dv2DCancel">Cancelar</button><button class="btn btn-primary" id="dv2DSave"><i class="fas fa-save"></i> Crear ficha</button>`
+            <div class="dv2-budget-block">
+                <label class="dv2-budget-switch-row">
+                    <span class="dv2-switch">
+                        <input type="checkbox" id="dv2DInclBudget">
+                        <span class="dv2-switch-slider"></span>
+                    </span>
+                    <span class="dv2-budget-switch-label">Añadir al Presupuesto (si hay saldo en contra)</span>
+                </label>
+                <div class="dv2-budget-amount-wrap" id="dv2DBudgetWrap" style="display:none;">
+                    <label class="dv2-budget-amount-label">Cuota mensual personalizada (vacío = total pendiente)</label>
+                    <input class="dv2-input" type="number" step="0.01" min="0" id="dv2DBudgetAmt" placeholder="0.00" style="width:100%">
+                </div>
+            </div>`,
+            `<button class="btn btn-secondary" id="dv2DCancel">Cancelar</button>
+             <button class="btn btn-primary" id="dv2DSave"><i class="fas fa-save"></i> Crear ficha</button>`
         );
+
         bindEmojiPicker(body, 'dv2DEmoji');
 
-        const seg = body.querySelector('#dv2DSignSeg');
-        seg.addEventListener('click', (e) => {
-            const b = e.target.closest('[data-dsign]');
-            if (!b) return;
-            initialSign = b.dataset.dsign;
-            seg.querySelectorAll('button').forEach(x => x.classList.toggle('sel', x === b));
+        body.querySelector('#dv2DNewModes').addEventListener('click', (e) => {
+            const btn = e.target.closest('[data-dnewtype]');
+            if (!btn) return;
+            initEntryType = btn.dataset.dnewtype;
+            body.querySelectorAll('[data-dnewtype]').forEach(b => b.classList.toggle('sel', b === btn));
         });
 
-        const dTgl = body.querySelector('#dv2DInclBudget');
-        const dWrap = body.querySelector('#dv2DBudgetAmtWrap');
-        dTgl.addEventListener('change', () => { dWrap.style.display = dTgl.checked ? 'block' : 'none'; });
-
-        const splitsListEl = body.querySelector('#dv2DSplitsList');
-        function renderSplits() {
-            splitsListEl.innerHTML = plannedSplits.map((s, i) => `
-                <div style="display:flex; gap:6px; align-items:center;" data-split-idx="${i}">
-                    <input type="month" class="dv2-input" style="flex:1;" data-split-field="month" value="${escapeHtml(s.month)}">
-                    <input type="number" step="0.01" min="0" class="dv2-input" style="width:100px;" data-split-field="amount" value="${Number(s.amount || 0)}">
-                    <button type="button" class="dv2-mini-btn" style="color:var(--danger)" data-split-del="${i}"><i class="fas fa-times"></i></button>
-                </div>
-            `).join('');
-        }
-        splitsListEl.addEventListener('input', (e) => {
-            const row = e.target.closest('[data-split-idx]');
-            if (!row) return;
-            const i = Number(row.dataset.splitIdx);
-            const field = e.target.dataset.splitField;
-            if (plannedSplits[i] && field) {
-                plannedSplits[i][field] = field === 'amount' ? Math.max(0, round2(parseFloat(e.target.value) || 0)) : e.target.value;
-            }
-        });
-        splitsListEl.addEventListener('click', (e) => {
-            const delBtn = e.target.closest('[data-split-del]');
-            if (delBtn) {
-                plannedSplits.splice(Number(delBtn.dataset.splitDel), 1);
-                renderSplits();
-            }
-        });
-
-        body.querySelector('#dv2DAddSplit').onclick = () => {
-            plannedSplits.push({ month: currentMonthKey(), amount: 0 });
-            renderSplits();
-        };
-        body.querySelector('#dv2DSplitEven').onclick = () => {
-            const total = parseFloat(body.querySelector('#dv2DAmt').value) || 0;
-            if (plannedSplits.length === 0) {
-                plannedSplits.push({ month: currentMonthKey(), amount: 0 }, { month: addMonths(todayISO(), 1).slice(0, 7), amount: 0 });
-            }
-            const per = round2(total / plannedSplits.length);
-            plannedSplits.forEach(s => { s.amount = per; });
-            renderSplits();
-        };
-        renderSplits();
+        const inclChk = body.querySelector('#dv2DInclBudget');
+        const budWrap = body.querySelector('#dv2DBudgetWrap');
+        inclChk.onchange = () => { budWrap.style.display = inclChk.checked ? 'block' : 'none'; };
 
         body.parentElement.querySelector('#dv2DCancel').onclick = closeModal;
         body.parentElement.querySelector('#dv2DSave').onclick = () => {
             const name = body.querySelector('#dv2DName').value.trim();
-            if (!name) { toast('Escribe un nombre para la ficha', 'error'); return; }
+            if (!name) {
+                toast('Escribe el nombre de la persona o entidad', 'error');
+                return;
+            }
+            const dueDate = body.querySelector('#dv2DDue').value || '';
             const initAmt = round2(parseFloat(body.querySelector('#dv2DAmt').value) || 0);
-            const note = body.querySelector('#dv2DNote').value.trim();
-            const incl = dTgl.checked;
-            const amtRaw = body.querySelector('#dv2DBudgetAmt').value;
+            const initConcept = body.querySelector('#dv2DNote').value.trim() || 'Saldo inicial';
+            const accId = body.querySelector('#dv2DAcc').value || null;
+            const reflectBank = body.querySelector('#dv2DReflectBank').checked;
+            const incl = inclChk.checked;
+            const customBud = incl ? round2(parseFloat(body.querySelector('#dv2DBudgetAmt').value) || 0) : 0;
             const mk = currentMonthKey();
 
-            const customBudget = incl && amtRaw && parseFloat(amtRaw) > 0 ? round2(parseFloat(amtRaw)) : 0;
-            /* Conservar meses con 0,00 € explícito en el troceo */
-            const validSplits = plannedSplits.filter(s => s.month && Number(s.amount) >= 0);
-            const versions = {};
-
-            if (validSplits.length > 0) {
-                validSplits.forEach(s => {
-                    versions[s.month] = { budgetAmount: round2(Number(s.amount || 0)) };
-                });
-                const currentSplit = validSplits.find(s => s.month === mk);
-                versions[mk] = { budgetAmount: currentSplit ? round2(Number(currentSplit.amount || 0)) : 0 };
-            } else {
-                versions[mk] = { budgetAmount: customBudget };
-            }
-
+            const debtId = uid('d');
             const entries = [];
             if (initAmt > 0) {
+                const entryId = uid('de');
+                let movementId = null;
+                if (reflectBank && accId) {
+                    const isFavor = initEntryType === 'favor';
+                    const mv = registerMovement({
+                        date: todayISO(),
+                        concept: `${isFavor ? 'Préstamo a' : 'Recibido de'} ${name} · ${initConcept}`,
+                        amount: isFavor ? -initAmt : initAmt,
+                        type: isFavor ? 'out' : 'in',
+                        accountId: accId,
+                        module: 'Deudas',
+                        category: name,
+                        link: { kind: 'debt', id: debtId, entryId }
+                    });
+                    if (mv) movementId = mv.id;
+                }
                 entries.push({
-                    id: uid('de'),
-                    entryType: initialSign,
+                    id: entryId,
+                    entryType: initEntryType,
                     date: todayISO(),
-                    concept: note || name,
+                    concept: initConcept,
                     amount: initAmt,
-                    accountId: '',
-                    affectsAccount: false,
-                    movementId: null
+                    accountId: reflectBank && accId ? accId : '',
+                    affectsAccount: !!(reflectBank && accId),
+                    movementId
                 });
             }
 
-            const obj = {
-                id: uid('d'),
-                kind: initialSign === 'favor' ? 'receive' : 'pay',
+            const newDebt = {
+                id: debtId,
                 emoji: pickedEmoji(body, 'dv2DEmoji'),
                 name,
-                total: 0,
-                returned: 0,
-                dueDate: body.querySelector('#dv2DDue').value || '',
-                accountId: body.querySelector('#dv2DAcc').value || null,
+                dueDate,
+                accountId: accId,
                 includeInBudget: incl,
-                budgetAmount: validSplits.length > 0 ? Number((versions[mk] && versions[mk].budgetAmount) || 0) : customBudget,
-                versions,
+                budgetAmount: customBud,
+                versions: customBud > 0 ? { [mk]: { budgetAmount: customBud } } : {},
                 subcategories: [],
-                plannedSplits: validSplits,
-                counterparty: '',
-                note,
-                entries,
-                history: []
+                plannedSplits: [],
+                entries
             };
-            recalcDebtTotals(obj);
-            data.debts.push(obj);
+            recalcDebtTotals(newDebt);
+            data.debts.push(newDebt);
             saveData('debt-created');
             closeModal();
             renderAll();
-            toast('Ficha de deuda creada');
-            if (initAmt <= 0) {
-                openDebtDetailModal(obj.id, { focusQuickAdd: true });
-            }
+            toast(`Ficha «${name}» creada`);
         };
     }
 
@@ -3619,12 +3705,42 @@ const DineroApp = (function () {
             colInit,
             buildModalHTML(),
             `<button class="dv2-danger-link" id="dv2DDDel">Eliminar ficha</button>
+             ${Math.abs(netInit) >= 0.005 ? `<button class="btn" id="dv2DDSettle" style="background:var(--success);color:#fff;border-color:var(--success);"><i class="fas fa-check"></i> Saldar deuda</button>` : ''}
              <button class="btn btn-secondary" id="dv2DDClose">Cerrar</button>`
         );
         const modalCard = body.closest('.dv2-modal');
         if (modalCard) modalCard.classList.add('wide');
 
+        const settleModalBtn = body.parentElement.querySelector('#dv2DDSettle');
+        if (settleModalBtn) {
+            settleModalBtn.onclick = () => openSettleDebtModal(d.id, () => closeModal());
+        }
+
         function refreshModalUI(focusInput) {
+            recalcDebtTotals(d);
+            const curNet = d.netBalance;
+            const curCol = curNet < -0.005 ? '#ef4444' : curNet > 0.005 ? '#0ea5e9' : '#10b981';
+            const titleEl = body.parentElement.querySelector('.dv2-modal-title');
+            if (titleEl) {
+                titleEl.innerHTML = `<span class="dv2-badge" style="background:${curCol}">${renderIcon(d.emoji || '🔄', 16)}</span> ${escapeHtml(d.name)} · <span style="font-size:12.5px;color:${curCol};font-weight:800;">${fmtSignedMoney(curNet)}</span>`;
+            }
+            const footEl = body.parentElement.querySelector('.dv2-modal-foot');
+            if (footEl) {
+                footEl.innerHTML = `<button class="dv2-danger-link" id="dv2DDDel">Eliminar ficha</button>
+                 ${Math.abs(curNet) >= 0.005 ? `<button class="btn" id="dv2DDSettle" style="background:var(--success);color:#fff;border-color:var(--success);"><i class="fas fa-check"></i> Saldar deuda</button>` : ''}
+                 <button class="btn btn-secondary" id="dv2DDClose">Cerrar</button>`;
+                const newSettleBtn = footEl.querySelector('#dv2DDSettle');
+                if (newSettleBtn) newSettleBtn.onclick = () => openSettleDebtModal(d.id, () => closeModal());
+                footEl.querySelector('#dv2DDClose').onclick = closeModal;
+                footEl.querySelector('#dv2DDDel').onclick = () => confirmDelete(`¿Eliminar toda la ficha «${d.name}»?`, () => {
+                    (d.entries || []).forEach(e => revertAccountMovementForDebtEntry(e));
+                    data.debts = data.debts.filter(x => x.id !== d.id);
+                    saveData('debt-deleted');
+                    closeModal();
+                    renderAll();
+                    toast('Ficha eliminada');
+                });
+            }
             body.innerHTML = buildModalHTML();
             bindModalEvents(focusInput);
         }
@@ -5181,6 +5297,8 @@ const DineroApp = (function () {
                         budgetAmount: subWalletBudget(sub, mk),
                         spentAmount: subWalletSpent(w, sub, mk),
                         balance: subWalletBalance(w, sub),
+                        baseDate: sub.baseDate || '',
+                        dueDate: sub.baseDate || '',
                         accountId: subAcc ? subAcc.id : null,
                         accountName: subAcc ? subAcc.name : '',
                         includeInBudget: sub.includeInBudget !== false
