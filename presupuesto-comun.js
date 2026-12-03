@@ -1,5 +1,7 @@
 /* =============================================================================
-   PRESUPUESTO-COMUN.JS · v29 — Sincronizado con Dinero v4.4
+   PRESUPUESTO-COMUN.JS · v30 — Sincronizado con Dinero v4.4
+   - Restaurada la regla estricta "Enviar al presupuesto" (includeInBudget) en todas
+     las categorías (incluyendo Wallets y subcategorías) y panel rápido de gestión
    - Ticks de pago directo: igualan gasto real al presupuesto y registran movimiento
    - KPIs simplificados (Presupuesto Total y Saldo Real Cuentas)
    - Panel Groceries & Leisure por semanas limpio (sin resumen superior, sin chinchetas,
@@ -77,7 +79,7 @@ const BudgetApp = (function () {
        ========================================================= */
     function injectModuleStyles() {
         if (!window.App || typeof App.injectStylesheet !== 'function') return;
-        App.injectStylesheet('presupuesto-comun-v29-styles', `
+        App.injectStylesheet('presupuesto-comun-v30-styles', `
             .pc-kpis-v4.pc-kpis-2col {
                 grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
             }
@@ -88,6 +90,77 @@ const BudgetApp = (function () {
             }
             .pc-week-list.pc-week-4col .pc-week-row {
                 grid-template-columns: minmax(82px, 1.05fr) minmax(112px, 1.35fr) minmax(88px, 1fr) minmax(82px, 0.95fr) !important;
+            }
+            .pc-stb-group {
+                margin-bottom: 14px;
+            }
+            .pc-stb-group-title {
+                font-size: 11px;
+                font-weight: 800;
+                text-transform: uppercase;
+                letter-spacing: 0.04em;
+                color: var(--text-muted);
+                margin-bottom: 6px;
+                padding-bottom: 4px;
+                border-bottom: 1px solid var(--border);
+                display: flex;
+                align-items: center;
+                justify-content: space-between;
+            }
+            .pc-stb-row {
+                display: flex;
+                align-items: center;
+                justify-content: space-between;
+                gap: 10px;
+                padding: 8px 10px;
+                border-radius: 8px;
+                background: var(--bg);
+                border: 1px solid var(--border);
+                margin-bottom: 6px;
+            }
+            .pc-stb-row.is-sub {
+                margin-left: 20px;
+                padding: 6px 10px;
+                background: transparent;
+                border-style: dashed;
+            }
+            .pc-switch {
+                position: relative;
+                display: inline-block;
+                width: 38px;
+                height: 22px;
+                flex-shrink: 0;
+                cursor: pointer;
+            }
+            .pc-switch input {
+                opacity: 0;
+                width: 0;
+                height: 0;
+            }
+            .pc-switch-slider {
+                position: absolute;
+                inset: 0;
+                background: var(--border);
+                border-radius: 999px;
+                transition: background 0.18s ease;
+            }
+            .pc-switch-slider::before {
+                content: '';
+                position: absolute;
+                height: 16px;
+                width: 16px;
+                left: 3px;
+                top: 3px;
+                background: #fff;
+                border-radius: 50%;
+                transition: transform 0.18s ease;
+                box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
+            }
+            .pc-switch input:checked + .pc-switch-slider {
+                background: var(--primary, #2563eb);
+            }
+            .pc-switch input:checked + .pc-switch-slider::before {
+                transform: translateX(16px);
             }
         `);
     }
@@ -418,11 +491,13 @@ const BudgetApp = (function () {
         if (!d) return empty;
         mk = mk || currentPeriod;
 
+        /* Regla estricta: solo entran elementos con "Enviar al presupuesto" (includeInBudget) activado */
         const recurring = (d.recurring || [])
-            .filter(r => r.active && r.includeInBudget)
+            .filter(r => r.active && Boolean(r.includeInBudget))
             .filter(r => !r.nextDate || String(r.nextDate).slice(0, 7) <= mk || spentFor('recurring', r, mk) > 0)
             .map(r => {
-                const subs = Array.isArray(r.subcategories) ? r.subcategories : [];
+                const subs = (Array.isArray(r.subcategories) ? r.subcategories : [])
+                    .filter(sc => sc.includeInBudget !== false);
                 const subSum = round2(subs.reduce((s, sc) => s + effectiveSubBudget('recurring', sc, mk), 0));
                 const schedule = getProjectedSchedule('recurring', r, mk);
                 const rawBudget = (subs.length > 0 && subSum > 0) ? subSum : (effectiveBudget(r, mk) || Number(r.amount || 0));
@@ -442,13 +517,10 @@ const BudgetApp = (function () {
             .sort((a, b) => (a.schedule?.day || 99) - (b.schedule?.day || 99));
 
         const wallets = (d.wallets || [])
-            .filter(w => {
-                const subs = Array.isArray(w.subcategories) ? w.subcategories : [];
-                const subSum = subs.reduce((s, sc) => s + effectiveSubBudget('wallet', sc, mk), 0);
-                return effectiveBudget(w, mk) > 0 || subSum > 0 || w.includeInBudget || spentFor('wallet', w, mk) > 0;
-            })
+            .filter(w => Boolean(w.includeInBudget))
             .map(w => {
-                const subs = Array.isArray(w.subcategories) ? w.subcategories : [];
+                const subs = (Array.isArray(w.subcategories) ? w.subcategories : [])
+                    .filter(sc => sc.includeInBudget !== false);
                 const hasSubs = subs.length > 0;
                 const budget = hasSubs
                     ? round2(subs.reduce((s, sc) => s + effectiveSubBudget('wallet', sc, mk), 0))
@@ -476,7 +548,7 @@ const BudgetApp = (function () {
             });
 
         const loans = (d.loans || [])
-            .filter(l => l.includeInBudget && ((l.paidCount || 0) < (l.installments || 0) || spentFor('loan', l, mk) > 0))
+            .filter(l => Boolean(l.includeInBudget) && ((l.paidCount || 0) < (l.installments || 0) || spentFor('loan', l, mk) > 0))
             .map(l => ({
                 id: l.id,
                 type: 'loan',
@@ -484,14 +556,14 @@ const BudgetApp = (function () {
                 name: l.name,
                 budget: effectiveBudget(l, mk) || Number(l.installmentAmount || 0),
                 spent: spentFor('loan', l, mk),
-                subcats: l.subcategories || [],
+                subcats: (l.subcategories || []).filter(sc => sc.includeInBudget !== false),
                 schedule: getProjectedSchedule('loan', l, mk),
                 raw: l
             }))
             .sort((a, b) => (a.schedule?.day || 99) - (b.schedule?.day || 99));
 
         const goals = (d.goals || [])
-            .filter(g => g.includeInBudget && ((g.target == null || g.target === 0 || g.saved < g.target) || spentFor('goal', g, mk) > 0))
+            .filter(g => Boolean(g.includeInBudget) && ((g.target == null || g.target === 0 || g.saved < g.target) || spentFor('goal', g, mk) > 0))
             .map(g => ({
                 id: g.id,
                 type: 'goal',
@@ -499,11 +571,10 @@ const BudgetApp = (function () {
                 name: g.name,
                 budget: effectiveBudget(g, mk) || Number(g.contribution || 0),
                 spent: spentFor('goal', g, mk),
-                subcats: g.subcategories || [],
+                subcats: (g.subcategories || []).filter(sc => sc.includeInBudget !== false),
                 schedule: getProjectedSchedule('goal', g, mk),
                 raw: g
             }))
-            .filter(g => g.budget > 0 || g.spent > 0)
             .sort((a, b) => (a.schedule?.day || 99) - (b.schedule?.day || 99));
 
         const debts = (d.debts || [])
@@ -511,7 +582,7 @@ const BudgetApp = (function () {
                 if (!x.includeInBudget) return false;
                 const net = getDebtNetBalance(x);
                 const sp = spentFor('debt', x, mk);
-                return net < -0.005 || sp > 0;
+                return net < -0.005 || sp > 0 || effectiveBudget(x, mk) > 0;
             })
             .map(x => {
                 const spent = spentFor('debt', x, mk);
@@ -534,12 +605,11 @@ const BudgetApp = (function () {
                     name: x.name,
                     budget,
                     spent,
-                    subcats: x.subcategories || [],
+                    subcats: (x.subcategories || []).filter(sc => sc.includeInBudget !== false),
                     schedule: getProjectedSchedule('debt', x, mk),
                     raw: x
                 };
             })
-            .filter(x => x.budget > 0 || x.spent > 0)
             .sort((a, b) => (a.schedule?.day || 99) - (b.schedule?.day || 99));
 
         return { recurring, wallets, loans, goals, debts };
@@ -693,7 +763,8 @@ const BudgetApp = (function () {
         const balance = round2(Number(account ? account.balance : 0) || 0);
         const rows = getMoneyRows(mk);
         const gw = getGroceriesWallet();
-        const gwBelongs = !!(gw && itemBelongsToAccount(gw, accId));
+        const gwActiveInBudget = !!(gw && gw.includeInBudget);
+        const gwBelongs = !!(gwActiveInBudget && itemBelongsToAccount(gw, accId));
 
         const breakdown = {
             account,
@@ -734,15 +805,18 @@ const BudgetApp = (function () {
         allWallets.forEach(w => {
             if (!itemBelongsToAccount(w, accId)) return;
             const isGroc = gw && w.id === gw.id;
-            const subs = Array.isArray(w.subcategories) ? w.subcategories : [];
-            const wBudget = isGroc
-                ? getGroceriesBudget(mk)
-                : (subs.length > 0 ? round2(subs.reduce((s, sc) => s + effectiveSubBudget('wallet', sc, mk), 0)) : effectiveBudget(w, mk));
+            const subs = (Array.isArray(w.subcategories) ? w.subcategories : [])
+                .filter(sc => sc.includeInBudget !== false);
+            const wBudget = !w.includeInBudget
+                ? 0
+                : (isGroc
+                    ? getGroceriesBudget(mk)
+                    : (subs.length > 0 ? round2(subs.reduce((s, sc) => s + effectiveSubBudget('wallet', sc, mk), 0)) : effectiveBudget(w, mk)));
             const wSpent = spentFor('wallet', w, mk);
             const wPending = round2(Math.max(0, wBudget - wSpent));
             const wBalance = walletRealBalance(w);
 
-            if (isGroc) {
+            if (isGroc && gwActiveInBudget) {
                 breakdown.groceries = {
                     id: w.id,
                     name: w.name,
@@ -1225,12 +1299,16 @@ const BudgetApp = (function () {
         const [cy, cm] = currentPeriod.split('-').map(Number);
         const dateObj = new Date(cy, cm - 1, 1);
         const capLabel = dateObj.toLocaleDateString('es-ES', { month: 'long', year: 'numeric' }).replace(/^\w/, c => c.toUpperCase());
-        return `<div class="pc-topbar-v5" style="margin-bottom: 20px;">
+        return `<div class="pc-topbar-v5" style="margin-bottom: 20px; display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px;">
             <div class="pc-period-nav" style="display:flex; align-items:center; gap:16px; background:var(--bg-card); padding:6px 12px; border-radius:12px; border:1px solid var(--border); box-shadow:var(--shadow-sm)">
                 <button class="btn btn-ghost btn-sm" id="pcPrevMonth" style="padding:4px 8px; font-size:16px;" ${currentPeriod <= FIRST_MONTH ? 'disabled style="opacity:0.3;cursor:not-allowed;"' : ''}>‹</button>
                 <span style="font-weight:800; font-size:15px; width:150px; text-align:center;">${capLabel}</span>
                 <button class="btn btn-ghost btn-sm" id="pcNextMonth" style="padding:4px 8px; font-size:16px;">›</button>
             </div>
+            <button class="btn btn-ghost btn-sm" id="pcSendToBudgetBtn" style="padding:8px 14px; font-size:12.5px; font-weight:700; background:var(--bg-card); border:1px solid var(--border); border-radius:10px; box-shadow:var(--shadow-sm); display:flex; align-items:center; gap:6px;" title="Activar o desactivar qué elementos de Dinero se envían al presupuesto">
+                <span>📤</span>
+                <span>Enviar al presupuesto</span>
+            </button>
         </div>`;
     }
 
@@ -1466,19 +1544,18 @@ const BudgetApp = (function () {
             </div>
         </div>`;
     }
-
-    function getUnbudgetedWallets(mk) {
+    function getUnbudgetedWallets() {
         const d = getDinero();
         if (!d || !Array.isArray(d.wallets)) return [];
-        return d.wallets.filter(w => effectiveBudget(w, mk) <= 0 && !w.includeInBudget);
+        return d.wallets.filter(w => !w.includeInBudget);
     }
 
     function budgetTablesHtml() {
         const rows = getMoneyRows();
         const wfMap = computeWaterfallAvailability(currentPeriod);
-        const extraWallets = getUnbudgetedWallets(currentPeriod);
+        const extraWallets = getUnbudgetedWallets();
         const addWalletBtn = extraWallets.length > 0
-            ? `<button class="btn btn-ghost btn-sm" onclick="BudgetApp.openAddWalletToBudgetModal()" style="padding:2px 8px;font-size:11px;border:1px dashed var(--border);" title="Asignar presupuesto este mes a otro wallet">＋ Wallet</button>`
+            ? `<button class="btn btn-ghost btn-sm" onclick="BudgetApp.openAddWalletToBudgetModal()" style="padding:2px 8px;font-size:11px;border:1px dashed var(--border);" title="Activar 'Enviar al presupuesto' para otro wallet">＋ Wallet</button>`
             : '';
 
         const parts = [
@@ -1492,8 +1569,9 @@ const BudgetApp = (function () {
         if (!parts.length) {
             return `<div class="pc-panel" style="padding:24px;text-align:center;color:var(--text-muted);">
                 <div style="font-size:36px;margin-bottom:8px;">📋</div>
-                <div style="font-weight:700;margin-bottom:4px;">Sin categorías incluidas en presupuesto</div>
-                <div style="font-size:12.5px;">Activa el interruptor "Añadir al Presupuesto" en cualquier item de Dinero para verlo aquí.</div>
+                <div style="font-weight:700;margin-bottom:4px;">Sin categorías enviadas al presupuesto</div>
+                <div style="font-size:12.5px;margin-bottom:14px;">Activa la opción <b>"Enviar al presupuesto"</b> en Dinero o selecciónalas directamente desde aquí.</div>
+                <button class="pc-btn pc-btn-primary" onclick="BudgetApp.openSendToBudgetModal()">📤 Elegir elementos de Dinero</button>
             </div>`;
         }
         return `<div class="pc-money-tables">${parts.join('')}</div>`;
@@ -1549,6 +1627,9 @@ const BudgetApp = (function () {
             currentPeriod = nextMonthKey(currentPeriod);
             render();
         };
+
+        const btnSendBudget = $('#pcSendToBudgetBtn');
+        if (btnSendBudget) btnSendBudget.onclick = () => openSendToBudgetModal();
 
         if (!containerEl._moneyBound) {
             containerEl.addEventListener('click', e => {
@@ -1744,176 +1825,153 @@ const BudgetApp = (function () {
                     else if (parentItem.frequency === 'biweekly') nd = addDaysISO(nd, 14);
                     else nd = addMonthsISO(nd, 1);
                 }
-                parentItem.nextDate = nd;
-            }
-            pushBankMovement({
-                id: uid('mv'),
-                date: actionDate,
-                concept: `Objetivo: ${conceptBase}`,
-                amount: -amt,
-                type: 'out',
-                accountId: accId,
-                module: 'Objetivos',
-                category: parentItem.name,
-                subcategory: subName,
-                link: { kind: 'goal', id: parentItem.id, contribId }
-            });
-            return true;
-        }
-
-        if (type === 'debt') {
-            parentItem.entries = Array.isArray(parentItem.entries) ? parentItem.entries : [];
-            const entryId = uid('de');
-            const mvId = uid('mv');
-            parentItem.entries.push({
-                id: entryId,
-                entryType: 'favor',
-                date: actionDate,
-                concept: customConcept || `Pago ${parentItem.name}`,
-                amount: amt,
-                accountId: accId || '',
-                affectsAccount: !!accId,
-                movementId: mvId
-            });
-            recalcDebtTotals(parentItem);
-            pushBankMovement({
-                id: mvId,
-                date: actionDate,
-                concept: `Pago a ${conceptBase}`,
-                amount: -amt,
-                type: 'out',
-                accountId: accId,
-                module: 'Deudas',
-                category: parentItem.name,
-                subcategory: subName,
-                link: { kind: 'debt', id: parentItem.id, entryId }
-            });
-            return true;
-        }
-
-        return false;
-    }
-
-    /**
-     * Acción del tick: marca como pagado haciendo que el gasto real sea igual al presupuesto
-     * y registrando el movimiento correspondiente en Dinero.
-     */
-    function payMoneyRow(type, id) {
-        if (_tickBusy) return;
-        const found = findRowOrSubcat(type, id, currentPeriod);
-        if (!found) return;
-
+    /** Activa o desactiva la opción "Enviar al presupuesto" (includeInBudget) en Dinero */
+    function setItemBudgetInclusion(type, id, include, subId) {
         const d = getDinero();
-        if (!d) return;
+        if (!d) return false;
+        const key = type === 'recurring' ? 'recurring' : type + 's';
+        const list = Array.isArray(d[key]) ? d[key] : [];
+        const item = list.find(x => x.id === id);
+        if (!item) return false;
 
-        _tickBusy = true;
-        try {
-            const actionDate = getActionDateForPeriod(currentPeriod);
-            const parentRaw = found.parent.raw;
-            const subObj = found.isSub ? found.sub : null;
-
-            /* Si es una fila padre con subcategorías presupuestadas, marcar cada subcategoría pendiente */
-            const subs = !found.isSub && Array.isArray(parentRaw.subcategories) ? parentRaw.subcategories : [];
-            const budgetedSubs = subs.filter(s => effectiveSubBudget(type, s, currentPeriod) > 0);
-
-            if (!found.isSub && budgetedSubs.length > 0) {
-                let totalPaidNow = 0;
-                budgetedSubs.forEach(sub => {
-                    const subBud = effectiveSubBudget(type, sub, currentPeriod);
-                    const subSpent = spentForSubcat(type, parentRaw, sub, currentPeriod);
-                    const subDiff = round2(subBud - subSpent);
-                    if (subDiff > 0.005) {
-                        if (recordDirectPayment(d, type, parentRaw, sub, subDiff, actionDate)) {
-                            totalPaidNow = round2(totalPaidNow + subDiff);
-                        }
-                    }
-                });
-
-                if (totalPaidNow > 0.005) {
-                    persistDineroAndSync(d, 'budget-item-paid');
-                    if (window.App && App.showToast) {
-                        App.showToast(`Pagado: ${found.row.name} (${fmt(totalPaidNow)})`, 'success');
-                    }
-                } else if (window.App && App.showToast) {
-                    App.showToast(`«${found.row.name}» ya está pagado este mes`, 'info');
-                }
-                render();
-                return;
+        const nextVal = Boolean(include);
+        if (subId) {
+            const sub = (item.subcategories || []).find(s => s.id === subId);
+            if (!sub) return false;
+            sub.includeInBudget = nextVal;
+            /* Si se activa una subcategoría, aseguramos que la categoría padre también esté enviada */
+            if (nextVal && !item.includeInBudget) {
+                item.includeInBudget = true;
             }
-
-            const diff = round2(found.row.budget - found.row.spent);
-            if (diff <= 0.005) {
-                if (window.App && App.showToast) {
-                    App.showToast(`«${found.row.name}» ya está pagado este mes`, 'info');
-                }
-                return;
-            }
-
-            const ok = recordDirectPayment(d, type, parentRaw, subObj, diff, actionDate);
-            if (ok) {
-                persistDineroAndSync(d, 'budget-item-paid');
-                if (window.App && App.showToast) {
-                    App.showToast(`Pagado: ${found.row.name} (${fmt(diff)})`, 'success');
-                }
-            }
-            render();
-        } finally {
-            _tickBusy = false;
+        } else {
+            item.includeInBudget = nextVal;
         }
+
+        persistDineroAndSync(d, 'budget-inclusion-changed');
+        return true;
     }
 
-    function openMoneyBudgetModal(type, id) {
-        const found = findRowOrSubcat(type, id, currentPeriod);
-        if (!found) return;
+    /** Modal centralizado para activar/desactivar "Enviar al presupuesto" de cualquier item de Dinero */
+    function openSendToBudgetModal() {
+        const d = getDinero();
+        if (!d) {
+            if (window.App && App.showToast) App.showToast('No se han encontrado datos de Dinero', 'warning');
+            return;
+        }
+
+        const mk = currentPeriod;
+        const groups = [
+            { type: 'recurring', title: '🔄 Gastos recurrentes', items: (d.recurring || []).filter(r => r.active !== false) },
+            { type: 'wallet',    title: '👛 Wallets',            items: d.wallets || [] },
+            { type: 'loan',      title: '🏦 Préstamos',          items: (d.loans || []).filter(l => (l.paidCount || 0) < (l.installments || 0) || l.includeInBudget) },
+            { type: 'goal',      title: '🎯 Objetivos de ahorro', items: d.goals || [] },
+            { type: 'debt',      title: '🔄 Deudas',             items: d.debts || [] }
+        ].filter(g => g.items.length > 0);
+
+        const buildBody = () => {
+            if (!groups.length) {
+                return `<div class="pc-empty" style="padding:18px;">No hay elementos creados todavía en Dinero.</div>`;
+            }
+            return groups.map(g => {
+                const activeCount = g.items.filter(it => Boolean(it.includeInBudget)).length;
+                const rowsHtml = g.items.map(it => {
+                    const checked = Boolean(it.includeInBudget);
+                    const estBud = g.type === 'loan'
+                        ? (effectiveBudget(it, mk) || Number(it.installmentAmount || 0))
+                        : g.type === 'goal'
+                            ? (effectiveBudget(it, mk) || Number(it.contribution || 0))
+                            : g.type === 'recurring'
+                                ? (effectiveBudget(it, mk) || Number(it.amount || 0))
+                                : effectiveBudget(it, mk);
+
+                    const subs = Array.isArray(it.subcategories) ? it.subcategories : [];
+                    const subsHtml = subs.map(sc => {
+                        const subChecked = checked && sc.includeInBudget !== false;
+                        const subBud = effectiveBudget(sc, mk);
+                        return `<div class="pc-stb-row is-sub">
+                            <div style="min-width:0;">
+                                <div style="font-size:12px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
+                                    ${renderIcon(sc.icon || '·', 13)} ${esc(sc.name)}
+                                </div>
+                                <div style="font-size:10.5px;color:var(--text-muted);">Presupuesto: ${subBud > 0 ? fmt(subBud) : '—'}</div>
+                            </div>
+                            <label class="pc-switch" title="${subChecked ? 'Incluida en el presupuesto' : 'Excluida del presupuesto'}">
+                                <input type="checkbox" data-stb-type="${g.type}" data-stb-id="${esc(it.id)}" data-stb-sub="${esc(sc.id)}" ${subChecked ? 'checked' : ''}>
+                                <span class="pc-switch-slider"></span>
+                            </label>
+                        </div>`;
+                    }).join('');
+
+                    return `<div class="pc-stb-row">
+                        <div style="min-width:0;">
+                            <div style="font-size:13px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
+                                ${renderIcon(it.emoji, 15)} ${esc(it.name)}
+                            </div>
+                            <div style="font-size:11px;color:var(--text-muted);">
+                                ${estBud > 0 ? `Presupuesto mes: <b>${fmt(estBud)}</b>` : 'Sin presupuesto mensual asignado'}
+                            </div>
+                        </div>
+                        <label class="pc-switch" title="${checked ? 'Enviado al presupuesto' : 'No aparece en el presupuesto'}">
+                            <input type="checkbox" data-stb-type="${g.type}" data-stb-id="${esc(it.id)}" ${checked ? 'checked' : ''}>
+                            <span class="pc-switch-slider"></span>
+                        </label>
+                    </div>${subsHtml}`;
+                }).join('');
+
+                return `<div class="pc-stb-group">
+                    <div class="pc-stb-group-title">
+                        <span>${g.title}</span>
+                        <span>${activeCount} / ${g.items.length} activos</span>
+                    </div>
+                    ${rowsHtml}
+                </div>`;
+            }).join('');
+        };
 
         closeModal();
-        const cur = Number(found.row.budget || 0);
-        const label = found.isSub ? `${found.parent.name} · ${found.row.name}` : found.row.name;
         const div = document.createElement('div');
         div.className = 'pc-modal-backdrop show';
         div.id = 'pcBackdrop';
-        div.innerHTML = `<div class="pc-modal">
-            <h3>✏️ Presupuesto · ${esc(App.formatPeriod(currentPeriod))}</h3>
-            <div style="font-size:13px;font-weight:700;margin-bottom:10px;color:var(--text-secondary);">
-                ${renderIcon(found.row.icon, 16)} ${esc(label)}
+        div.innerHTML = `<div class="pc-modal" style="max-width:540px;">
+            <h3>📤 Enviar al Presupuesto (Dinero)</h3>
+            <div style="font-size:12px;color:var(--text-muted);margin-bottom:12px;">
+                Solo los elementos con el interruptor activado aparecerán en <b>Presupuesto Común</b>. Los cambios se sincronizan automáticamente con Dinero.
             </div>
-            <div class="pc-field">
-                <label>Importe presupuestado (€)</label>
-                <input id="mbVal" type="number" step="0.01" min="0" value="${cur.toFixed(2)}">
+            <div id="stbList" style="max-height:420px;overflow-y:auto;padding-right:4px;">
+                ${buildBody()}
             </div>
-            <div style="font-size:11.5px;color:var(--text-muted);margin-top:6px;">
-                Se guardará como versión para <b>${esc(App.formatPeriod(currentPeriod))}</b> en Dinero.
-            </div>
-            <div class="pc-modal-actions">
-                <button class="pc-btn pc-btn-ghost" id="mbCancel">Cancelar</button>
-                <button class="pc-btn pc-btn-primary" id="mbSave">Guardar</button>
+            <div class="pc-modal-actions" style="margin-top:14px;border-top:1px solid var(--border);padding-top:12px;">
+                <button class="pc-btn pc-btn-primary" id="stbClose">Listo</button>
             </div>
         </div>`;
+
         document.body.appendChild(div);
         div.addEventListener('click', e => { if (e.target === div) closeModal(); });
+        div.querySelector('#stbClose').onclick = closeModal;
 
-        const inp = div.querySelector('#mbVal');
-        focusInput(inp);
-        div.querySelector('#mbCancel').onclick = closeModal;
-
-        const save = () => {
-            const n = round2(parseFloat(inp.value));
-            if (isNaN(n) || n < 0) return;
-            if (window.App && typeof App.updateBudgetItemAmount === 'function') {
-                App.updateBudgetItemAmount(id, type, n, currentPeriod);
+        const listEl = div.querySelector('#stbList');
+        listEl.addEventListener('change', e => {
+            const cb = e.target.closest('input[data-stb-type]');
+            if (!cb) return;
+            const type = cb.dataset.stbType;
+            const id = cb.dataset.stbId;
+            const subId = cb.dataset.stbSub || null;
+            const ok = setItemBudgetInclusion(type, id, cb.checked, subId);
+            if (ok) {
+                render();
+                listEl.innerHTML = buildBody();
+                if (window.App && App.showToast) {
+                    App.showToast(cb.checked ? 'Enviado al presupuesto' : 'Quitado del presupuesto', 'info');
+                }
             }
-            closeModal();
-            render();
-        };
-        div.querySelector('#mbSave').onclick = save;
-        inp.addEventListener('keydown', e => { if (e.key === 'Enter') save(); });
+        });
     }
 
     /** Modal rápido para incluir cualquier otro wallet en el presupuesto del mes actual */
     function openAddWalletToBudgetModal() {
-        const available = getUnbudgetedWallets(currentPeriod);
+        const available = getUnbudgetedWallets();
         if (!available.length) {
-            if (window.App && App.showToast) App.showToast('Todos los wallets ya están en el presupuesto', 'info');
+            if (window.App && App.showToast) App.showToast('Todos los wallets ya están enviados al presupuesto', 'info');
             return;
         }
         closeModal();
@@ -1921,9 +1979,9 @@ const BudgetApp = (function () {
         div.className = 'pc-modal-backdrop show';
         div.id = 'pcBackdrop';
         div.innerHTML = `<div class="pc-modal" style="max-width:440px;">
-            <h3>👛 Añadir Wallet al Presupuesto</h3>
+            <h3>👛 Enviar Wallet al Presupuesto</h3>
             <div style="font-size:12px;color:var(--text-muted);margin-bottom:12px;">
-                Al escribir un presupuesto para <b>${esc(App.formatPeriod(currentPeriod))}</b>, este wallet entrará en el presupuesto desde este mes en adelante.
+                Activará <b>"Enviar al presupuesto"</b> en Dinero para este wallet y fijará su presupuesto desde <b>${esc(App.formatPeriod(currentPeriod))}</b>.
             </div>
             <div class="pc-field">
                 <label>Wallet</label>
@@ -1933,28 +1991,51 @@ const BudgetApp = (function () {
             </div>
             <div class="pc-field">
                 <label>Presupuesto mensual (€)</label>
-                <input id="awBudgetVal" type="number" step="0.01" min="0.01" value="50.00">
+                <input id="awBudgetVal" type="number" step="0.01" min="0" value="50.00">
             </div>
             <div class="pc-modal-actions">
                 <button class="pc-btn pc-btn-ghost" id="awCancel">Cancelar</button>
-                <button class="pc-btn pc-btn-primary" id="awSave">Añadir al mes</button>
+                <button class="pc-btn pc-btn-primary" id="awSave">Activar y añadir</button>
             </div>
         </div>`;
         document.body.appendChild(div);
         div.addEventListener('click', e => { if (e.target === div) closeModal(); });
 
         const inp = div.querySelector('#awBudgetVal');
+        const sel = div.querySelector('#awWalletId');
+        const syncDefaultBudget = () => {
+            const w = available.find(x => x.id === sel.value);
+            if (!w) return;
+            const curBud = effectiveBudget(w, currentPeriod);
+            if (curBud > 0) inp.value = curBud.toFixed(2);
+        };
+        sel.addEventListener('change', syncDefaultBudget);
+        syncDefaultBudget();
         focusInput(inp);
         div.querySelector('#awCancel').onclick = closeModal;
 
         const save = () => {
-            const wid = div.querySelector('#awWalletId').value;
+            const wid = sel.value;
             const amt = round2(parseFloat(inp.value));
-            if (!wid || isNaN(amt) || amt <= 0) return;
+            if (!wid || isNaN(amt) || amt < 0) return;
+
+            /* 1. Activamos includeInBudget en Dinero */
+            setItemBudgetInclusion('wallet', wid, true);
+
+            /* 2. Guardamos el importe presupuestado para el mes */
             if (window.App && typeof App.updateBudgetItemAmount === 'function') {
                 App.updateBudgetItemAmount(wid, 'wallet', amt, currentPeriod);
+            } else {
+                const d = getDinero();
+                const w = d && (d.wallets || []).find(x => x.id === wid);
+                if (w) {
+                    w.budgetAmount = amt;
+                    w.versions = w.versions || {};
+                    w.versions[currentPeriod] = { ...(w.versions[currentPeriod] || {}), budgetAmount: amt };
+                    persistDineroAndSync(d, 'wallet-budget-updated');
+                }
             }
-            if (window.App && App.showToast) App.showToast('Wallet añadido al presupuesto del mes', 'success');
+            if (window.App && App.showToast) App.showToast('Wallet enviado al presupuesto', 'success');
             closeModal();
             render();
         };
@@ -2171,9 +2252,9 @@ const BudgetApp = (function () {
                 <div class="pc-wm-title">🧾 Movimientos de ${esc(App.formatPeriod(mk))} (${entries.length})</div>
                 <div style="max-height:200px;overflow-y:auto;">${entriesHtml}</div>
             </div>
-
-            <div class="pc-modal-actions" style="margin-top:14px;border-top:1px solid var(--border);padding-top:12px;">
+            <div class="pc-modal-actions" style="margin-top:14px;border-top:1px solid var(--border);padding-top:12px;flex-wrap:wrap;">
                 <button class="pc-btn pc-btn-ghost" id="emEditBudgetBtn">✏️ Cambiar presupuesto</button>
+                <button class="pc-btn pc-btn-ghost" id="emRemoveFromBudget" style="color:var(--pc-neg);" title="Desactivar 'Enviar al presupuesto' en Dinero">📤 Quitar del presupuesto</button>
                 <button class="pc-btn pc-btn-ghost" id="emClose" style="margin-left:auto;">Cerrar</button>
             </div>
         </div>`;
@@ -2189,15 +2270,15 @@ const BudgetApp = (function () {
         div.querySelector('#emEditBudgetBtn').onclick = goEditBudget;
         div.querySelector('#emEditBudgetKpi').onclick = goEditBudget;
 
-        const loanBtn = div.querySelector('#emPayLoanCuota');
-        if (loanBtn) {
-            loanBtn.onclick = () => {
-                if (window.DineroApp && typeof window.DineroApp.payLoanInstallment === 'function') {
-                    window.DineroApp.payLoanInstallment(parentRaw.id);
-                    if (window.App && App.showToast) App.showToast(`Cuota registrada: ${parentRaw.name}`, 'success');
-                    render();
-                    openEntityDetailModal(type, parentId, subId, false);
+        const rmBudgetBtn = div.querySelector('#emRemoveFromBudget');
+        if (rmBudgetBtn) {
+            rmBudgetBtn.onclick = () => {
+                setItemBudgetInclusion(type, parentRaw.id, false, found.isSub ? sub.id : null);
+                if (window.App && App.showToast) {
+                    App.showToast(`«${titleLabel}» quitado del presupuesto`, 'info');
                 }
+                closeModal();
+                render();
             };
         }
 
@@ -2990,6 +3071,8 @@ const BudgetApp = (function () {
         openMoneySpentModal,
         openEntityDetailModal,
         openAddWalletToBudgetModal,
+        openSendToBudgetModal,
+        setItemBudgetInclusion,
         getAccountBreakdown,
 
         /* Compatibilidad con el bridge App */
