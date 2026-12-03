@@ -780,6 +780,60 @@
             font-weight: 800;
             text-align: right;
             font-family: inherit;
+        }
+        body.dark .tm-dial-direct-input,
+        body.dark-mode .tm-dial-direct-input,
+        [data-theme="dark"] .tm-dial-direct-input {
+            background: #0f172a;
+            color: #f8fafc;
+            border-color: #3b82f6;
+        }
+        .tm-num-dial-grid {
+            display: grid;
+            grid-template-columns: repeat(4, 1fr);
+            gap: 5px;
+            margin-bottom: 8px;
+        }
+        .tm-dial-btn {
+            padding: 6px 4px;
+            border-radius: 7px;
+            border: 1px solid #cbd5e1;
+            background: #eff6ff;
+            color: #1d4ed8;
+            font-size: 12px;
+            font-weight: 800;
+            cursor: pointer;
+            font-family: inherit;
+            transition: transform .1s, background .12s;
+        }
+        .tm-dial-btn:hover { background: #dbeafe; transform: translateY(-1px); }
+        .tm-dial-btn.sub {
+            background: #fef2f2;
+            border-color: #fecaca;
+            color: #b91c1c;
+        }
+        .tm-dial-btn.sub:hover { background: #fee2e2; }
+        body.dark .tm-dial-btn,
+        body.dark-mode .tm-dial-btn,
+        [data-theme="dark"] .tm-dial-btn {
+            background: #1e3a8a;
+            border-color: #3b82f6;
+            color: #dbeafe;
+        }
+        body.dark .tm-dial-btn.sub,
+        body.dark-mode .tm-dial-btn.sub,
+        [data-theme="dark"] .tm-dial-btn.sub {
+            background: #450a0a;
+            border-color: #ef4444;
+            color: #fecaca;
+        }
+        .tm-dial-actions {
+            display: flex;
+            gap: 6px;
+            align-items: center;
+            justify-content: flex-end;
+        }
+
         /* Selector de hora inicio y fin con botones rápidos */
         .tm-time-grid {
             display: grid;
@@ -2575,8 +2629,9 @@
             const todayIso = this.today;
             const selIso = this.state.selectedDayIso;
             const catFilter = this.state.dailyCatFilter;
+            const days = trip.days || [];
 
-            return (trip.days || []).map((day, di) => {
+            return days.map((day, di) => {
                 this._sortDayItemsLikePlanning(trip, day);
 
                 const isToday = day.date === todayIso;
@@ -2592,7 +2647,6 @@
                     const over = (it.real || 0) > (it.budgeted || 0) && (it.real || 0) > 0;
                     const isPaid = it.status === 'pagado';
                     const catStyle = this._catStyle(it.category || 'Otros');
-                    const stMeta = ITEM_STATUS_META[it.status] || ITEM_STATUS_META.no_reservado;
 
                     const descHtml = it.description
                         ? `<span style="font-size:10.5px;color:var(--tm-text-muted);line-height:1.15;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:2px;">
@@ -2630,7 +2684,7 @@
                         <div class="tm-day-title">
                             ${TripManager.cap(TripManager.longDate(day.date))}
                             ${isToday ? '<span class="tm-today-badge">HOY</span>' : ''}
-                            <small>Día ${i + 1}/${days.length}</small>
+                            <small>Día ${di + 1}/${days.length}</small>
                         </div>
                     </div>
 
