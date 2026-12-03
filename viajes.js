@@ -613,20 +613,20 @@
             box-shadow: 0 0 0 2px color-mix(in srgb, var(--tm-primary) 20%, transparent);
         }
 
-        /* Líneas dentro de Presupuesto Diario con drag handle y tic izquierdo */
+        /* Líneas dentro de Presupuesto Diario con drag handle (sin columna estado ni borrar inline) */
         .tm-dline {
             display: grid;
-            grid-template-columns: 14px 24px 1fr 60px 60px 20px;
-            gap: 4px;
+            grid-template-columns: 16px 1fr 66px 66px;
+            gap: 5px;
             align-items: center;
-            padding: 6px 3px;
+            padding: 6px 4px;
             border-top: 1px dashed var(--tm-border);
             font-size: 12px;
             transition: background .12s, transform .12s;
         }
         .tm-dline-head {
             border-top: none;
-            padding: 2px 3px 4px;
+            padding: 2px 4px 4px;
             font-size: 9px;
             font-weight: 800;
             letter-spacing: .5px;
@@ -780,51 +780,51 @@
             font-weight: 800;
             text-align: right;
             font-family: inherit;
-        }
-        body.dark .tm-dial-direct-input,
-        body.dark-mode .tm-dial-direct-input,
-        [data-theme="dark"] .tm-dial-direct-input {
-            background: #0f172a;
-            color: #f8fafc;
-        }
-        .tm-num-dial-grid {
+        /* Selector de hora inicio y fin con botones rápidos */
+        .tm-time-grid {
             display: grid;
-            grid-template-columns: repeat(4, 1fr);
-            gap: 5px;
-            margin-bottom: 7px;
+            grid-template-columns: 1fr 1fr;
+            gap: 10px;
         }
-        .tm-dial-btn {
-            padding: 6px 4px;
-            border-radius: 7px;
-            border: 1px solid #cbd5e1;
-            background: #f1f5f9;
-            color: #0f172a;
-            font-size: 11.5px;
-            font-weight: 700;
-            cursor: pointer;
-            font-family: inherit;
-            transition: all .1s;
+        .tm-time-box {
+            background: rgba(148,163,184,.07);
+            border: 1px solid var(--tm-border);
+            border-radius: 9px;
+            padding: 8px 9px;
         }
-        body.dark .tm-dial-btn,
-        body.dark-mode .tm-dial-btn,
-        [data-theme="dark"] .tm-dial-btn {
-            background: #334155;
-            color: #f8fafc;
-            border-color: #475569;
-        }
-        .tm-dial-btn:hover { background: #2563eb; color: #fff; border-color: #2563eb; }
-        .tm-dial-btn.sub:hover { background: #ef4444; color: #fff; border-color: #ef4444; }
-        .tm-dial-actions {
+        .tm-time-box-head {
             display: flex;
-            gap: 5px;
+            justify-content: space-between;
+            align-items: center;
+            font-size: 10.5px;
+            font-weight: 800;
+            text-transform: uppercase;
+            color: var(--tm-text-secondary);
+            margin-bottom: 6px;
         }
-
-        /* Chips rápidos de hora */
+        .tm-time-selects {
+            display: flex;
+            align-items: center;
+            gap: 4px;
+        }
+        .tm-time-sel {
+            padding: 5px 6px;
+            border-radius: 7px;
+            border: 1px solid var(--tm-border);
+            background: var(--tm-bg-card);
+            color: var(--tm-text);
+            font-size: 13px;
+            font-weight: 700;
+            font-family: inherit;
+            cursor: pointer;
+            flex: 1;
+            min-width: 54px;
+        }
         .tm-time-chips {
             display: flex;
             flex-wrap: wrap;
             gap: 4px;
-            margin-top: 5px;
+            margin-top: 6px;
         }
 
         /* Planificación diaria */
@@ -1202,6 +1202,172 @@
         }
         static uid(prefix) { return prefix + '-' + Math.random().toString(36).slice(2, 8) + Date.now().toString(36).slice(-3); }
 
+        _parseTimeRange(raw) {
+            const str = String(raw || '').trim();
+            if (!str || str === '—') return { start: '', end: '' };
+            const matches = str.match(/\b([01]?\d|2[0-3]):([0-5]\d)\b/g);
+            if (!matches || !matches.length) return { start: '', end: '' };
+            const pad = (t) => {
+                const [h, m] = t.split(':');
+                return String(h).padStart(2, '0') + ':' + String(m).padStart(2, '0');
+            };
+            return {
+                start: pad(matches[0]),
+                end: matches[1] ? pad(matches[1]) : ''
+            };
+        }
+
+        _formatTimeRange(start, end) {
+            const s = (start || '').trim();
+            const e = (end || '').trim();
+            if (s && e) return `${s}–${e}`;
+            if (s) return s;
+            if (e) return `Hasta ${e}`;
+            return '—';
+        }
+
+        _renderTimePickerWidget(prefix, startVal, endVal) {
+            const buildOptions = (max, step, curVal) => {
+                const vals = [];
+                for (let i = 0; i < max; i += step) vals.push(String(i).padStart(2, '0'));
+                if (curVal && !vals.includes(curVal)) vals.push(curVal);
+                vals.sort();
+                return ['<option value="">--</option>'].concat(
+                    vals.map(v => `<option value="${v}" ${v === curVal ? 'selected' : ''}>${v}</option>`)
+                ).join('');
+            };
+
+            const [sh, sm] = startVal ? startVal.split(':') : ['', ''];
+            const [eh, em] = endVal ? endVal.split(':') : ['', ''];
+
+            return `
+            <div class="tm-time-grid">
+                <div class="tm-time-box">
+                    <div class="tm-time-box-head">
+                        <span>🕒 Hora inicio (opcional)</span>
+                        <button type="button" class="tm-del" data-tp-clear="start" title="Quitar hora inicio">✕</button>
+                    </div>
+                    <div class="tm-time-selects">
+                        <select class="tm-time-sel" id="${prefix}-sh" aria-label="Hora inicio">${buildOptions(24, 1, sh)}</select>
+                        <strong>:</strong>
+                        <select class="tm-time-sel" id="${prefix}-sm" aria-label="Minutos inicio">${buildOptions(60, 5, sm)}</select>
+                        <button type="button" class="tm-btn tm-btn-ghost tm-btn-xs" data-tp-step="start:-15" title="-15 min">-15m</button>
+                        <button type="button" class="tm-btn tm-btn-ghost tm-btn-xs" data-tp-step="start:15" title="+15 min">+15m</button>
+                    </div>
+                    <div class="tm-time-chips">
+                        <button type="button" class="tm-btn tm-btn-ghost tm-btn-xs" data-tp-preset="08:30">08:30</button>
+                        <button type="button" class="tm-btn tm-btn-ghost tm-btn-xs" data-tp-preset="10:00">10:00</button>
+                        <button type="button" class="tm-btn tm-btn-ghost tm-btn-xs" data-tp-preset="13:30">13:30</button>
+                        <button type="button" class="tm-btn tm-btn-ghost tm-btn-xs" data-tp-preset="16:30">16:30</button>
+                        <button type="button" class="tm-btn tm-btn-ghost tm-btn-xs" data-tp-preset="20:30">20:30</button>
+                    </div>
+                </div>
+
+                <div class="tm-time-box">
+                    <div class="tm-time-box-head">
+                        <span>🏁 Hora fin (opcional)</span>
+                        <button type="button" class="tm-del" data-tp-clear="end" title="Quitar hora fin">✕</button>
+                    </div>
+                    <div class="tm-time-selects">
+                        <select class="tm-time-sel" id="${prefix}-eh" aria-label="Hora fin">${buildOptions(24, 1, eh)}</select>
+                        <strong>:</strong>
+                        <select class="tm-time-sel" id="${prefix}-em" aria-label="Minutos fin">${buildOptions(60, 5, em)}</select>
+                        <button type="button" class="tm-btn tm-btn-ghost tm-btn-xs" data-tp-step="end:-15" title="-15 min">-15m</button>
+                        <button type="button" class="tm-btn tm-btn-ghost tm-btn-xs" data-tp-step="end:15" title="+15 min">+15m</button>
+                    </div>
+                    <div class="tm-time-chips">
+                        <button type="button" class="tm-btn tm-btn-ghost tm-btn-xs" data-tp-dur="30">+30m</button>
+                        <button type="button" class="tm-btn tm-btn-ghost tm-btn-xs" data-tp-dur="60">+1h</button>
+                        <button type="button" class="tm-btn tm-btn-ghost tm-btn-xs" data-tp-dur="90">+1h30</button>
+                        <button type="button" class="tm-btn tm-btn-ghost tm-btn-xs" data-tp-dur="120">+2h</button>
+                        <button type="button" class="tm-btn tm-btn-ghost tm-btn-xs" data-tp-dur="180">+3h</button>
+                    </div>
+                </div>
+            </div>`;
+        }
+
+        _bindTimePickerWidget(container, prefix) {
+            const shEl = container.querySelector(`#${prefix}-sh`);
+            const smEl = container.querySelector(`#${prefix}-sm`);
+            const ehEl = container.querySelector(`#${prefix}-eh`);
+            const emEl = container.querySelector(`#${prefix}-em`);
+
+            const setPair = (hEl, mEl, totalMins) => {
+                const wrapped = ((totalMins % 1440) + 1440) % 1440;
+                const hh = String(Math.floor(wrapped / 60)).padStart(2, '0');
+                const mm = String(wrapped % 60).padStart(2, '0');
+                if (![...mEl.options].some(o => o.value === mm)) {
+                    const opt = document.createElement('option');
+                    opt.value = mm;
+                    opt.textContent = mm;
+                    mEl.appendChild(opt);
+                }
+                hEl.value = hh;
+                mEl.value = mm;
+            };
+
+            const getMins = (hEl, mEl) => {
+                if (!hEl.value) return null;
+                return (parseInt(hEl.value, 10) * 60) + (parseInt(mEl.value || '0', 10) || 0);
+            };
+
+            shEl.addEventListener('change', () => {
+                if (shEl.value && !smEl.value) smEl.value = '00';
+                if (!shEl.value) smEl.value = '';
+            });
+            ehEl.addEventListener('change', () => {
+                if (ehEl.value && !emEl.value) emEl.value = '00';
+                if (!ehEl.value) emEl.value = '';
+            });
+
+            container.querySelectorAll('[data-tp-clear]').forEach(btn => {
+                btn.addEventListener('click', () => {
+                    if (btn.dataset.tpClear === 'start') { shEl.value = ''; smEl.value = ''; }
+                    else { ehEl.value = ''; emEl.value = ''; }
+                });
+            });
+
+            container.querySelectorAll('[data-tp-preset]').forEach(btn => {
+                btn.addEventListener('click', () => {
+                    const [h, m] = btn.dataset.tpPreset.split(':');
+                    shEl.value = h;
+                    smEl.value = m;
+                });
+            });
+
+            container.querySelectorAll('[data-tp-step]').forEach(btn => {
+                btn.addEventListener('click', () => {
+                    const [which, deltaStr] = btn.dataset.tpStep.split(':');
+                    const delta = parseInt(deltaStr, 10);
+                    if (which === 'start') {
+                        const cur = getMins(shEl, smEl);
+                        setPair(shEl, smEl, (cur !== null ? cur : 9 * 60) + delta);
+                    } else {
+                        const cur = getMins(ehEl, emEl);
+                        const base = cur !== null ? cur : (getMins(shEl, smEl) !== null ? getMins(shEl, smEl) + 60 : 10 * 60);
+                        setPair(ehEl, emEl, base + delta);
+                    }
+                });
+            });
+
+            container.querySelectorAll('[data-tp-dur]').forEach(btn => {
+                btn.addEventListener('click', () => {
+                    const dur = parseInt(btn.dataset.tpDur, 10);
+                    let startM = getMins(shEl, smEl);
+                    if (startM === null) {
+                        startM = 9 * 60;
+                        setPair(shEl, smEl, startM);
+                    }
+                    setPair(ehEl, emEl, startM + dur);
+                });
+            });
+
+            return {
+                getStart: () => (shEl.value ? `${shEl.value}:${smEl.value || '00'}` : ''),
+                getEnd: () => (ehEl.value ? `${ehEl.value}:${emEl.value || '00'}` : '')
+            };
+        }
+
         get today() { return TripManager.iso(new Date()); }
         get trips() { return this.data.trips; }
         get selectedTrip() { return this.trips.find(t => t.id === this.state.selectedTripId) || null; }
@@ -1510,6 +1676,11 @@
         /* --------------------- Ciclo de vida --------------------- */
         mountApp() {
             if (this.mounted) return this;
+            if (this.mount.__tmInstance && this.mount.__tmInstance !== this) {
+                try { this.mount.__tmInstance.destroy(); } catch (e) {}
+            }
+            this.mount.__tmInstance = this;
+
             const shell = window.App;
             if (!shell) {
                 console.error('[TripManager] window.App no está disponible');
@@ -2434,14 +2605,11 @@
                          draggable="true" data-drag-item="1" data-day="${di}" data-item="${ii}">
                         <span class="tm-drag-handle" title="Arrastra para mover verticalmente o a otro día">⋮⋮</span>
 
-                        <button type="button" class="tm-status-tick ${stMeta.cls}"
-                                data-action="cycle-daily-status" data-day="${di}" data-item="${ii}"
-                                title="Estado: ${stMeta.label} (pincha para cambiar)">${stMeta.icon}</button>
-
                         <div class="tm-dline-info" data-action="edit-daily-item-modal" data-day="${di}" data-item="${ii}"
-                             title="Pincha para abrir ajustes de este concepto">
+                             title="Pincha para editar, cambiar estado o eliminar este concepto">
                             <span class="tm-dline-cat" style="--dot:${catStyle.color}">
                                 ${TripManager.esc(it.category || 'Otros')}
+                                ${it.status === 'pagado' ? '<span title="Pagado" style="font-size:10px;">✅</span>' : (it.status === 'reservado' ? '<span title="Reservado" style="font-size:10px;">🔖</span>' : '')}
                                 ${it.activityId ? '<span class="tm-link-tag" title="Conectado con Planificación Diaria">🎯</span>' : ''}
                                 ${it.dueDate && it.status !== 'pagado' ? `<span class="tm-due-tag" title="Fecha límite: ${TripManager.shortDate(it.dueDate)}">⏰ ${TripManager.dayShort(it.dueDate)}</span>` : ''}
                             </span>
@@ -2452,7 +2620,6 @@
                                value="${it.budgeted}" data-action="day-budgeted" data-day="${di}" data-item="${ii}" title="Presupuestado (pincha para dial)">
                         <input class="tm-input tm-input-xs ${over ? 'neg' : ''}" type="number" min="0" step="0.01" inputmode="decimal"
                                value="${it.real}" data-action="day-real" data-day="${di}" data-item="${ii}" title="Gasto real (pincha para dial)">
-                        <button type="button" class="tm-del" data-action="del-expense" data-day="${di}" data-item="${ii}" title="Eliminar">✕</button>
                     </div>`;
                 }).join('');
 
@@ -2463,7 +2630,7 @@
                         <div class="tm-day-title">
                             ${TripManager.cap(TripManager.longDate(day.date))}
                             ${isToday ? '<span class="tm-today-badge">HOY</span>' : ''}
-                            <small>Día ${di + 1}/${trip.days.length}</small>
+                            <small>Día ${i + 1}/${days.length}</small>
                         </div>
                     </div>
 
@@ -2473,7 +2640,7 @@
                         <div class="tm-day-pill ${remain >= 0 ? 'pos' : 'neg'}"><small>Queda</small><strong>${TripManager.fmt(remain)}</strong></div>
                     </div>
 
-                    <div class="tm-dline tm-dline-head"><span></span><span>Est.</span><span>Concepto</span><span style="text-align:right">Presup.</span><span style="text-align:right">Real</span><span></span></div>
+                    <div class="tm-dline tm-dline-head"><span></span><span>Concepto</span><span style="text-align:right">Presup.</span><span style="text-align:right">Real</span></div>
                     <div style="flex:1">
                         ${rows || `<div class="tm-empty" style="padding:12px 6px;font-size:12px;">${catFilter ? 'Sin gastos de esta categoría.' : 'Sin gastos este día (o arrastra uno aquí).'}</div>`}
                     </div>
@@ -3169,7 +3336,7 @@
             const linkedAct = item.activityId
                 ? (trip.activities || []).find(a => a.id === item.activityId)
                 : null;
-            const planTimeVal = linkedAct && linkedAct.time && linkedAct.time !== '—' ? linkedAct.time : '';
+            const parsedRange = this._parseTimeRange(linkedAct ? linkedAct.time : item.time);
             const planNotesVal = linkedAct ? (linkedAct.notes || item.notes || '') : (item.notes || '');
 
             const catNames = [...new Set((trip.categories || []).map(c => c.name).concat(Object.keys(CATEGORY_META)))];
@@ -3202,8 +3369,8 @@
                                 <option value="pagado" ${item.status === 'pagado' ? 'selected' : ''}>✅ Pagado</option>
                             </select>
                         </div>
-                        <div class="tm-field full"><label>Descripción / Concepto *</label>
-                            <input class="tm-input" id="di-desc" required value="${TripManager.esc(item.description)}" placeholder="Ej. Vuelo ida y vuelta, Hotel, Cena...">
+                        <div class="tm-field full"><label>Descripción / Concepto</label>
+                            <input class="tm-input" id="di-desc" value="${TripManager.esc(item.description)}" placeholder="Ej. Vuelo ida y vuelta, Hotel, Cena... (si se deja vacío usa la categoría)">
                         </div>
                         <div class="tm-field"><label>Presupuesto (€)</label>
                             <input class="tm-input" id="di-budgeted" type="number" min="0" step="0.01" value="${item.budgeted || 0}">
@@ -3226,20 +3393,11 @@
                         <div class="tm-field full" style="background:rgba(37,99,235,.06);border:1px solid rgba(37,99,235,.22);padding:11px 12px;border-radius:10px;">
                             <label style="display:flex;align-items:center;gap:8px;cursor:pointer;text-transform:none;font-size:13px;color:var(--tm-primary);margin-bottom:0;">
                                 <input type="checkbox" id="di-include-plan" ${item.activityId ? 'checked' : ''}>
-                                🎯 Incluir también en Planificación Diaria (configurar horario y detalles de actividad)
+                                🎯 Incluir también en Planificación Diaria (configurar horario inicio/fin y detalles)
                             </label>
 
-                            <div id="di-plan-fields" style="display:${item.activityId ? 'grid' : 'none'};grid-template-columns:1fr 1fr;gap:10px;margin-top:11px;padding-top:10px;border-top:1px dashed rgba(37,99,235,.25);">
-                                <div class="tm-field"><label>Horario de la actividad</label>
-                                    <input class="tm-input" id="di-plan-time" type="time" value="${TripManager.esc(planTimeVal)}">
-                                    <div class="tm-time-chips">
-                                        <button type="button" class="tm-btn tm-btn-ghost tm-btn-xs" data-set-time="09:30">09:30</button>
-                                        <button type="button" class="tm-btn tm-btn-ghost tm-btn-xs" data-set-time="13:30">13:30</button>
-                                        <button type="button" class="tm-btn tm-btn-ghost tm-btn-xs" data-set-time="17:00">17:00</button>
-                                        <button type="button" class="tm-btn tm-btn-ghost tm-btn-xs" data-set-time="21:00">21:00</button>
-                                        <button type="button" class="tm-btn tm-btn-ghost tm-btn-xs" data-set-time="">Sin hora</button>
-                                    </div>
-                                </div>
+                            <div id="di-plan-fields" style="display:${item.activityId ? 'flex' : 'none'};flex-direction:column;gap:10px;margin-top:11px;padding-top:10px;border-top:1px dashed rgba(37,99,235,.25);">
+                                ${this._renderTimePickerWidget('di-tp', parsedRange.start, parsedRange.end)}
                                 <div class="tm-field"><label>Notas en Planificación Diaria</label>
                                     <textarea class="tm-input" id="di-plan-notes" rows="2" placeholder="Detalles visibles en la tarjeta de planificación...">${TripManager.esc(planNotesVal)}</textarea>
                                 </div>
@@ -3247,7 +3405,7 @@
                         </div>
                     </div>
                     <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:15px;">
-                        ${isEdit ? '<button type="button" class="tm-btn tm-btn-ghost" id="di-del-btn" style="margin-right:auto;color:var(--tm-danger)">🗑️ Eliminar</button>' : ''}
+                        ${isEdit ? '<button type="button" class="tm-btn tm-btn-ghost" id="di-del-btn" style="margin-right:auto;color:var(--tm-danger)">🗑️ Eliminar concepto</button>' : ''}
                         <button type="button" class="tm-btn tm-btn-ghost" data-action="close-modal">Cancelar</button>
                         <button type="submit" class="tm-btn tm-btn-primary">💾 Guardar cambios</button>
                     </div>
@@ -3261,21 +3419,15 @@
             const realInput = form.querySelector('#di-real');
             const includeChk = form.querySelector('#di-include-plan');
             const planFieldsBox = form.querySelector('#di-plan-fields');
-            const planTimeInput = form.querySelector('#di-plan-time');
             const planNotesInput = form.querySelector('#di-plan-notes');
             const generalNotesInput = form.querySelector('#di-notes');
+            const timePicker = this._bindTimePickerWidget(form, 'di-tp');
 
             includeChk.addEventListener('change', () => {
-                planFieldsBox.style.display = includeChk.checked ? 'grid' : 'none';
+                planFieldsBox.style.display = includeChk.checked ? 'flex' : 'none';
                 if (includeChk.checked && !planNotesInput.value.trim() && generalNotesInput.value.trim()) {
                     planNotesInput.value = generalNotesInput.value.trim();
                 }
-            });
-
-            form.querySelectorAll('[data-set-time]').forEach(btn => {
-                btn.addEventListener('click', () => {
-                    planTimeInput.value = btn.dataset.setTime;
-                });
             });
 
             statusSel.addEventListener('change', () => {
@@ -3312,14 +3464,16 @@
                 const notifyDaysBefore = parseInt(form.querySelector('#di-notify').value, 10) || 0;
                 const notes = generalNotesInput.value.trim();
                 const includePlan = includeChk.checked;
-                const chosenTime = planTimeInput.value.trim() || '—';
+                const chosenTime = this._formatTimeRange(timePicker.getStart(), timePicker.getEnd());
                 const chosenPlanNotes = planNotesInput.value.trim() || notes;
 
+                if (!Array.isArray(trip.activities)) trip.activities = [];
                 let activityId = item.activityId || null;
                 if (includePlan) {
                     if (activityId) {
-                        const act = (trip.activities || []).find(a => a.id === activityId);
+                        const act = trip.activities.find(a => a.id === activityId);
                         if (act) {
+                            act.day = day.date;
                             act.category = category;
                             act.title = description;
                             act.time = chosenTime;
@@ -3343,7 +3497,7 @@
                         });
                     }
                 } else if (activityId) {
-                    trip.activities = (trip.activities || []).filter(a => a.id !== activityId);
+                    trip.activities = trip.activities.filter(a => a.id !== activityId);
                     activityId = null;
                 }
 
@@ -3373,7 +3527,7 @@
             });
         }
 
-        /* --- Modal de Actividad en Planificación Diaria (con selector de hora sencillo + ajustes financieros) --- */
+        /* --- Modal de Actividad en Planificación Diaria (con hora inicio y fin opcionales + ajustes financieros) --- */
         _openActivityFormModal(trip, dayIso, activityId) {
             this._ensureDays(trip);
             const existing = activityId ? (trip.activities || []).find(a => a.id === activityId) : null;
@@ -3408,29 +3562,24 @@
                 { val: 60, label: '2 meses antes (60 días)' }
             ];
 
-            const currentTime = existing && existing.time && existing.time !== '—' ? existing.time : '';
+            const parsedRange = this._parseTimeRange(existing ? existing.time : '');
 
             this.openModal(
                 isEdit ? '✏️ Editar actividad y ajustes' : '➕ Nueva actividad en planificación',
                 TripManager.cap(TripManager.longDate(dayIso)),
-                `<form id="tm-act-form">
+                `<form id="tm-act-form" autocomplete="off">
                     <div class="tm-form-grid">
-                        <div class="tm-field"><label>Categoría *</label>
+                        <div class="tm-field"><label>Categoría</label>
                             <select class="tm-input" id="ac-cat">${catOpts}</select></div>
-                        <div class="tm-field"><label>Horario (opcional)</label>
-                            <input class="tm-input" id="ac-time" type="time" value="${TripManager.esc(currentTime)}">
-                            <div class="tm-time-chips">
-                                <button type="button" class="tm-btn tm-btn-ghost tm-btn-xs" data-ac-time="09:30">09:30</button>
-                                <button type="button" class="tm-btn tm-btn-ghost tm-btn-xs" data-ac-time="13:30">13:30</button>
-                                <button type="button" class="tm-btn tm-btn-ghost tm-btn-xs" data-ac-time="17:00">17:00</button>
-                                <button type="button" class="tm-btn tm-btn-ghost tm-btn-xs" data-ac-time="21:00">21:00</button>
-                                <button type="button" class="tm-btn tm-btn-ghost tm-btn-xs" data-ac-time="">Sin hora</button>
-                            </div>
-                        </div>
-                        <div class="tm-field full"><label>Descripción / Actividad *</label>
-                            <input class="tm-input" id="ac-title" required
+                        <div class="tm-field"><label>Descripción / Actividad</label>
+                            <input class="tm-input" id="ac-title"
                                    value="${existing ? TripManager.esc(existing.title) : ''}"
-                                   placeholder="Ej. Vuelo Madrid - Roma, Visita Coliseo, Cena Trastevere..."></div>
+                                   placeholder="Ej. Vuelo, Coliseo, Cena... (si se deja vacío usa la categoría)"></div>
+
+                        <div class="tm-field full">
+                            ${this._renderTimePickerWidget('ac-tp', parsedRange.start, parsedRange.end)}
+                        </div>
+
                         <div class="tm-field full"><label>Notas o texto adicional</label>
                             <textarea class="tm-input" id="ac-notes" rows="2" placeholder="Detalles, código de reserva, consejos...">${existing ? TripManager.esc(existing.notes || '') : ''}</textarea></div>
 
@@ -3480,13 +3629,7 @@
             const statusSel = form.querySelector('#ac-status');
             const costInp = form.querySelector('#ac-cost');
             const realInp = form.querySelector('#ac-real');
-            const timeInp = form.querySelector('#ac-time');
-
-            form.querySelectorAll('[data-ac-time]').forEach(btn => {
-                btn.addEventListener('click', () => {
-                    timeInp.value = btn.dataset.acTime;
-                });
-            });
+            const timePicker = this._bindTimePickerWidget(form, 'ac-tp');
 
             linkChk.addEventListener('change', () => {
                 budgetBox.style.display = linkChk.checked ? 'grid' : 'none';
@@ -3515,8 +3658,8 @@
 
             form.addEventListener('submit', (e) => {
                 e.preventDefault();
-                const title = form.querySelector('#ac-title').value.trim();
-                if (!title) { this._toast('La descripción es obligatoria', 'error'); return; }
+                const category = form.querySelector('#ac-cat').value;
+                const title = form.querySelector('#ac-title').value.trim() || category;
 
                 const linkToBudget = linkChk.checked;
                 const cost = linkToBudget ? Math.max(parseFloat(costInp.value) || 0, 0) : 0;
@@ -3526,9 +3669,9 @@
 
                 const payload = {
                     day: dayIso,
-                    category: form.querySelector('#ac-cat').value,
+                    category,
                     title,
-                    time: timeInp.value.trim() || '—',
+                    time: this._formatTimeRange(timePicker.getStart(), timePicker.getEnd()),
                     location: existing ? (existing.location || '') : '',
                     cost,
                     payer: existing ? existing.payer : (this._getProfiles()[0] || 'Nena'),
@@ -3536,7 +3679,7 @@
                     paid: status === 'pagado'
                 };
 
-                if (!trip.activities) trip.activities = [];
+                if (!Array.isArray(trip.activities)) trip.activities = [];
                 let savedAct;
                 if (isEdit) {
                     Object.assign(existing, payload);
