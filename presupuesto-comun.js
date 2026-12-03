@@ -1,5 +1,5 @@
 /* =============================================================================
-   PRESUPUESTO-COMUN.JS · v30 — Sincronizado con Dinero v4.4
+   PRESUPUESTO-COMUN.JS · v30.1 — Sincronizado con Dinero v4.4
    - Restaurada la regla estricta "Enviar al presupuesto" (includeInBudget) en todas
      las categorías (incluyendo Wallets y subcategorías) y panel rápido de gestión
    - Ticks de pago directo: igualan gasto real al presupuesto y registran movimiento
@@ -1825,6 +1825,225 @@ const BudgetApp = (function () {
                     else if (parentItem.frequency === 'biweekly') nd = addDaysISO(nd, 14);
                     else nd = addMonthsISO(nd, 1);
                 }
+                parentItem.nextDate = nd;
+            }
+            pushBankMovement({
+                id: uid('mv'),
+                date: actionDate,
+                concept: conceptBase,
+                amount: -amt,
+                type: 'out',
+                accountId: accId,
+                module: 'Objetivos',
+                category: parentItem.name,
+                subcategory: subName,
+                link: { kind: 'goal', id: parentItem.id, contribId }
+            });
+            return true;
+        }
+
+        if (type === 'debt') {
+            const entryId = uid('de');
+            if (Array.isArray(parentItem.entries)) {
+                parentItem.entries.push({
+                    id: entryId,
+                    date: actionDate,
+                    amount: amt,
+                    entryType: 'favor',
+                    concept: customConcept || `Devolución · ${parentItem.name}`,
+                    subcategory: subName
+                });
+                recalcDebtTotals(parentItem);
+            } else {
+                parentItem.history = parentItem.history || [];
+                parentItem.history.push({
+                    id: entryId,
+                    date: actionDate,
+                    amount: amt,
+                    note: customConcept || `Devolución · ${parentItem.name}`,
+                    subcategory: subName
+                });
+                parentItem.returned = round2(Number(parentItem.returned || 0) + amt);
+            }
+            pushBankMovement({
+                id: uid('mv'),
+                date: actionDate,
+                concept: customConcept || `Devolución · ${parentItem.name}`,
+                amount: -amt,
+                type: 'out',
+                accountId: accId,
+                module: 'Deudas',
+                category: parentItem.name,
+                subcategory: subName,
+                link: { kind: 'debt', id: parentItem.id, entryId }
+            });
+            return true;
+        }
+
+        return false;
+    }
+
+    /**
+     * Marca una fila o subcategoría como pagada en un solo sentido:
+     * registra la diferencia pendiente para que el gasto real iguale al presupuesto.
+     */
+    function payMoneyRow(type, id) {
+        if (_tickBusy) return;
+        const mk = currentPeriod;
+        const found = findRowOrSubcat(type, id, mk);
+        if (!found) return;
+
+        const d = getDinero();
+        if (!d) return;
+
+        const key = type === 'recurring' ? 'recurring' : type + 's';
+        const parentRaw = (d[key] || []).find(x => x.id === found.parent.id);
+        if (!parentRaw) return;
+
+        const actionDate = getActionDateForPeriod(mk);
+        _tickBusy = true;
+
+        try {
+            let paidTotal = 0;
+
+            if (!found.isSub && (found.row.subcats || []).length > 0) {
+                const activeSubs = found.row.subcats.filter(s => effectiveSubBudget(type, s, mk) > 0);
+                if (activeSubs.length > 0) {
+                    activeSubs.forEach(s => {
+                        const subBudget = effectiveSubBudget(type, s, mk);
+                        const subSpent = spentForSubcat(type, parentRaw, s, mk);
+                        const pending = round2(subBudget - subSpent);
+                        if (pending > 0.005) {
+                            const liveSub = (parentRaw.subcategories || []).find(x => x.id === s.id) || s;
+                            if (recordDirectPayment(d, type, parentRaw, liveSub, pending, actionDate)) {
+                                paidTotal = round2(paidTotal + pending);
+                            }
+                        }
+                    });
+                } else {
+                    const pending = round2(found.row.budget - found.row.spent);
+                    if (pending > 0.005 && recordDirectPayment(d, type, parentRaw, null, pending, actionDate)) {
+                        paidTotal = pending;
+                    }
+                }
+            } else {
+                const pending = round2(found.row.budget - found.row.spent);
+                if (found.row.budget <= 0) {
+                    if (window.App && App.showToast) App.showToast('Asigna primero un presupuesto a esta fila', 'warning');
+                    return;
+                }
+                if (pending <= 0.005) return;
+
+                const liveSub = found.isSub
+                    ? ((parentRaw.subcategories || []).find(x => x.id === found.sub.id) || found.sub)
+                    : null;
+                if (recordDirectPayment(d, type, parentRaw, liveSub, pending, actionDate)) {
+                    paidTotal = pending;
+                }
+            }
+
+            if (paidTotal > 0.005) {
+                persistDineroAndSync(d, 'budget-tick-paid');
+                if (window.App && App.showToast) {
+                    App.showToast(`Pagado: ${found.row.name} (${fmt(paidTotal)})`, 'success');
+                }
+                render();
+            }
+        } catch (err) {
+            console.error('[BudgetApp] Error al marcar pago:', err);
+            if (window.App && App.showToast) App.showToast('No se pudo registrar el pago', 'error');
+        } finally {
+            _tickBusy = false;
+        }
+    }
+
+    /** Modal para editar el presupuesto mensual de una categoría o subcategoría */
+    function openMoneyBudgetModal(type, id) {
+        const mk = currentPeriod;
+        const found = findRowOrSubcat(type, id, mk);
+        if (!found) return;
+
+        const hasBudgetedSubs = !found.isSub && (found.row.subcats || []).some(s => effectiveSubBudget(type, s, mk) > 0);
+        const titleLabel = found.isSub ? `${found.parent.name} · ${found.row.name}` : found.row.name;
+
+        closeModal();
+        const div = document.createElement('div');
+        div.className = 'pc-modal-backdrop show';
+        div.id = 'pcBackdrop';
+        div.innerHTML = `<div class="pc-modal" style="max-width:440px;">
+            <h3>✏️ Presupuesto · ${esc(titleLabel)}</h3>
+            <div style="font-size:12px;color:var(--text-muted);margin-bottom:10px;">
+                Periodo: <b>${esc(App.formatPeriod(mk))}</b>
+            </div>
+            ${hasBudgetedSubs ? `<div style="font-size:12px;background:var(--bg);border:1px dashed var(--border);border-radius:8px;padding:8px 10px;margin-bottom:10px;color:var(--text-secondary);">
+                ℹ️ Esta categoría suma automáticamente el presupuesto de sus subcategorías. Edita cada subcategoría para cambiar el total.
+            </div>` : ''}
+            <div class="pc-field">
+                <label>Presupuesto mensual (€)</label>
+                <input id="mbVal" type="number" step="0.01" min="0" value="${Number(found.row.budget || 0).toFixed(2)}" ${hasBudgetedSubs ? 'disabled' : ''}>
+            </div>
+            <div class="pc-modal-actions">
+                <button class="pc-btn pc-btn-ghost" id="mbCancel">Cancelar</button>
+                ${hasBudgetedSubs ? '' : '<button class="pc-btn pc-btn-primary" id="mbSave">Guardar</button>'}
+            </div>
+        </div>`;
+
+        document.body.appendChild(div);
+        div.addEventListener('click', e => { if (e.target === div) closeModal(); });
+        div.querySelector('#mbCancel').onclick = closeModal;
+
+        const inp = div.querySelector('#mbVal');
+        const saveBtn = div.querySelector('#mbSave');
+        if (!hasBudgetedSubs && inp && saveBtn) {
+            focusInput(inp);
+            const save = () => {
+                const amt = round2(parseFloat(inp.value));
+                if (isNaN(amt) || amt < 0) return;
+
+                const d = getDinero();
+                if (!d) return;
+                const key = type === 'recurring' ? 'recurring' : type + 's';
+                const parentRaw = (d[key] || []).find(x => x.id === found.parent.id);
+                if (!parentRaw) return;
+
+                if (found.isSub) {
+                    const liveSub = (parentRaw.subcategories || []).find(s => s.id === found.sub.id);
+                    if (!liveSub) return;
+                    liveSub.versions = liveSub.versions || {};
+                    liveSub.versions[mk] = { ...(liveSub.versions[mk] || {}), budgetAmount: amt, _manualOverride: true };
+                    liveSub.budgetAmount = amt;
+                    persistDineroAndSync(d, 'subcat-budget-updated');
+                } else {
+                    if (Array.isArray(parentRaw.plannedSplits) && parentRaw.plannedSplits.length > 0) {
+                        const existingSplit = parentRaw.plannedSplits.find(s => s.month === mk);
+                        if (existingSplit) existingSplit.amount = amt;
+                        else parentRaw.plannedSplits.push({ month: mk, amount: amt });
+                    }
+                    parentRaw.versions = parentRaw.versions || {};
+                    parentRaw.versions[mk] = { ...(parentRaw.versions[mk] || {}), budgetAmount: amt, _manualOverride: true };
+                    if (type === 'wallet' || type === 'debt') parentRaw.budgetAmount = amt;
+                    else if (type === 'recurring') parentRaw.amount = amt;
+                    else if (type === 'loan') parentRaw.installmentAmount = amt;
+                    else if (type === 'goal') parentRaw.contribution = amt;
+
+                    if (window.App && typeof App.updateBudgetItemAmount === 'function' && (!parentRaw.plannedSplits || !parentRaw.plannedSplits.length)) {
+                        App.updateBudgetItemAmount(parentRaw.id, type, amt, mk);
+                    } else {
+                        persistDineroAndSync(d, 'budget-amount-updated');
+                    }
+                }
+
+                if (window.App && App.showToast) {
+                    App.showToast(`Presupuesto actualizado a ${fmt(amt)}`, 'success');
+                }
+                closeModal();
+                render();
+            };
+            saveBtn.onclick = save;
+            inp.addEventListener('keydown', e => { if (e.key === 'Enter') save(); });
+        }
+    }
+
     /** Activa o desactiva la opción "Enviar al presupuesto" (includeInBudget) en Dinero */
     function setItemBudgetInclusion(type, id, include, subId) {
         const d = getDinero();
@@ -2282,6 +2501,25 @@ const BudgetApp = (function () {
             };
         }
 
+        const payLoanBtn = div.querySelector('#emPayLoanCuota');
+        if (payLoanBtn) {
+            payLoanBtn.onclick = () => {
+                const cuotaAmt = round2(Number(parentRaw.installmentAmount || budget || 0));
+                if (cuotaAmt <= 0) return;
+                const d = getDinero();
+                if (!d) return;
+                const liveLoan = (d.loans || []).find(l => l.id === parentRaw.id);
+                if (!liveLoan) return;
+                const dateVal = (div.querySelector('#emDate') && div.querySelector('#emDate').value) || defaultDate;
+                if (recordDirectPayment(d, 'loan', liveLoan, null, cuotaAmt, dateVal)) {
+                    persistDineroAndSync(d, 'loan-cuota-paid');
+                    if (window.App && App.showToast) App.showToast(`Cuota registrada (${fmt(cuotaAmt)})`, 'success');
+                    render();
+                    openEntityDetailModal(type, parentId, subId, false);
+                }
+            };
+        }
+
         const submitMove = () => {
             const amount = round2(parseFloat(amtInp.value));
             if (isNaN(amount) || amount <= 0) {
@@ -2293,22 +2531,25 @@ const BudgetApp = (function () {
             const rawConcept = (div.querySelector('#emConcept') && div.querySelector('#emConcept').value.trim()) || found.row.name;
             const subSel = div.querySelector('#emSubcat');
             const chosenSubName = subSel ? subSel.value : (sub ? sub.name : '');
-            const chosenSubObj = chosenSubName
-                ? (subcats.find(s => String(s.name || '').toLowerCase() === chosenSubName.toLowerCase()) || sub)
-                : null;
 
             const d = getDinero();
             if (!d) return;
+            const key = type === 'recurring' ? 'recurring' : type + 's';
+            const liveParent = (d[key] || []).find(x => x.id === parentRaw.id) || parentRaw;
+            const liveSubcats = Array.isArray(liveParent.subcategories) ? liveParent.subcategories : [];
+            const chosenSubObj = chosenSubName
+                ? (liveSubcats.find(s => String(s.name || '').toLowerCase() === chosenSubName.toLowerCase()) || sub)
+                : null;
 
             if (type === 'wallet') {
                 const movType = (div.querySelector('#emMovType') && div.querySelector('#emMovType').value) || 'out';
                 if (movType === 'out') {
-                    recordDirectPayment(d, 'wallet', parentRaw, chosenSubObj, amount, dateVal, rawConcept);
+                    recordDirectPayment(d, 'wallet', liveParent, chosenSubObj, amount, dateVal, rawConcept);
                     persistDineroAndSync(d, 'wallet-movement-added');
                 } else {
-                    parentRaw.movements = parentRaw.movements || [];
+                    liveParent.movements = liveParent.movements || [];
                     const wmId = uid('wm');
-                    parentRaw.movements.push({
+                    liveParent.movements.push({
                         id: wmId,
                         date: dateVal,
                         concept: rawConcept,
@@ -2324,7 +2565,7 @@ const BudgetApp = (function () {
                 return;
             }
 
-            if (recordDirectPayment(d, type, parentRaw, chosenSubObj, amount, dateVal, rawConcept)) {
+            if (recordDirectPayment(d, type, liveParent, chosenSubObj, amount, dateVal, rawConcept)) {
                 persistDineroAndSync(d, 'budget-movement-added');
                 if (window.App && App.showToast) App.showToast(`Registro guardado (${fmt(amount)})`, 'success');
                 render();
