@@ -404,8 +404,17 @@ const IngresosModulo = (function () {
                 display: inline-flex;
                 align-items: center;
                 justify-content: center;
-                margin-right: 4px;
-                font-size: 11.5px;
+                margin-right: 5px;
+                font-size: 12px;
+                flex-shrink: 0;
+            }
+            .ip-acc-img {
+                width: 15px;
+                height: 15px;
+                border-radius: 4px;
+                object-fit: cover;
+                display: block;
+                flex-shrink: 0;
             }
         `;
         if (window.App && typeof App.injectStylesheet === 'function') {
@@ -448,10 +457,14 @@ const IngresosModulo = (function () {
     }
     function renderAccountIcon(accountId, accountName) {
         const acc = findCommonAccount(accountId, accountName);
-        const icon = acc && acc.icon ? String(acc.icon).trim() : '';
+        const rawIcon = acc ? (acc.icon || acc.logo || acc.image || '') : '';
+        const icon = String(rawIcon).trim();
         const color = acc && acc.color ? String(acc.color).trim() : '';
         if (!icon) {
             return `<span class="ip-acc-icon">🏦</span>`;
+        }
+        if (/^(https?:\/\/|data:image\/|blob:|\/|\.\.?\/)/i.test(icon)) {
+            return `<span class="ip-acc-icon"><img src="${esc(icon)}" alt="${esc(accountName || '')}" class="ip-acc-img" onerror="this.style.display='none'"></span>`;
         }
         if (/^fa[srlbd]?\s+fa-|^fa-/i.test(icon)) {
             const cls = /^fa-/i.test(icon) ? `fas ${icon}` : icon;
@@ -1043,6 +1056,8 @@ const IngresosModulo = (function () {
         let totalTransferred = 0;
         let accountsCount = 0;
         let walletsCount = 0;
+        const txIds = [];
+        const walletMovements = [];
 
         if (pc && pc.byAccount && Object.keys(pc.byAccount).length > 0) {
             Object.values(pc.byAccount).forEach(group => {
@@ -1053,13 +1068,15 @@ const IngresosModulo = (function () {
                 /* 1 · Ingreso del aporte proporcional en la cuenta común */
                 if (group.accountId && window.App && typeof App.registerIncomeMovement === 'function') {
                     try {
-                        App.registerIncomeMovement({
+                        const createdTx = App.registerIncomeMovement({
                             amount: accAmt,
                             date,
                             concept: `Aporte común ${monthLabel(mk)} · ${person.name}`,
                             accountId: group.accountId,
                             link: { kind: 'shared-contribution', id: `contrib-${pid}-${mk}-${group.accountId}` }
                         });
+                        const cid = createdTx && (typeof createdTx === 'string' ? createdTx : createdTx.id);
+                        if (cid) txIds.push(cid);
                         totalTransferred = round2(totalTransferred + accAmt);
                         accountsCount++;
                     } catch (err) { /* noop */ }
@@ -1072,13 +1089,15 @@ const IngresosModulo = (function () {
                     if (walletAmt <= 0) return;
                     if (window.App && typeof App.addWalletMovement === 'function') {
                         try {
-                            App.addWalletMovement(
+                            const createdWm = App.addWalletMovement(
                                 item.id,
                                 walletAmt,
                                 'in',
                                 `Aporte presupuesto ${monthLabel(mk)} · ${person.name}`,
                                 date
                             );
+                            const wmid = createdWm && (typeof createdWm === 'string' ? createdWm : createdWm.id);
+                            walletMovements.push({ walletId: item.id, movementId: wmid || null, amount: walletAmt, date });
                             walletsCount++;
                         } catch (err) { /* noop */ }
                     }
@@ -1089,13 +1108,15 @@ const IngresosModulo = (function () {
             const fallbackAcc = getCommonAccounts()[0];
             if (fallbackAcc && window.App && typeof App.registerIncomeMovement === 'function') {
                 try {
-                    App.registerIncomeMovement({
+                    const createdTx = App.registerIncomeMovement({
                         amount: dist.shared,
                         date,
                         concept: `Aporte común ${monthLabel(mk)} · ${person.name}`,
                         accountId: fallbackAcc.id,
                         link: { kind: 'shared-contribution', id: `contrib-${pid}-${mk}-${fallbackAcc.id}` }
                     });
+                    const cid = createdTx && (typeof createdTx === 'string' ? createdTx : createdTx.id);
+                    if (cid) txIds.push(cid);
                     totalTransferred = dist.shared;
                     accountsCount = 1;
                 } catch (err) { /* noop */ }
@@ -1107,10 +1128,149 @@ const IngresosModulo = (function () {
             amount: totalTransferred,
             share: dist.share,
             accountsCount,
-            walletsCount
+            walletsCount,
+            txIds,
+            walletMovements
         };
 
         return { alreadyTransferred: false, totalTransferred, accountsCount, walletsCount };
+    }
+
+    /** Elimina en el módulo Dinero las transacciones en cuentas y movimientos en wallets generados por el cobro mensual */
+    function revertSharedContributionTransfer(pid, mk) {
+        ensureState();
+        mk = clampMinMonth(mk || ui.month);
+        const person = getPerson(pid);
+        const ctrl = state.monthlyControl[mk];
+        const transferRecord = ctrl && ctrl.transferred && ctrl.transferred[pid];
+        const linkPrefix = `contrib-${pid}-${mk}-`;
+        const expectedConcept = `Aporte común ${monthLabel(mk)} · ${person.name}`;
+        const expectedWalletConcept = `Aporte presupuesto ${monthLabel(mk)} · ${person.name}`;
+        const recordedTxIds = new Set((transferRecord && Array.isArray(transferRecord.txIds)) ? transferRecord.txIds : []);
+        const recordedWalletMovs = (transferRecord && Array.isArray(transferRecord.walletMovements)) ? transferRecord.walletMovements : [];
+
+        let removedTxCount = 0;
+        let removedWalletCount = 0;
+
+        if (window.App) {
+            /* 1 · Eliminar movimientos de ingreso en cuentas comunes */
+            if (typeof App.removeLinkedMovements === 'function') {
+                try {
+                    const res = App.removeLinkedMovements('shared-contribution', linkPrefix);
+                    if (typeof res === 'number') removedTxCount += res;
+                } catch (err) { /* noop */ }
+            }
+
+            const txCollections = [];
+            if (App.data && Array.isArray(App.data.transactions)) txCollections.push(App.data.transactions);
+            if (App.data && Array.isArray(App.data.movements)) txCollections.push(App.data.movements);
+
+            txCollections.forEach(list => {
+                const matches = list.filter(tx => {
+                    if (!tx) return false;
+                    if (tx.id && recordedTxIds.has(tx.id)) return true;
+                    if (tx.link && tx.link.kind === 'shared-contribution' && typeof tx.link.id === 'string' && tx.link.id.startsWith(linkPrefix)) return true;
+                    if (typeof tx.linkId === 'string' && tx.linkId.startsWith(linkPrefix)) return true;
+                    if (tx.concept === expectedConcept && (!transferRecord || !transferRecord.date || tx.date === transferRecord.date)) return true;
+                    return false;
+                });
+
+                matches.forEach(tx => {
+                    let deletedViaApi = false;
+                    for (const fnName of ['deleteTransaction', 'removeTransaction', 'deleteMovement', 'removeMovement']) {
+                        if (typeof App[fnName] === 'function' && tx.id) {
+                            try {
+                                App[fnName](tx.id);
+                                deletedViaApi = true;
+                                removedTxCount++;
+                                break;
+                            } catch (err) { /* fallback manual */ }
+                        }
+                    }
+                    if (!deletedViaApi) {
+                        const idx = list.indexOf(tx);
+                        if (idx !== -1) {
+                            list.splice(idx, 1);
+                            removedTxCount++;
+                            const accId = tx.accountId || tx.account;
+                            const amt = num(tx.amount, 0);
+                            if (accId && amt !== 0 && App.data && Array.isArray(App.data.accounts)) {
+                                const acc = App.data.accounts.find(a => a.id === accId);
+                                if (acc && typeof acc.balance === 'number') {
+                                    acc.balance = round2(acc.balance - amt);
+                                }
+                            }
+                        }
+                    }
+                });
+            });
+
+            /* 2 · Eliminar abonos en Wallets presupuestados */
+            const wallets = (typeof App.getWallets === 'function')
+                ? App.getWallets()
+                : ((App.data && Array.isArray(App.data.wallets)) ? App.data.wallets : []);
+
+            wallets.forEach(w => {
+                if (!w || !Array.isArray(w.movements)) return;
+                const recIdsForWallet = new Set(
+                    recordedWalletMovs.filter(rm => rm.walletId === w.id && rm.movementId).map(rm => rm.movementId)
+                );
+                const wMatches = w.movements.filter(m => {
+                    if (!m) return false;
+                    if (m.id && recIdsForWallet.has(m.id)) return true;
+                    const mConcept = m.concept || m.note || m.description || '';
+                    if ((m.type === 'in' || !m.type) && mConcept === expectedWalletConcept) {
+                        if (!transferRecord || !transferRecord.date || !m.date || m.date === transferRecord.date) return true;
+                    }
+                    return false;
+                });
+
+                wMatches.forEach(m => {
+                    let deletedWalletViaApi = false;
+                    for (const fnName of ['deleteWalletMovement', 'removeWalletMovement']) {
+                        if (typeof App[fnName] === 'function' && m.id) {
+                            try {
+                                App[fnName](w.id, m.id);
+                                deletedWalletViaApi = true;
+                                removedWalletCount++;
+                                break;
+                            } catch (err) { /* fallback manual */ }
+                        }
+                    }
+                    if (!deletedWalletViaApi) {
+                        const idx = w.movements.indexOf(m);
+                        if (idx !== -1) {
+                            w.movements.splice(idx, 1);
+                            removedWalletCount++;
+                            const amt = num(m.amount, 0);
+                            if (typeof w.balance === 'number') w.balance = round2(w.balance - amt);
+                            if (typeof w.saved === 'number') w.saved = round2(w.saved - amt);
+                            if (typeof w.current === 'number') w.current = round2(w.current - amt);
+                        }
+                    }
+                });
+            });
+
+            if (removedTxCount > 0 || removedWalletCount > 0) {
+                if (typeof App.recalcBalances === 'function') {
+                    try { App.recalcBalances(); } catch (err) { /* noop */ }
+                } else if (typeof App.recalculateBalances === 'function') {
+                    try { App.recalculateBalances(); } catch (err) { /* noop */ }
+                }
+                if (typeof App.save === 'function') {
+                    try { App.save(); } catch (err) { /* noop */ }
+                } else if (typeof App.saveData === 'function') {
+                    try { App.saveData(); } catch (err) { /* noop */ }
+                } else if (window.DataService && typeof DataService.saveData === 'function' && App.data) {
+                    try { DataService.saveData(App.data); } catch (err) { /* noop */ }
+                }
+                if (typeof App.notifyModuleChange === 'function') {
+                    try { App.notifyModuleChange('dinero', { reason: 'shared-contribution-reverted', pid, month: mk }); } catch (err) { /* noop */ }
+                }
+            }
+        }
+
+        return { removedTxCount, removedWalletCount };
     }
 
     function getSharedContributionRules(mk) {
@@ -1271,10 +1431,11 @@ const IngresosModulo = (function () {
             </button>`).join('')}</div>`;
     }
 
-    /* ========================== TAB 1 · BASE ========================== */
+    /* ========================== TAB 1 · BASE DE NÓMINA ========================== */
     function renderBase() {
         ui.baseMonth = clampMinMonth(ui.baseMonth);
         const isAtMin = ui.baseMonth <= MIN_MONTH;
+
         return `
         <div class="ip-period-bar" style="justify-content:space-between;gap:12px;flex-wrap:wrap;">
             <div style="display:flex;align-items:center;gap:8px;">
@@ -1479,11 +1640,11 @@ const IngresosModulo = (function () {
         const aportePct = eq.totalRemaining > 0 ? round2((rules.total / eq.totalRemaining) * 100) : 0;
         const isAtMin = ui.month <= MIN_MONTH;
 
-        /* Desglose exacto por cuentas comunes para el mes ui.month con sus iconos reales */
+        /* Desglose exacto por cuentas comunes para el mes ui.month con sus iconos reales en una sola fila */
         const byAccountList = pc && pc.byAccount ? Object.values(pc.byAccount).filter(g => g.total > 0) : [];
         const desgloseTexto = byAccountList.length > 0
-            ? byAccountList.map(g => `${renderAccountIcon(g.accountId, g.accountName)}${esc(g.accountName)}: ${fmtEur(g.total)}`).join(' · ')
-            : 'Sin asignación por cuentas en este mes';
+            ? `<div style="display:flex;align-items:center;justify-content:flex-end;gap:8px;flex-wrap:nowrap;white-space:nowrap;">${byAccountList.map(g => `<span style="display:inline-flex;align-items:center;background:var(--bg-card);border:1px solid var(--border);padding:3px 9px;border-radius:999px;font-size:11.5px;white-space:nowrap;">${renderAccountIcon(g.accountId, g.accountName)}<span>${esc(g.accountName)}:</span><b style="margin-left:4px;color:var(--text);">${fmtEur(g.total)}</b></span>`).join('')}</div>`
+            : '<span style="font-size:12px;color:var(--text-muted);font-weight:600;">Sin asignación por cuentas en este mes</span>';
 
         return `
         <div class="ip-period-bar">
@@ -1578,8 +1739,8 @@ const IngresosModulo = (function () {
             </div>`).join('');
 
         const splitsHtml = a.accountSplits.length > 0
-            ? `<div style="margin-top:8px;font-size:11px;color:var(--text-muted);display:flex;flex-wrap:wrap;gap:6px;">
-                ${a.accountSplits.map(s => `<span style="background:var(--bg-card);border:1px solid var(--border);padding:2px 8px;border-radius:999px;display:inline-flex;align-items:center;">${renderAccountIcon(s.accountId, s.accountName)}${esc(s.accountName)}: <b style="color:var(--text);margin-left:3px;">${fmtEur(s.amount)}</b></span>`).join('')}
+            ? `<div style="margin-top:8px;font-size:11px;color:var(--text-muted);display:flex;align-items:center;gap:6px;flex-wrap:nowrap;overflow-x:auto;">
+                ${a.accountSplits.map(s => `<span style="background:var(--bg-card);border:1px solid var(--border);padding:3px 9px;border-radius:999px;display:inline-flex;align-items:center;white-space:nowrap;flex-shrink:0;">${renderAccountIcon(s.accountId, s.accountName)}<span>${esc(s.accountName)}:</span><b style="color:var(--text);margin-left:3px;">${fmtEur(s.amount)}</b></span>`).join('')}
                </div>`
             : '';
 
@@ -2749,11 +2910,21 @@ const IngresosModulo = (function () {
         mk = clampMinMonth(mk || ui.month);
         const ctrl = state.monthlyControl[mk];
         if (!ctrl) return false;
+
+        /* Elimina primero las transacciones en cuentas y wallets del módulo Dinero */
+        const rev = revertSharedContributionTransfer(pid, mk);
+
         if (ctrl.confirmed) delete ctrl.confirmed[pid];
         if (ctrl.real) delete ctrl.real[pid];
         if (ctrl.theoretical) delete ctrl.theoretical[pid];
         if (ctrl.transferred) delete ctrl.transferred[pid];
-        toast(`Cobro de ${getPerson(pid).name} restablecido; ya puedes modificarlo`, 'info');
+
+        const totalDeleted = (rev.removedTxCount || 0) + (rev.removedWalletCount || 0);
+        if (totalDeleted > 0) {
+            toast(`Cobro de ${getPerson(pid).name} desconfirmado y ${totalDeleted} movimiento(s) eliminado(s) de Dinero`, 'info');
+        } else {
+            toast(`Cobro de ${getPerson(pid).name} restablecido; ya puedes modificarlo`, 'info');
+        }
         return true;
     }
 
@@ -2768,19 +2939,21 @@ const IngresosModulo = (function () {
             state.monthlyControl[mk].real[pid] != null ? state.monthlyControl[mk].real[pid] : theo
         );
 
-        const prevTransferred = state.monthlyControl[mk].transferred[pid];
+        /* Si ya estaba traspasado y se actualiza el importe real, revierte el traspaso previo antes de crear el nuevo */
+        const hadPrevTransfer = !!state.monthlyControl[mk].transferred[pid];
+        if (hadPrevTransfer && realAmount != null) {
+            revertSharedContributionTransfer(pid, mk);
+            delete state.monthlyControl[mk].transferred[pid];
+        }
+
         state.monthlyControl[mk].theoretical[pid] = theo;
         state.monthlyControl[mk].real[pid] = val;
         state.monthlyControl[mk].confirmed[pid] = true;
 
         const res = executeSharedContributionTransfer(pid, mk);
-        if (res.alreadyTransferred) {
+        if (hadPrevTransfer && realAmount != null) {
             const newDist = getDistributionAmounts(pid, mk);
-            if (prevTransferred) {
-                prevTransferred.amount = newDist.shared;
-                prevTransferred.share = newDist.share;
-            }
-            toast(`Cobro real actualizado a ${fmtEur(val)} (equidad recalculada: ${fmtPct(newDist.share)})`, 'success');
+            toast(`Cobro real actualizado a ${fmtEur(val)} y movimientos recalculados en Dinero (equidad: ${fmtPct(newDist.share)})`, 'success');
         } else if (res.totalTransferred > 0) {
             toast(`Traspasado ${fmtEur(res.totalTransferred)} a ${res.accountsCount} cuenta(s) común(es) y ${res.walletsCount} wallet(s)`, 'success');
         } else {
