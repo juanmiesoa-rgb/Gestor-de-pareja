@@ -162,6 +162,11 @@ const DineroApp = (function () {
                     if (typeof sub.includeInBudget !== 'boolean') sub.includeInBudget = true;
                     if (typeof sub.accountId !== 'string') sub.accountId = sub.accountId || '';
                     if (typeof sub.accountName !== 'string') sub.accountName = sub.accountName || '';
+                    if (typeof sub.baseDate !== 'string') sub.baseDate = sub.baseDate || '';
+                    if (!['none', 'monthly', 'bimonthly', 'quarterly', 'semiannual', 'annual'].includes(sub.frequency)) {
+                        sub.frequency = 'none';
+                    }
+                    sub.isEstimated = !!sub.isEstimated;
                 });
             });
         });
@@ -169,16 +174,6 @@ const DineroApp = (function () {
         /* Normalizar y migrar apuntes con signo (entries) en Debts */
         (parsed.debts || []).forEach(d => {
             ensureDebtEntries(d);
-        });
-
-        /* Normalizar campos de vinculación Recurring ↔ Wallets */
-        (parsed.recurring || []).forEach(r => {
-            if (typeof r.walletId !== 'string') r.walletId = r.walletId || '';
-            if (r.amountType !== 'variable') r.amountType = 'fixed';
-            if (!r.billStates || typeof r.billStates !== 'object') r.billStates = {};
-            if (!r.debtSplit || typeof r.debtSplit !== 'object') {
-                r.debtSplit = { enabled: false, debtId: '', mode: 'percent', value: 50 };
-            }
         });
 
         /* Fase 1: Purgar ítem semilla legado 'g-savings' / 'Savings' aunque tenga saldo o presupuesto previo */
@@ -531,8 +526,8 @@ const DineroApp = (function () {
             });
         });
 
-        /* Los gastos de Recurring vinculados a un Wallet no restan liquidez por duplicado */
-        data.recurring.filter(r => r.active && !isRecurringLinkedToWallet(r)).forEach(r => {
+        /* Los gastos de Recurring activos restan liquidez como compromisos periódicos directos */
+        data.recurring.filter(r => r.active).forEach(r => {
             const acc = resolveAccount(r, accIndex);
             list.push({
                 id: r.id, name: r.name, amount: r.amount,
@@ -776,6 +771,7 @@ const DineroApp = (function () {
 
     function periodLabel(p) {
         return {
+            none: 'Sin programación',
             weekly: 'Semanal', biweekly: 'Quincenal', monthly: 'Mensual',
             bimonthly: 'Bimestral', quarterly: 'Trimestral', semiannual: 'Semestral', annual: 'Anual'
         }[p] || p;
@@ -792,73 +788,73 @@ const DineroApp = (function () {
         return addMonths(base, 1);
     }
 
-    function isRecurringLinkedToWallet(r) {
-        if (!r || !r.walletId) return false;
-        return data.wallets.some(w => w.id === r.walletId);
-    }
-
-    /* Determina si un recibo periódico toca cobro en el mes mk (p. ej. bimestrales) */
-    function isRecurringDueInMonth(r, mk) {
+    /* Calcula el estado mensual de una subcategoría programada dentro de un Wallet */
+    function getWalletSubcatForecast(w, sub, mk) {
         const targetMk = mk || currentMonthKey();
         const [ty, tm] = targetMk.split('-').map(Number);
-        if (!ty || !tm) return true;
+        const freq = sub.frequency || 'none';
+        const plannedAmt = subWalletBudget(sub, targetMk);
+        const spentInMonth = subWalletSpent(w, sub, targetMk);
 
-        if (!r.nextDate) return true;
-        const [ay, am] = String(r.nextDate).split('-').map(Number);
-        if (!ay || !am) return true;
-
-        const diffMonths = (ty - ay) * 12 + (tm - am);
-        if (r.period === 'bimonthly') return diffMonths % 2 === 0;
-        if (r.period === 'quarterly') return diffMonths % 3 === 0;
-        if (r.period === 'semiannual') return diffMonths % 6 === 0;
-        if (r.period === 'annual') return diffMonths % 12 === 0;
-        return true;
-    }
-
-    function getRecurringAverageAmount(r, count) {
-        const n = Math.max(1, parseInt(count || '3', 10));
-        const settledList = [...(r.history || [])]
-            .filter(h => Number(h.amount) > 0)
-            .sort((a, b) => parseDateTs(b.date) - parseDateTs(a.date))
-            .slice(0, n);
-        if (!settledList.length) return round2(Number(r.amount || 0));
-        const sum = settledList.reduce((s, h) => s + Number(h.amount || 0), 0);
-        return round2(sum / settledList.length);
-    }
-
-    function getRecurringMonthStatus(r, w, mk) {
-        const targetMk = mk || currentMonthKey();
-        const states = r.billStates || {};
-        const stObj = states[targetMk] || null;
-
-        /* 1. Verificar si ya fue liquidado en este mes */
-        const settledMov = (w && Array.isArray(w.movements))
-            ? w.movements.find(m => m.type === 'out' && m.recurringId === r.id && String(m.date || '').startsWith(targetMk))
-            : null;
-        if (settledMov || (stObj && stObj.state === 'settled')) {
-            const amt = round2(settledMov ? Number(settledMov.amount) : Number(stObj.amount || r.amount || 0));
-            return { state: 'settled', amount: amt, dueDate: (settledMov && settledMov.date) || (stObj && stObj.date) || r.nextDate || '' };
+        let anchorYear = ty;
+        let anchorMonth = tm;
+        let dayNum = 1;
+        if (sub.baseDate && /^\d{4}-\d{2}-\d{2}$/.test(sub.baseDate)) {
+            const parts = sub.baseDate.split('-').map(Number);
+            anchorYear = parts[0];
+            anchorMonth = parts[1];
+            dayNum = parts[2] || 1;
         }
 
-        if (!r.active) {
-            return { state: 'paused', amount: 0, dueDate: r.nextDate || '' };
+        const stepMap = { monthly: 1, bimonthly: 2, quarterly: 3, semiannual: 6, annual: 12 };
+        const step = stepMap[freq] || 1;
+        const diffMonths = (ty - anchorYear) * 12 + (tm - anchorMonth);
+        const isDue = diffMonths >= 0 && (diffMonths % step === 0);
+
+        if (!isDue) {
+            let nextIso = '';
+            if (diffMonths < 0) {
+                nextIso = `${anchorYear}-${String(anchorMonth).padStart(2, '0')}-${String(dayNum).padStart(2, '0')}`;
+            } else {
+                const rem = diffMonths % step;
+                const addM = step - rem;
+                const curAnchor = `${targetMk}-${String(Math.min(28, dayNum)).padStart(2, '0')}`;
+                const nextMoved = addMonths(curAnchor, addM);
+                nextIso = `${nextMoved.slice(0, 7)}-${String(dayNum).padStart(2, '0')}`;
+            }
+            return {
+                state: 'offmonth',
+                amount: plannedAmt,
+                reserved: 0,
+                day: dayNum,
+                approxDateLabel: '',
+                nextDateLabel: fmtDate(nextIso)
+            };
         }
 
-        /* 2. Verificar si tiene importe confirmado previo al cargo bancario */
-        if (stObj && stObj.state === 'confirmed') {
-            return { state: 'confirmed', amount: round2(Number(stObj.amount || 0)), dueDate: r.nextDate || '' };
+        const monthShort = (MONTH_NAMES[tm - 1] || '').toLowerCase();
+        const approxDateLabel = `~${dayNum} ${monthShort}`;
+
+        if (spentInMonth > 0) {
+            return {
+                state: 'covered',
+                amount: spentInMonth,
+                plannedAmount: plannedAmt,
+                reserved: 0,
+                day: dayNum,
+                approxDateLabel,
+                nextDateLabel: ''
+            };
         }
 
-        /* 3. Verificar si corresponde cargo en este mes (ej. bimestrales) */
-        if (!isRecurringDueInMonth(r, targetMk)) {
-            return { state: 'offmonth', amount: 0, dueDate: r.nextDate || '' };
-        }
-
-        /* 4. Estimado (~) o Previsto */
         return {
-            state: 'estimated',
-            amount: round2(Number(r.amount || 0)),
-            dueDate: r.nextDate || ''
+            state: 'pending',
+            amount: plannedAmt,
+            plannedAmount: plannedAmt,
+            reserved: plannedAmt,
+            day: dayNum,
+            approxDateLabel,
+            nextDateLabel: ''
         };
     }
 
@@ -866,18 +862,20 @@ const DineroApp = (function () {
         const targetMk = mk || currentMonthKey();
         const spent = walletSpentThisMonth(w, targetMk);
         const budget = walletBudgetAmount(w, targetMk);
-        const linked = data.recurring.filter(r => r.walletId === w.id);
+        const scheduledSubs = (w.subcategories || []).filter(s => s.frequency && s.frequency !== 'none');
 
-        const bills = linked.map(r => {
-            const st = getRecurringMonthStatus(r, w, targetMk);
-            return { recurring: r, ...st };
-        });
+        const bills = scheduledSubs
+            .map(sub => ({ sub, ...getWalletSubcatForecast(w, sub, targetMk) }))
+            .sort((a, b) => (a.day - b.day) || String(a.sub.name || '').localeCompare(String(b.sub.name || '')));
 
         const reserved = round2(bills
-            .filter(b => b.state === 'estimated' || b.state === 'confirmed')
-            .reduce((s, b) => s + Number(b.amount || 0), 0));
+            .filter(b => b.state === 'pending')
+            .reduce((s, b) => s + Number(b.reserved || 0), 0));
 
-        const freeMargin = round2(budget - spent - reserved);
+        const freeMargin = budget > 0
+            ? round2(budget - spent - reserved)
+            : round2(walletBalance(w) - reserved);
+
         return { budget, spent, reserved, freeMargin, bills };
     }
 
@@ -990,11 +988,6 @@ const DineroApp = (function () {
         .dv2-st-done     { background: color-mix(in srgb, var(--success) 16%, transparent); color: var(--success); }
         .dv2-progress { height: 9px; border-radius: 999px; background: var(--border-light); overflow: hidden; margin: 10px 0 6px; }
         .dv2-progress-fill { height: 100%; border-radius: 999px; background: linear-gradient(90deg, var(--dv2-accent, var(--primary)), color-mix(in srgb, var(--dv2-accent, var(--primary)) 55%, #ffffff)); transition: width .4s ease; }
-        .dv2-progress-multi { height: 9px; border-radius: 999px; background: var(--border-light); overflow: hidden; margin: 10px 0 6px; display: flex; }
-        .dv2-progress-solid { height: 100%; background: var(--dv2-accent, #f59e0b); transition: width .35s ease; }
-        .dv2-progress-reserved { height: 100%; background: repeating-linear-gradient(45deg, color-mix(in srgb, var(--dv2-accent, #f59e0b) 55%, transparent), color-mix(in srgb, var(--dv2-accent, #f59e0b) 55%, transparent) 5px, color-mix(in srgb, var(--dv2-accent, #f59e0b) 20%, transparent) 5px, color-mix(in srgb, var(--dv2-accent, #f59e0b) 20%, transparent) 10px); transition: width .35s ease; }
-        .dv2-progress-meta { display: flex; justify-content: space-between; font-size: 11px; color: var(--text-muted); gap: 6px; }
-        .dv2-rec-wallet-pill { display: inline-flex; align-items: center; gap: 5px; font-size: 10.5px; font-weight: 800; padding: 2px 8px; border-radius: 999px; background: color-mix(in srgb, #f59e0b 14%, var(--bg)); border: 1px solid color-mix(in srgb, #f59e0b 35%, transparent); color: #d97706; margin-top: 6px; }
         .dv2-forecast-box { background: var(--bg); border: 1px solid var(--border); border-radius: 12px; padding: 12px; }
         .dv2-forecast-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 10px; border-radius: 9px; background: var(--bg-card); border: 1px solid var(--border-light); margin-bottom: 6px; transition: border-color .15s; }
         .dv2-forecast-row:last-child { margin-bottom: 0; }
@@ -1002,9 +995,8 @@ const DineroApp = (function () {
         .dv2-forecast-row.interactive:hover { border-color: #f59e0b; }
         .dv2-forecast-row.inactive { opacity: .62; background: var(--bg); }
         .dv2-forecast-badge { font-size: 10px; font-weight: 800; padding: 2px 7px; border-radius: 999px; text-transform: uppercase; letter-spacing: .3px; white-space: nowrap; }
-        .dv2-forecast-badge.estimated { background: color-mix(in srgb, #f59e0b 16%, transparent); color: #d97706; }
-        .dv2-forecast-badge.confirmed { background: color-mix(in srgb, #2563eb 16%, transparent); color: #2563eb; }
-        .dv2-forecast-badge.settled { background: color-mix(in srgb, var(--success) 16%, transparent); color: var(--success); }
+        .dv2-forecast-badge.pending { background: color-mix(in srgb, #f59e0b 16%, transparent); color: #d97706; }
+        .dv2-forecast-badge.covered { background: color-mix(in srgb, var(--success) 16%, transparent); color: var(--success); }
         .dv2-forecast-badge.offmonth { background: var(--border-light); color: var(--text-muted); }
         .dv2-expand-arrow { background: none; border: 1px solid var(--border); color: var(--text-secondary); width: 24px; height: 24px; border-radius: 6px; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; transition: all .2s; flex-shrink: 0; font-size: 10px; }
         .dv2-expand-arrow:hover { border-color: var(--dv2-accent, var(--primary)); color: var(--dv2-accent, var(--primary)); }
@@ -1047,9 +1039,11 @@ const DineroApp = (function () {
         .dv2-subcat-editor { margin-top: 12px; border-top: 1px dashed var(--border); padding-top: 10px; }
         .dv2-subcat-editor-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
         .dv2-subcat-editor-head strong { font-size: 12px; text-transform: uppercase; letter-spacing: .4px; color: var(--text-muted); }
-        .dv2-subcat-editor-row { display: grid; grid-template-columns: 30px 1fr 90px 30px; gap: 6px; align-items: center; margin-bottom: 6px; }
-        .dv2-subcat-editor-row.with-acc { grid-template-columns: 30px 1fr 84px 110px 30px; }
-        @media (max-width: 520px) { .dv2-subcat-editor-row.with-acc { grid-template-columns: 30px 1fr 80px 30px; } .dv2-subcat-editor-row.with-acc select { grid-column: 2 / 4; } }
+        .dv2-subcat-editor-row { display: grid; grid-template-columns: 30px 1fr 86px auto 30px; gap: 6px; align-items: center; margin-bottom: 6px; }
+        .dv2-subcat-editor-row.with-acc { grid-template-columns: 30px 1fr 82px 105px auto 30px; }
+        @media (max-width: 560px) { .dv2-subcat-editor-row.with-acc { grid-template-columns: 30px 1fr 78px 30px; } .dv2-subcat-editor-row.with-acc select, .dv2-subcat-editor-row.with-acc [data-sub-sched-btn] { grid-column: 2 / 4; } }
+        .dv2-subcat-sched-pill { border: 1px solid var(--border); background: var(--bg); color: var(--text-secondary); border-radius: 6px; padding: 5px 8px; font-size: 11px; font-weight: 700; cursor: pointer; font-family: inherit; white-space: nowrap; display: inline-flex; align-items: center; gap: 4px; transition: all .15s; }
+        .dv2-subcat-sched-pill:hover, .dv2-subcat-sched-pill.active { border-color: #f59e0b; color: #d97706; background: color-mix(in srgb, #f59e0b 10%, var(--bg)); }
         .dv2-subcat-editor-row input, .dv2-subcat-editor-row select { width: 100%; padding: 6px 8px; font-size: 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--text); }
         .dv2-subcat-editor-row .icon-prev { width: 30px; height: 30px; display: flex; align-items: center; justify-content: center; font-size: 16px; background: var(--bg); border: 1px solid var(--border); border-radius: 6px; cursor: pointer; }
         .dv2-subcat-editor-row .del { background: none; border: none; color: var(--text-muted); cursor: pointer; width: 30px; height: 30px; border-radius: 6px; }
@@ -1128,8 +1122,6 @@ const DineroApp = (function () {
         .dv2-debt-prog-fill { height: 100%; border-radius: 999px; transition: width .3s ease; }
         .dv2-debt-prog-txt { font-size: 11px; color: var(--text-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
         .dv2-debt-pending-cell { text-align: right; font-weight: 800; font-size: 13.5px; font-variant-numeric: tabular-nums; white-space: nowrap; }
-        .dv2-debt-quick-btn { border: 1px solid color-mix(in srgb, #ef4444 45%, var(--border)); background: color-mix(in srgb, #ef4444 8%, var(--bg-card)); color: #ef4444; border-radius: 8px; padding: 5px 10px; font-size: 11.5px; font-weight: 700; cursor: pointer; font-family: inherit; white-space: nowrap; display: inline-flex; align-items: center; gap: 4px; transition: all .15s; }
-        .dv2-debt-quick-btn:hover { background: #ef4444; color: #fff; border-color: #ef4444; }
         .dv2-debt-scoreboard { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
         @media (max-width: 560px) { .dv2-debt-scoreboard { grid-template-columns: 1fr; } }
         .dv2-debt-kpi-box { background: var(--bg); border: 1px solid var(--border); border-radius: 12px; padding: 11px 12px; }
@@ -1389,38 +1381,41 @@ const DineroApp = (function () {
         const mk = currentMonthKey();
 
         const rows = item.subcategories.map(sub => {
+            const hasSched = sub.frequency && sub.frequency !== 'none';
             if (isWallet) {
                 const subBal = subWalletBalance(item, sub);
                 const subBud = subWalletBudget(sub, mk);
                 const subSpent = subWalletSpent(item, sub, mk);
                 const subAcc = resolveSubAccount(item, sub);
+                const fc = hasSched ? getWalletSubcatForecast(item, sub, mk) : null;
                 const encodedSub = encodeURIComponent(sub.name || '');
                 return `
                 <div class="dv2-subcat-row" data-miniwallet-open="${item.id}::${encodedSub}" style="cursor:pointer;" title="Abrir detalle de ${escapeHtml(sub.name)}">
                     <span>${renderIcon(sub.icon || '·', 14)}</span>
                     <div style="flex:1;min-width:0;">
                         <div class="dv2-subcat-name">${escapeHtml(sub.name)}</div>
-                        ${subAcc ? `<div style="font-size:10px;color:var(--text-muted);"><i class="fas fa-link"></i> ${escapeHtml(subAcc.name)}</div>` : ''}
+                        <div style="font-size:10px;color:var(--text-muted);display:flex;gap:6px;flex-wrap:wrap;">
+                            ${subAcc ? `<span><i class="fas fa-link"></i> ${escapeHtml(subAcc.name)}</span>` : ''}
+                            ${fc ? `<span>${fc.state === 'offmonth' ? 'Próximo mes' : fc.approxDateLabel}</span>` : ''}
+                        </div>
                     </div>
                     <div style="text-align:right;">
                         <div class="dv2-subcat-amt" style="color:${subBal < 0 ? 'var(--danger)' : 'var(--text)'};">${fmtMoney(subBal)}</div>
-                        ${subBud > 0 ? `<div style="font-size:10px;color:var(--text-muted);">${fmtMoney(subSpent)} / ${fmtMoney(subBud)}</div>` : ''}
-                    </div>
-                    <div class="dv2-subcat-actions">
-                        <button type="button" class="dv2-history-btn" data-subcat-versions="${item.id}::${sub.id}" title="Versiones mensuales" style="width:22px;height:22px;font-size:10px;">
-                            <i class="fas fa-clock-rotate-left"></i>
-                        </button>
+                        ${subBud > 0 ? `<div style="font-size:10px;color:var(--text-muted);">${fmtMoney(subSpent)} / ${sub.isEstimated ? '~' : ''}${fmtMoney(subBud)}</div>` : ''}
                     </div>
                 </div>`;
             }
 
             const v = getEffectiveVersion(sub, mk);
             const amt = Number(v.budgetAmount || 0);
+            const schedTag = hasSched && sub.baseDate
+                ? ` · Día ${Number(sub.baseDate.split('-')[2] || 1)} (${periodLabel(sub.frequency)})`
+                : (hasSched ? ` · ${periodLabel(sub.frequency)}` : '');
             return `
             <div class="dv2-subcat-row">
                 <span>${renderIcon(sub.icon || '·', 14)}</span>
-                <span class="dv2-subcat-name">${escapeHtml(sub.name)}</span>
-                <span class="dv2-subcat-amt">${fmtMoney(amt)}</span>
+                <span class="dv2-subcat-name">${escapeHtml(sub.name)}<span style="font-size:10px;color:var(--text-muted);">${escapeHtml(schedTag)}</span></span>
+                <span class="dv2-subcat-amt">${sub.isEstimated ? '~' : ''}${fmtMoney(amt)}</span>
                 <div class="dv2-subcat-actions">
                     <button type="button" class="dv2-history-btn" data-subcat-versions="${item.id}::${sub.id}" title="Versiones mensuales" style="width:22px;height:22px;font-size:10px;">
                         <i class="fas fa-clock-rotate-left"></i>
@@ -1442,18 +1437,15 @@ const DineroApp = (function () {
             const spent = forecast.spent;
             const reserved = forecast.reserved;
             const freeMargin = forecast.freeMargin;
-            const denom = bud > 0 ? bud : (spent + reserved);
-            const solidPct = denom > 0 ? Math.min(100, Math.round((spent / denom) * 100)) : 0;
-            const reservedPct = denom > 0 ? Math.min(Math.max(0, 100 - solidPct), Math.round((reserved / denom) * 100)) : 0;
+            const pct = bud > 0 ? Math.min(100, Math.round((spent / bud) * 100)) : 0;
 
             const accName = escapeHtml(getAccountName(w, accIndex));
             const isOpen = viewFilters.expandedSubcats.has(w.id);
             const hasSubcats = (w.subcategories || []).length > 0;
             const movCount = (w.movements || []).length;
-            const linkedCount = forecast.bills.length;
 
             return `
-            <div class="dv2-card dv2-wallet" style="--dv2-accent:#f59e0b" data-wallet="${w.id}" title="Clic para gestionar movimientos, facturas y editar">
+            <div class="dv2-card dv2-wallet" style="--dv2-accent:#f59e0b" data-wallet="${w.id}" title="Clic para gestionar movimientos, previsiones y editar">
                 <div class="dv2-wallet-top">
                     ${hasSubcats ? `<button type="button" class="dv2-expand-arrow ${isOpen ? 'open' : ''}" data-expand-subcats="${w.id}" title="Ver Mini-Wallets"><i class="fas fa-caret-right"></i></button>` : ''}
                     <span class="dv2-emoji">${renderIcon(w.emoji || '👛', 19)}</span>
@@ -1461,23 +1453,25 @@ const DineroApp = (function () {
                         <div class="dv2-wallet-name">${escapeHtml(w.name)}</div>
                         <div style="font-size:10px;color:var(--text-muted);"><i class="fas fa-link"></i> ${accName}</div>
                     </div>
-                    <button type="button" class="dv2-history-btn" data-versions="${w.id}" title="Historial de versiones"><i class="fas fa-clock-rotate-left"></i></button>
                 </div>
                 <div style="display:flex;justify-content:space-between;align-items:baseline;gap:6px;">
                     <div class="dv2-wallet-amt" style="color:${bal < 0 ? 'var(--danger)' : 'var(--text)'}">${fmtMoney(bal)}</div>
                     ${w.includeInBudget ? `<span class="dv2-budget-badge">Presupuesto</span>` : ''}
                 </div>
-                ${denom > 0 ? `
-                <div class="dv2-progress-multi" style="--dv2-accent:${freeMargin < 0 ? 'var(--danger)' : '#f59e0b'}" title="Cobrado: ${fmtMoney(spent)} · Reservado: ${fmtMoney(reserved)} · Libre: ${fmtMoney(freeMargin)}">
-                    <div class="dv2-progress-solid" style="width:${solidPct}%"></div>
-                    ${reservedPct > 0 ? `<div class="dv2-progress-reserved" style="width:${reservedPct}%"></div>` : ''}
+                ${bud > 0 ? `
+                <div class="dv2-progress" style="--dv2-accent:${freeMargin < 0 ? 'var(--danger)' : '#f59e0b'}" title="Gastado: ${fmtMoney(spent)} · Reservado: ${fmtMoney(reserved)} · Margen libre real: ${fmtMoney(freeMargin)}">
+                    <div class="dv2-progress-fill" style="width:${pct}%"></div>
                 </div>
                 <div class="dv2-progress-meta">
-                    <span>Cobrado: ${fmtMoney(spent)}${reserved > 0 ? ` · Res.: ${fmtMoney(reserved)}` : ''}</span>
-                    <span>${bud > 0 ? `Libre: ${fmtMoney(freeMargin)}` : `Límite: 0,00 €`}</span>
-                </div>` : ''}
+                    <span>Gastado: ${fmtMoney(spent)}${reserved > 0 ? ` · Res.: ${fmtMoney(reserved)}` : ''}</span>
+                    <span style="color:${freeMargin < 0 ? 'var(--danger)' : 'inherit'};font-weight:700;">Libre: ${fmtMoney(freeMargin)}</span>
+                </div>` : (reserved > 0 ? `
+                <div class="dv2-progress-meta" style="margin-top:8px;">
+                    <span>Reservado mes: ${fmtMoney(reserved)}</span>
+                    <span style="color:${freeMargin < 0 ? 'var(--danger)' : 'inherit'};font-weight:700;">Libre: ${fmtMoney(freeMargin)}</span>
+                </div>` : '')}
                 <div class="dv2-wallet-foot">
-                    <span>${linkedCount > 0 ? `${linkedCount} ${linkedCount === 1 ? 'recibo' : 'recibos'} · ` : ''}${hasSubcats ? `${w.subcategories.length} Mini-Wallets` : `${movCount} mov.`}</span>
+                    <span>${hasSubcats ? `${w.subcategories.length} subcategorías` : `${movCount} mov.`}</span>
                     <span>${bud > 0 ? `Tope: ${fmtMoney(bud)}` : 'Sin límite mensual'}</span>
                 </div>
                 ${renderSubcatsHTML(w, true)}
@@ -1491,9 +1485,8 @@ const DineroApp = (function () {
         </section>`;
     }
 
-    /* --------------------- DEBTS (Tabla de 5 columnas con saldo con signo) --------------------- */
-    function debtMatchesFilter(d, accIndex) {
-        if (!passesAllFilters(d, accIndex)) return false;
+    /* --------------------- DEBTS (Tabla de 4 columnas con saldo con signo) --------------------- */
+    function debtMatchesFilter(d) {
         ensureDebtEntries(d);
         const isSettled = Math.abs(d.netBalance) < 0.005;
         if (viewFilters.debtStatus === 'pending') return !isSettled;
@@ -1585,11 +1578,6 @@ const DineroApp = (function () {
                 <td class="dv2-debt-pending-cell" style="color:${netColor};">
                     ${fmtSignedMoney(net)}
                 </td>
-                <td style="text-align:right;">
-                    <button type="button" class="dv2-debt-quick-btn" data-debt-quickadd="${d.id}" title="Registrar nuevo apunte">
-                        <i class="fas fa-plus"></i> Apunte
-                    </button>
-                </td>
             </tr>`;
         }).join('');
 
@@ -1616,7 +1604,6 @@ const DineroApp = (function () {
                             <th>Cuenta y Fecha</th>
                             <th>Progreso</th>
                             <th style="text-align:right;">Saldo Neto</th>
-                            <th style="text-align:right;">Acción</th>
                         </tr>
                     </thead>
                     <tbody>${rowsHtml}</tbody>
@@ -1732,8 +1719,6 @@ const DineroApp = (function () {
             const accName = escapeHtml(getAccountName(r, accIndex));
             const isOpen = viewFilters.expandedSubcats.has(r.id);
             const hasSubcats = (r.subcategories || []).length > 0;
-            const linkedWallet = r.walletId ? data.wallets.find(w => w.id === r.walletId) : null;
-            const isVar = r.amountType === 'variable';
 
             return `
             <div class="dv2-card" style="--dv2-accent:#0ea5e9;cursor:pointer" data-recurring="${r.id}" title="Clic para ver historial y editar">
@@ -1746,10 +1731,9 @@ const DineroApp = (function () {
                     </div>
                 </div>
                 <div style="display:flex;justify-content:space-between;align-items:center">
-                    <div class="dv2-wallet-amt">${isVar ? '~' : ''}${fmtMoney(r.amount)}</div>
+                    <div class="dv2-wallet-amt">${fmtMoney(r.amount)}</div>
                     <span class="dv2-debt-status ${r.active ? 'dv2-st-done' : 'dv2-st-pending'}" style="${r.active ? '' : 'background:var(--border-light);color:var(--text-muted)'}">${r.active ? 'Activo' : 'Pausado'}</span>
                 </div>
-                ${linkedWallet ? `<div><span class="dv2-rec-wallet-pill">${renderIcon(linkedWallet.emoji || '👛', 12)} ${escapeHtml(linkedWallet.name)}</span></div>` : ''}
                 <div class="dv2-wallet-foot" style="margin-top:8px">
                     <span>${r.active && r.nextDate ? `<i class="fas fa-calendar-check" style="font-size:10px"></i> Próximo: ${fmtDate(r.nextDate)}` : r.active ? 'Sin fecha próxima' : '⏸ En pausa'}</span>
                 </div>
@@ -1759,7 +1743,7 @@ const DineroApp = (function () {
 
         return `
         <section class="dv2-section" style="--dv2-accent:${SECTION_COLORS.recurring}">
-            ${sectionHead('recurring', 'RECURRING & SUBSCRIPTIONS', 'Compromisos periódicos y suministros', '+ Nuevo pago', 'dv2AddRecurring')}
+            ${sectionHead('recurring', 'RECURRING & SUBSCRIPTIONS', 'Compromisos periódicos y suscripciones', '+ Nuevo pago', 'dv2AddRecurring')}
             ${filterRowHtml('recurringStatus', [{ v: 'active', l: '🟢 Activo' }, { v: 'paused', l: '⏸ Pausados' }, { v: 'all', l: 'Todos' }])}
             <div class="dv2-grid">${cards || '<div class="dv2-empty">' + (viewFilters.recurringStatus === 'active' ? 'Sin pagos activos con este filtro' : 'Nada con este filtro') + '</div>'}</div>
         </section>`;
@@ -2047,14 +2031,6 @@ const DineroApp = (function () {
                 return;
             }
 
-            /* Botón rápido + Apunte en fila de Debts */
-            const debtQuickAdd = e.target.closest('[data-debt-quickadd]');
-            if (debtQuickAdd) {
-                e.stopPropagation();
-                openDebtDetailModal(debtQuickAdd.dataset.debtQuickadd, { focusQuickAdd: true });
-                return;
-            }
-
             /* Clic en tarjetas / filas */
             const walletCard = e.target.closest('[data-wallet]');
             if (walletCard) { openWalletDetailModal(walletCard.dataset.wallet); return; }
@@ -2147,8 +2123,9 @@ const DineroApp = (function () {
         const already = data.movements.find(m => m.link && m.link.dedupeKey === dedupeKey);
         if (already) return;
 
+        const paymentId = uid('lp');
         l.payments = l.payments || [];
-        l.payments.push({ id: uid('lp'), date: todayISO(), amount: l.installmentAmount, n });
+        l.payments.push({ id: paymentId, date: todayISO(), amount: l.installmentAmount, n });
         l.paidCount = n;
         const baseDate = l.nextDate || todayISO();
         l.nextDate = l.paidCount < l.installments ? addMonths(baseDate, 1) : null;
@@ -2162,11 +2139,152 @@ const DineroApp = (function () {
             accountId: acc ? acc.id : null,
             module: 'Préstamos',
             category: l.name,
-            link: { kind: 'loan', id: l.id, dedupeKey }
+            link: { kind: 'loan', id: l.id, paymentId, dedupeKey }
         });
         App.saveData();
         notifyExternalChange('loan-paid');
         toast(`Cuota #${n} de ${l.name} pagada`, 'success');
+    }
+
+    /* Elimina un movimiento del historial y lo desconecta/borra del registro de su tarjeta o tabla origen */
+    function deleteMovementById(mvId) {
+        const mv = data.movements.find(x => x.id === mvId);
+        if (!mv) return;
+
+        const link = mv.link || null;
+        const noBankImpact = !!(link && link.noBankImpact);
+
+        if (!noBankImpact) {
+            const acc = getAccounts().find(a => a.id === mv.accountId);
+            if (acc && ['in', 'out', 'transfer-in', 'transfer-out', 'adjustment'].includes(mv.type)) {
+                acc.balance = round2(Number(acc.balance || 0) - mv.amount);
+            }
+        }
+
+        if (link && link.kind) {
+            /* 1. Traspasos entre dos cuentas */
+            if (link.kind === 'transfer' && link.id) {
+                const peerMv = data.movements.find(x => x.id !== mv.id && x.link && x.link.kind === 'transfer' && x.link.id === link.id);
+                if (peerMv) {
+                    const peerAcc = getAccounts().find(a => a.id === peerMv.accountId);
+                    if (peerAcc) peerAcc.balance = round2(Number(peerAcc.balance || 0) - peerMv.amount);
+                    data.movements = data.movements.filter(x => x.id !== peerMv.id);
+                }
+            }
+
+            /* 2. Wallets & Mini-Wallets */
+            if ((link.kind === 'wallet' || link.kind === 'wallet-month-close') && link.id) {
+                const w = data.wallets.find(x => x.id === link.id);
+                if (w && Array.isArray(w.movements)) {
+                    if (link.wmId) {
+                        w.movements = w.movements.filter(m => m.id !== link.wmId);
+                    } else {
+                        const absAmt = round2(Math.abs(mv.amount));
+                        const idx = w.movements.findIndex(m =>
+                            m.date === mv.date &&
+                            round2(Math.abs(m.amount)) === absAmt &&
+                            (m.subcategory || '') === (mv.subcategory || '')
+                        );
+                        if (idx >= 0) w.movements.splice(idx, 1);
+                    }
+                }
+            }
+
+            /* 3. Debts */
+            if (link.kind === 'debt' && link.id) {
+                const d = data.debts.find(x => x.id === link.id);
+                if (d && Array.isArray(d.entries)) {
+                    if (link.entryId) {
+                        d.entries = d.entries.filter(e => e.id !== link.entryId);
+                    } else {
+                        const absAmt = round2(Math.abs(mv.amount));
+                        const idx = d.entries.findIndex(e => e.date === mv.date && round2(Math.abs(e.amount)) === absAmt);
+                        if (idx >= 0) d.entries.splice(idx, 1);
+                    }
+                    recalcDebtTotals(d);
+                }
+            }
+
+            /* 4. Loans */
+            if (link.kind === 'loan' && link.id) {
+                const l = data.loans.find(x => x.id === link.id);
+                if (l && Array.isArray(l.payments)) {
+                    let removed = false;
+                    if (link.paymentId) {
+                        const before = l.payments.length;
+                        l.payments = l.payments.filter(p => p.id !== link.paymentId);
+                        removed = l.payments.length < before;
+                    }
+                    if (!removed && link.dedupeKey) {
+                        const m = String(link.dedupeKey).match(/:inst:(\d+)$/);
+                        if (m) {
+                            const instN = Number(m[1]);
+                            const before = l.payments.length;
+                            l.payments = l.payments.filter(p => Number(p.n) !== instN);
+                            removed = l.payments.length < before;
+                        }
+                    }
+                    if (!removed) {
+                        const absAmt = round2(Math.abs(mv.amount));
+                        const idx = l.payments.findIndex(p => p.date === mv.date && round2(Math.abs(p.amount)) === absAmt);
+                        if (idx >= 0) {
+                            l.payments.splice(idx, 1);
+                            removed = true;
+                        }
+                    }
+                    if (removed) {
+                        l.paidCount = Math.max(0, l.payments.length);
+                        if (l.paidCount < l.installments) {
+                            l.nextDate = mv.date || (l.nextDate ? addMonths(l.nextDate, -1) : todayISO());
+                        }
+                    }
+                }
+            }
+
+            /* 5. Saving Goals & Fondo Viajes */
+            if ((link.kind === 'goal' || link.kind === 'trip-savings') && (link.id || link.kind === 'trip-savings')) {
+                const g = link.kind === 'trip-savings'
+                    ? getTripFundGoal()
+                    : data.goals.find(x => x.id === link.id);
+                if (g) {
+                    const absAmt = round2(Math.abs(mv.amount));
+                    if (Array.isArray(g.contributions)) {
+                        if (link.contribId) {
+                            g.contributions = g.contributions.filter(c => c.id !== link.contribId);
+                        } else {
+                            const idx = g.contributions.findIndex(c => c.date === mv.date && round2(Math.abs(c.amount)) === absAmt);
+                            if (idx >= 0) g.contributions.splice(idx, 1);
+                        }
+                    }
+                    g.saved = Math.max(0, round2(Number(g.saved || 0) - absAmt));
+                }
+            }
+
+            /* 6. Recurring */
+            if (link.kind === 'recurring' && link.id) {
+                const r = data.recurring.find(x => x.id === link.id);
+                if (r && Array.isArray(r.history)) {
+                    if (link.historyId) {
+                        r.history = r.history.filter(h => h.id !== link.historyId);
+                    } else {
+                        const absAmt = round2(Math.abs(mv.amount));
+                        const idx = r.history.findIndex(h => h.date === mv.date && round2(Math.abs(h.amount)) === absAmt);
+                        if (idx >= 0) r.history.splice(idx, 1);
+                    }
+                }
+            }
+
+            /* 7. Commitments */
+            if (link.kind === 'commitment' && link.id) {
+                const c = data.commitments.find(x => x.id === link.id);
+                if (c) c.executed = false;
+            }
+        }
+
+        data.movements = data.movements.filter(x => x.id !== mv.id);
+        App.saveData();
+        saveData('movement-deleted');
+        renderAll();
     }
 
     /* =========================================================
@@ -2300,153 +2418,31 @@ const DineroApp = (function () {
     }
 
     /* =========================================================
-       MODAL HISTORIAL DE VERSIONES
+       EDITOR DE SUBCATEGORÍAS / MINI-WALLETS (Con Fecha base, Frecuencia y Estimado ~)
        ========================================================= */
-    function findItemById(id) {
-        return data.wallets.find(x => x.id === id)
-            || data.debts.find(x => x.id === id)
-            || data.loans.find(x => x.id === id)
-            || data.goals.find(x => x.id === id)
-            || data.recurring.find(x => x.id === id)
-            || null;
-    }
-
-    function openVersionsModal(parentId, subId) {
-        const parent = findItemById(parentId);
-        if (!parent) { toast('Item no encontrado', 'error'); return; }
-
-        let target = parent;
-        let title = parent.name || 'Versiones';
-        if (subId) {
-            target = (parent.subcategories || []).find(s => s.id === subId);
-            if (!target) { toast('Subcategoría no encontrada', 'error'); return; }
-            title = `${parent.name} · ${target.name}`;
+    function formatSubcatSchedBadge(freq, baseDate, isEstimated) {
+        const hasFreq = freq && freq !== 'none';
+        if (!hasFreq && !isEstimated) return '📅 Programar';
+        const parts = [];
+        if (isEstimated) parts.push('~');
+        if (baseDate && /^\d{4}-\d{2}-\d{2}$/.test(baseDate)) {
+            const [, m, d] = baseDate.split('-').map(Number);
+            parts.push(`Día ${d} (${MONTH_NAMES[m - 1] || m})`);
         }
-
-        const versions = target.versions || {};
-        const keys = Object.keys(versions).sort().reverse();
-
-        const rows = keys.length ? keys.map(mk => {
-            const v = versions[mk];
-            const subs = v.subcategories || [];
-            const subList = subs.length
-                ? subs.map(s => `${renderIcon(s.icon || '·', 12)} ${escapeHtml(s.name)}: ${fmtMoney(s.budgetAmount || 0)}`).join(' · ')
-                : '—';
-            return `<tr>
-                <td class="col-month">${fmtMonth(mk)}</td>
-                <td class="col-budget">${fmtMoney(v.budgetAmount || 0)}</td>
-                <td class="col-subs">${subList}</td>
-                <td class="col-actions">
-                    <button class="dv2-mini-btn" data-restore-version="${mk}" title="Restaurar esta versión al mes actual"><i class="fas fa-rotate-left"></i></button>
-                    <button class="dv2-mini-btn" data-delete-version="${mk}" style="color:var(--danger)" title="Eliminar versión"><i class="fas fa-trash"></i></button>
-                </td>
-            </tr>`;
-        }).join('') : '<tr><td colspan="4" style="text-align:center;color:var(--text-muted);padding:20px">Sin versiones guardadas</td></tr>';
-
-        const body = openModal(
-            `<span class="dv2-badge" style="background:#8b5cf6"><i class="fas fa-clock-rotate-left"></i></span> Historial de versiones · ${escapeHtml(title)}`,
-            '#8b5cf6',
-            `<div style="font-size:12px;color:var(--text-muted);margin-bottom:10px;">
-                Cada mes que edites este item se guarda como versión independiente. Los meses sin versión propia heredan la última anterior.
-            </div>
-            <div style="overflow-x:auto;">
-                <table class="dv2-vers-table">
-                    <thead><tr><th>Mes</th><th>Presupuesto</th><th>Subcategorías</th><th></th></tr></thead>
-                    <tbody>${rows}</tbody>
-                </table>
-            </div>`,
-            `<button class="btn btn-secondary" id="dv2VersClose">Cerrar</button>`
-        );
-
-        body.parentElement.querySelector('#dv2VersClose').onclick = closeModal;
-
-        body.querySelectorAll('[data-restore-version]').forEach(btn => {
-            btn.onclick = () => {
-                const mk = btn.dataset.restoreVersion;
-                const v = versions[mk];
-                if (!v) return;
-
-                confirmSubAction(
-                    `¿Restaurar la versión de ${fmtMonth(mk)} al mes actual? Se sobrescribirán los valores actuales.`,
-                    'Restaurar',
-                    'var(--primary)',
-                    () => {
-                        const currentMk = currentMonthKey();
-                        if (!target.versions) target.versions = {};
-                        const backup = clone(v);
-
-                        if (backup.subcategories && backup.subcategories.length) {
-                            const currentSubs = target.subcategories || [];
-                            const nextSubs = backup.subcategories.map(s => {
-                                const existing = currentSubs.find(x => x.id === s.id);
-                                const restoredAmt = Number(s.budgetAmount || 0);
-                                const subVersions = existing ? { ...(existing.versions || {}) } : {};
-                                subVersions[currentMk] = { budgetAmount: restoredAmt };
-
-                                return existing ? {
-                                    ...existing,
-                                    name: s.name || existing.name,
-                                    icon: s.icon || existing.icon,
-                                    budgetAmount: restoredAmt,
-                                    versions: subVersions
-                                } : {
-                                    id: s.id || uid('sub'),
-                                    name: s.name || 'Sub',
-                                    icon: s.icon || '·',
-                                    accountId: '',
-                                    accountName: '',
-                                    includeInBudget: true,
-                                    budgetAmount: restoredAmt,
-                                    versions: subVersions
-                                };
-                            });
-                            target.subcategories = nextSubs;
-                        }
-
-                        target.budgetAmount = Number(backup.budgetAmount || 0);
-                        target.versions[currentMk] = backup;
-
-                        if (subId) {
-                            recalcParentBudget(parent, currentMk);
-                        }
-
-                        saveData('version-restored');
-                        renderAll();
-                        openVersionsModal(parentId, subId);
-                        toast(`Versión de ${fmtMonth(mk)} restaurada`);
-                    }
-                );
-            };
-        });
-
-        body.querySelectorAll('[data-delete-version]').forEach(btn => {
-            btn.onclick = () => {
-                const mk = btn.dataset.deleteVersion;
-                confirmSubAction(
-                    `¿Eliminar la versión guardada de ${fmtMonth(mk)}?`,
-                    'Eliminar',
-                    'var(--danger)',
-                    () => {
-                        delete target.versions[mk];
-                        saveData('version-deleted');
-                        renderAll();
-                        openVersionsModal(parentId, subId);
-                        toast('Versión eliminada');
-                    }
-                );
-            };
-        });
+        if (hasFreq) parts.push(periodLabel(freq));
+        return `📅 ${parts.join(' · ')}`;
     }
 
-    /* =========================================================
-       EDITOR DE SUBCATEGORÍAS / MINI-WALLETS
-       ========================================================= */
     function subcatEditorHTML(item, withAccount) {
         const subs = Array.isArray(item && item.subcategories) ? item.subcategories : [];
         const accOpts = getAccounts().map(a => `<option value="${escapeHtml(a.id)}">${escapeHtml(a.name)}</option>`).join('');
 
         const rowsHtml = subs.map(sub => {
             const iconVal = sub.icon || '🛒';
+            const freq = sub.frequency || 'none';
+            const baseDate = sub.baseDate || '';
+            const isEst = !!sub.isEstimated;
+            const hasSched = (freq !== 'none') || isEst;
             const accCell = withAccount
                 ? `<select data-sub-acc title="Cuenta asociada">
                         <option value="">Heredar cuenta padre</option>
@@ -2457,9 +2453,13 @@ const DineroApp = (function () {
             <div class="dv2-subcat-editor-row ${withAccount ? 'with-acc' : ''}" data-sub-id="${escapeHtml(sub.id || '')}">
                 <button type="button" class="icon-prev" data-sub-icon-btn title="Cambiar icono">${renderIcon(iconVal, 16)}</button>
                 <input type="hidden" data-sub-icon value="${escapeHtml(iconVal)}">
+                <input type="hidden" data-sub-basedate value="${escapeHtml(baseDate)}">
+                <input type="hidden" data-sub-freq value="${escapeHtml(freq)}">
+                <input type="hidden" data-sub-est value="${isEst ? '1' : '0'}">
                 <input type="text" data-sub-name placeholder="Nombre" value="${escapeHtml(sub.name || '')}">
                 <input type="number" step="0.01" min="0" data-sub-budget placeholder="0.00 €" value="${sub.budgetAmount ? Number(sub.budgetAmount) : ''}">
                 ${accCell}
+                <button type="button" class="dv2-subcat-sched-pill ${hasSched ? 'active' : ''}" data-sub-sched-btn title="Configurar fecha aproximada, frecuencia e importe estimado">${escapeHtml(formatSubcatSchedBadge(freq, baseDate, isEst))}</button>
                 <button type="button" class="del" data-sub-del title="Eliminar"><i class="fas fa-times"></i></button>
             </div>`;
         }).join('');
@@ -2467,7 +2467,7 @@ const DineroApp = (function () {
         return `
         <div class="dv2-subcat-editor">
             <div class="dv2-subcat-editor-head">
-                <strong>${withAccount ? 'Mini-Wallets / Subcategorías' : 'Subcategorías'}</strong>
+                <strong>${withAccount ? 'Subcategorías / Suministros' : 'Subcategorías'}</strong>
                 <button type="button" class="dv2-mini-btn" data-add-subcat><i class="fas fa-plus"></i> Añadir</button>
             </div>
             <div data-subcat-list data-acc-options="${escapeHtml(accOpts)}">${rowsHtml}</div>
@@ -2494,9 +2494,13 @@ const DineroApp = (function () {
             row.innerHTML = `
                 <button type="button" class="icon-prev" data-sub-icon-btn title="Cambiar icono">🛒</button>
                 <input type="hidden" data-sub-icon value="🛒">
+                <input type="hidden" data-sub-basedate value="">
+                <input type="hidden" data-sub-freq value="none">
+                <input type="hidden" data-sub-est value="0">
                 <input type="text" data-sub-name placeholder="Nombre">
                 <input type="number" step="0.01" min="0" data-sub-budget placeholder="0.00 €">
                 ${accSelectHtml}
+                <button type="button" class="dv2-subcat-sched-pill" data-sub-sched-btn title="Configurar fecha aproximada, frecuencia e importe estimado">📅 Programar</button>
                 <button type="button" class="del" data-sub-del title="Eliminar"><i class="fas fa-times"></i></button>
             `;
             listEl.appendChild(row);
@@ -2513,6 +2517,70 @@ const DineroApp = (function () {
             if (delBtn) {
                 delBtn.closest('.dv2-subcat-editor-row')?.remove();
                 notify();
+                return;
+            }
+            const schedBtn = e.target.closest('[data-sub-sched-btn]');
+            if (schedBtn) {
+                const row = schedBtn.closest('.dv2-subcat-editor-row');
+                const subName = (row.querySelector('[data-sub-name]')?.value || '').trim() || 'Subcategoría';
+                const baseDateInput = row.querySelector('[data-sub-basedate]');
+                const freqInput = row.querySelector('[data-sub-freq]');
+                const estInput = row.querySelector('[data-sub-est]');
+                const budgetInput = row.querySelector('[data-sub-budget]');
+
+                const freqOpts = [
+                    { v: 'none', l: 'Sin programación (solo límite)' },
+                    { v: 'monthly', l: 'Mensual (cada mes)' },
+                    { v: 'bimonthly', l: 'Bimestral (cada 2 meses)' },
+                    { v: 'quarterly', l: 'Trimestral (cada 3 meses)' },
+                    { v: 'semiannual', l: 'Semestral (cada 6 meses)' },
+                    { v: 'annual', l: 'Anual (cada 12 meses)' }
+                ];
+
+                const subBody = openSubModal(
+                    `<span class="dv2-badge" style="background:#f59e0b">📅</span> Programar · ${escapeHtml(subName)}`,
+                    `
+                    <div class="dv2-row2">
+                        ${f('fssDate', 'Fecha base / Día aprox. de pago', inp('dv2SubBaseDate', { type: 'date', value: baseDateInput.value || todayISO() }))}
+                        ${f('fssFreq', 'Frecuencia', sel('dv2SubFreq', freqOpts, freqInput.value === 'none' ? 'monthly' : freqInput.value))}
+                    </div>
+                    <div style="font-size:11.5px;color:var(--text-muted);margin-top:-4px;">
+                        El día de la fecha base indica cuándo suele llegar el recibo (ej. día 20) y el mes marca el inicio para ciclos bimestrales, trimestrales o anuales.
+                    </div>
+                    ${f('fssAmt', 'Importe previsto (€)', inp('dv2SubSchedAmt', { type: 'number', step: '0.01', min: '0', value: budgetInput.value || '' }))}
+                    <div class="dv2-budget-block" style="margin-top:2px;">
+                        <label class="dv2-budget-switch-row">
+                            <span class="dv2-switch">
+                                <input type="checkbox" id="dv2SubIsEst" ${estInput.value === '1' ? 'checked' : ''}>
+                                <span class="dv2-switch-slider"></span>
+                            </span>
+                            <span class="dv2-budget-switch-label">Importe estimado (~) (orientativo)</span>
+                        </label>
+                    </div>
+                    `,
+                    `<button type="button" class="btn btn-secondary" id="dv2SubSchedCancel">Cancelar</button>
+                     <button type="button" class="btn btn-primary" id="dv2SubSchedOk"><i class="fas fa-check"></i> Aplicar</button>`
+                );
+
+                subBody.parentElement.querySelector('#dv2SubSchedCancel').onclick = closeSubModal;
+                subBody.parentElement.querySelector('#dv2SubSchedOk').onclick = () => {
+                    const newFreq = subBody.querySelector('#dv2SubFreq').value || 'none';
+                    const newDate = newFreq === 'none' ? '' : (subBody.querySelector('#dv2SubBaseDate').value || todayISO());
+                    const newEst = !!subBody.querySelector('#dv2SubIsEst').checked;
+                    const newAmt = parseFloat(subBody.querySelector('#dv2SubSchedAmt').value);
+
+                    baseDateInput.value = newDate;
+                    freqInput.value = newFreq;
+                    estInput.value = newEst ? '1' : '0';
+                    if (!isNaN(newAmt) && newAmt >= 0) {
+                        budgetInput.value = newAmt > 0 ? round2(newAmt) : '';
+                    }
+
+                    schedBtn.textContent = formatSubcatSchedBadge(newFreq, newDate, newEst);
+                    schedBtn.classList.toggle('active', newFreq !== 'none' || newEst);
+                    closeSubModal();
+                    notify();
+                };
                 return;
             }
             const iconBtn = e.target.closest('[data-sub-icon-btn]');
@@ -2556,6 +2624,9 @@ const DineroApp = (function () {
             const accSelect = row.querySelector('[data-sub-acc]');
             const accountId = accSelect ? (accSelect.value || '') : (prev ? prev.accountId || '' : '');
             const accObj = accountId ? accounts.find(a => a.id === accountId) : null;
+            const baseDate = (row.querySelector('[data-sub-basedate]')?.value || '').trim();
+            const frequency = (row.querySelector('[data-sub-freq]')?.value || 'none').trim();
+            const isEstimated = row.querySelector('[data-sub-est]')?.value === '1';
             const versions = prev ? { ...(prev.versions || {}) } : {};
             versions[mk] = { budgetAmount };
 
@@ -2565,6 +2636,9 @@ const DineroApp = (function () {
                 icon,
                 accountId,
                 accountName: accObj ? accObj.name : '',
+                baseDate,
+                frequency,
+                isEstimated,
                 includeInBudget: prev ? prev.includeInBudget !== false : true,
                 budgetAmount,
                 versions
@@ -2788,81 +2862,6 @@ const DineroApp = (function () {
         let selectedSubcat = initialSubcat || '';
         const subs = w.subcategories || [];
 
-        /* Confirma el importe exacto de una factura prevista antes del cobro bancario */
-        function openConfirmBillSubmodal(rec) {
-            const mk = currentMonthKey();
-            const st = getRecurringMonthStatus(rec, w, mk);
-            const subBody = openSubModal(
-                `<span class="dv2-badge" style="background:#2563eb">${renderIcon(rec.emoji || '📄', 15)}</span> Confirmar importe · ${escapeHtml(rec.name)}`,
-                `
-                <div style="font-size:12px;color:var(--text-secondary);">
-                    Introduce el importe exacto del aviso recibido. El monedero reservará exactamente esta cantidad hasta que el recibo se liquide en banco.
-                </div>
-                ${f('fcbAmt', 'Importe exacto de la factura (€)', inp('dv2FCBAmt', { type: 'number', step: '0.01', min: '0.01', value: st.amount || rec.amount || '' }))}
-                `,
-                `<button type="button" class="btn btn-secondary" id="dv2FCBCancel">Cancelar</button>
-                 <button type="button" class="btn btn-primary" id="dv2FCBConfirm"><i class="fas fa-check"></i> Confirmar aviso</button>`
-            );
-            subBody.parentElement.querySelector('#dv2FCBCancel').onclick = closeSubModal;
-            subBody.parentElement.querySelector('#dv2FCBConfirm').onclick = () => {
-                const exactAmt = round2(parseFloat(subBody.querySelector('#dv2FCBAmt').value));
-                if (isNaN(exactAmt) || exactAmt <= 0) {
-                    toast('Introduce un importe válido', 'error');
-                    return;
-                }
-                rec.billStates = rec.billStates || {};
-                rec.billStates[mk] = { state: 'confirmed', amount: exactAmt };
-                saveData('recurring-bill-confirmed');
-                closeSubModal();
-                renderAll();
-                refreshWalletDetail();
-                toast(`Importe confirmado (${fmtMoney(exactAmt)})`);
-            };
-        }
-
-        /* Liquida el recibo en banco, lo pasa a movimientos reales del wallet y aplica reparto en Debts */
-        function openSettleBillSubmodal(rec) {
-            const mk = currentMonthKey();
-            const st = getRecurringMonthStatus(rec, w, mk);
-            const acc = resolveAccount(rec) || resolveAccount(w);
-            const targetDebt = (rec.debtSplit && rec.debtSplit.enabled && rec.debtSplit.debtId)
-                ? data.debts.find(d => d.id === rec.debtSplit.debtId)
-                : null;
-
-            const subBody = openSubModal(
-                `<span class="dv2-badge" style="background:#10b981"><i class="fas fa-check"></i></span> Liquidar recibo · ${escapeHtml(rec.name)}`,
-                `
-                <div style="font-size:12px;color:var(--text-secondary);">
-                    Se registrará el gasto real en <strong>${escapeHtml(w.name)}</strong>${acc ? ` y se descontará de <strong>${escapeHtml(acc.name)}</strong>` : ''}. Cualquier diferencia frente a la estimación ajustará el margen libre.
-                </div>
-                <div class="dv2-row2">
-                    ${f('fsbAmt', 'Importe liquidado (€)', inp('dv2FSBAmt', { type: 'number', step: '0.01', min: '0.01', value: st.amount || rec.amount || '' }))}
-                    ${f('fsbDate', 'Fecha de cargo', inp('dv2FSBDate', { type: 'date', value: todayISO() }))}
-                </div>
-                ${targetDebt ? `<div class="dv2-info-box" style="border-color:color-mix(in srgb, #0ea5e9 40%, var(--border));">
-                    <span><i class="fas fa-share-nodes" style="color:#0ea5e9;"></i> Reparto automático a <strong>${escapeHtml(targetDebt.name)}</strong>:</span>
-                    <strong style="color:#0ea5e9;">${rec.debtSplit.mode === 'percent' ? `${rec.debtSplit.value}%` : fmtMoney(rec.debtSplit.value)}</strong>
-                </div>` : ''}
-                `,
-                `<button type="button" class="btn btn-secondary" id="dv2FSBCancel">Cancelar</button>
-                 <button type="button" class="btn btn-primary" id="dv2FSBSave"><i class="fas fa-check-double"></i> Liquidar ahora</button>`
-            );
-            subBody.parentElement.querySelector('#dv2FSBCancel').onclick = closeSubModal;
-            subBody.parentElement.querySelector('#dv2FSBSave').onclick = () => {
-                const finalAmt = round2(parseFloat(subBody.querySelector('#dv2FSBAmt').value));
-                const settleDate = subBody.querySelector('#dv2FSBDate').value || todayISO();
-                if (isNaN(finalAmt) || finalAmt <= 0) {
-                    toast('Introduce un importe válido', 'error');
-                    return;
-                }
-                settleRecurringBill(rec, w, mk, finalAmt, settleDate);
-                closeSubModal();
-                renderAll();
-                refreshWalletDetail();
-                toast(`${rec.name} liquidado (${fmtMoney(finalAmt)})`);
-            };
-        }
-
         function buildWalletDetailHTML() {
             const mk = currentMonthKey();
             const activeSubObj = selectedSubcat
@@ -2873,11 +2872,11 @@ const DineroApp = (function () {
             const curBal = activeSubObj ? subWalletBalance(w, activeSubObj) : walletBalance(w);
             const curBud = activeSubObj ? subWalletBudget(activeSubObj, mk) : forecast.budget;
             const curSpent = activeSubObj ? subWalletSpent(w, activeSubObj, mk) : forecast.spent;
-            const curReserved = activeSubObj ? 0 : forecast.reserved;
-            const curFree = round2(curBud - curSpent - curReserved);
-            const denom = curBud > 0 ? curBud : (curSpent + curReserved);
-            const solidPct = denom > 0 ? Math.min(100, Math.round((curSpent / denom) * 100)) : 0;
-            const reservedPct = denom > 0 ? Math.min(Math.max(0, 100 - solidPct), Math.round((curReserved / denom) * 100)) : 0;
+            const curReserved = activeSubObj
+                ? ((activeSubObj.frequency && activeSubObj.frequency !== 'none') ? getWalletSubcatForecast(w, activeSubObj, mk).reserved : 0)
+                : forecast.reserved;
+            const curFree = curBud > 0 ? round2(curBud - curSpent - curReserved) : round2(curBal - curReserved);
+            const pct = curBud > 0 ? Math.min(100, Math.round((curSpent / curBud) * 100)) : 0;
 
             const subPillsHtml = subs.length > 0 ? `
                 <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:4px;">
@@ -2893,58 +2892,54 @@ const DineroApp = (function () {
             const forecastHtml = (!activeSubObj && forecast.bills.length > 0) ? `
                 <div class="dv2-forecast-box">
                     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
-                        <span style="font-size:11px;font-weight:800;text-transform:uppercase;letter-spacing:.4px;color:var(--text-muted);">Facturas previstas este mes (${fmtMonth(mk)})</span>
+                        <span style="font-size:11px;font-weight:800;text-transform:uppercase;letter-spacing:.4px;color:var(--text-muted);">Previsiones del mes (${fmtMonth(mk)})</span>
                         <span style="font-size:11px;font-weight:700;color:#d97706;">Reservado: ${fmtMoney(forecast.reserved)}</span>
                     </div>
                     <div class="dv2-forecast-list">
                         ${forecast.bills.map(b => {
-                            const r = b.recurring;
-                            const isVar = r.amountType === 'variable';
-                            if (b.state === 'offmonth' || b.state === 'paused') {
+                            const sub = b.sub;
+                            const estPrefix = sub.isEstimated ? '~' : '';
+                            if (b.state === 'offmonth') {
                                 return `
                                 <div class="dv2-forecast-row inactive">
                                     <div style="display:flex;align-items:center;gap:8px;min-width:0;">
-                                        <span>${renderIcon(r.emoji || '🔁', 15)}</span>
+                                        <span>${renderIcon(sub.icon || '·', 15)}</span>
                                         <div style="min-width:0;">
-                                            <div style="font-weight:700;font-size:12.5px;">${escapeHtml(r.name)}</div>
-                                            <div style="font-size:10.5px;color:var(--text-muted);">${periodLabel(r.period)} · Próximo cargo: ${r.nextDate ? fmtDate(r.nextDate) : 'Sin fecha'}</div>
+                                            <div style="font-weight:700;font-size:12.5px;">${escapeHtml(sub.name)}</div>
+                                            <div style="font-size:10.5px;color:var(--text-muted);">${periodLabel(sub.frequency)}${b.nextDateLabel ? ` · Próximo: ${b.nextDateLabel}` : ''}</div>
                                         </div>
                                     </div>
-                                    <span class="dv2-forecast-badge offmonth">${b.state === 'paused' ? 'Pausado' : 'Próximo cargo'}</span>
+                                    <span class="dv2-forecast-badge offmonth">Próximo mes</span>
                                 </div>`;
                             }
-                            if (b.state === 'settled') {
+                            if (b.state === 'covered') {
                                 return `
                                 <div class="dv2-forecast-row">
                                     <div style="display:flex;align-items:center;gap:8px;min-width:0;">
-                                        <span>${renderIcon(r.emoji || '🔁', 15)}</span>
+                                        <span>${renderIcon(sub.icon || '·', 15)}</span>
                                         <div style="min-width:0;">
-                                            <div style="font-weight:700;font-size:12.5px;">${escapeHtml(r.name)}</div>
-                                            <div style="font-size:10.5px;color:var(--text-muted);">Cobrado el ${fmtDate(b.dueDate)}</div>
+                                            <div style="font-weight:700;font-size:12.5px;">${escapeHtml(sub.name)}</div>
+                                            <div style="font-size:10.5px;color:var(--text-muted);">${b.approxDateLabel} · ${periodLabel(sub.frequency)}</div>
                                         </div>
                                     </div>
                                     <div style="display:flex;align-items:center;gap:8px;">
                                         <span style="font-weight:800;font-size:12.5px;">${fmtMoney(b.amount)}</span>
-                                        <span class="dv2-forecast-badge settled">✓ Cobrado</span>
+                                        <span class="dv2-forecast-badge covered">✓ Cubierta</span>
                                     </div>
                                 </div>`;
                             }
-                            const isConfirmed = b.state === 'confirmed';
                             return `
-                            <div class="dv2-forecast-row interactive" data-bill-confirm="${r.id}" title="Clic para confirmar el importe exacto del aviso">
+                            <div class="dv2-forecast-row interactive" data-select-bill-sub="${escapeHtml(sub.name)}" title="Clic para registrar el gasto de ${escapeHtml(sub.name)}">
                                 <div style="display:flex;align-items:center;gap:8px;min-width:0;">
-                                    <span>${renderIcon(r.emoji || '🔁', 15)}</span>
+                                    <span>${renderIcon(sub.icon || '·', 15)}</span>
                                     <div style="min-width:0;">
-                                        <div style="font-weight:700;font-size:12.5px;">${escapeHtml(r.name)}</div>
-                                        <div style="font-size:10.5px;color:var(--text-muted);">${b.dueDate ? 'Vence: ' + fmtDate(b.dueDate) : periodLabel(r.period)} · Pulsa para confirmar</div>
+                                        <div style="font-weight:700;font-size:12.5px;">${escapeHtml(sub.name)}</div>
+                                        <div style="font-size:10.5px;color:var(--text-muted);">${b.approxDateLabel} · ${periodLabel(sub.frequency)}</div>
                                     </div>
                                 </div>
-                                <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
-                                    <span style="font-weight:800;font-size:12.5px;">${!isConfirmed && isVar ? '~' : ''}${fmtMoney(b.amount)}</span>
-                                    <span class="dv2-forecast-badge ${isConfirmed ? 'confirmed' : 'estimated'}">${isConfirmed ? 'Confirmado' : (isVar ? 'Estimado (~)' : 'Previsto')}</span>
-                                    <button type="button" class="dv2-mini-btn" data-bill-settle="${r.id}" style="padding:4px 8px;font-size:11px;color:var(--success);border-color:color-mix(in srgb, var(--success) 45%, var(--border));" title="Liquidar cargo en banco">
-                                        <i class="fas fa-check"></i> Liquidar
-                                    </button>
+                                <div style="display:flex;align-items:center;gap:8px;flex-shrink:0;">
+                                    <span style="font-weight:800;font-size:12.5px;">${estPrefix}${fmtMoney(b.amount)}</span>
+                                    <span class="dv2-forecast-badge pending">Pendiente</span>
                                 </div>
                             </div>`;
                         }).join('')}
@@ -2963,31 +2958,31 @@ const DineroApp = (function () {
                 .sort((a, b) => (parseDateTs(b.date) - parseDateTs(a.date)) || String(b.id).localeCompare(String(a.id)));
 
             return `
-            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
-                <div>
-                    <div style="font-size:11px;font-weight:800;text-transform:uppercase;color:var(--text-muted);">${activeSubObj ? `Mini-Wallet · ${escapeHtml(activeSubObj.name)}` : 'Saldo disponible en monedero'}</div>
-                    <div class="dv2-wallet-amt" style="color:${curBal < 0 ? 'var(--danger)' : '#f59e0b'}">${fmtMoney(curBal)}</div>
-                </div>
-                <button type="button" class="dv2-history-btn" id="dv2WDVersionsBtn" title="Historial de versiones"><i class="fas fa-clock-rotate-left"></i></button>
+            <div>
+                <div style="font-size:11px;font-weight:800;text-transform:uppercase;color:var(--text-muted);">${activeSubObj ? `Subcategoría · ${escapeHtml(activeSubObj.name)}` : 'Saldo disponible en monedero'}</div>
+                <div class="dv2-wallet-amt" style="color:${curBal < 0 ? 'var(--danger)' : '#f59e0b'}">${fmtMoney(curBal)}</div>
             </div>
 
-            ${denom > 0 ? `
+            ${curBud > 0 ? `
             <div>
-                <div class="dv2-progress-multi" style="margin:4px 0;--dv2-accent:${curFree < 0 ? 'var(--danger)' : '#f59e0b'}">
-                    <div class="dv2-progress-solid" style="width:${solidPct}%"></div>
-                    ${reservedPct > 0 ? `<div class="dv2-progress-reserved" style="width:${reservedPct}%"></div>` : ''}
+                <div class="dv2-progress" style="margin:4px 0;--dv2-accent:${curFree < 0 ? 'var(--danger)' : '#f59e0b'}">
+                    <div class="dv2-progress-fill" style="width:${pct}%"></div>
                 </div>
                 <div class="dv2-progress-meta">
-                    <span>Cobrado: <strong>${fmtMoney(curSpent)}</strong> · Reservado: <strong>${fmtMoney(curReserved)}</strong></span>
-                    <span>${curBud > 0 ? `Margen libre: <strong style="color:${curFree < 0 ? 'var(--danger)' : 'var(--success)'}">${fmtMoney(curFree)}</strong> / ${fmtMoney(curBud)}` : ''}</span>
+                    <span>Gastado: <strong>${fmtMoney(curSpent)}</strong>${curReserved > 0 ? ` · Reservado: <strong>${fmtMoney(curReserved)}</strong>` : ''}</span>
+                    <span>Margen libre real: <strong style="color:${curFree < 0 ? 'var(--danger)' : 'var(--success)'}">${fmtMoney(curFree)}</strong> / ${fmtMoney(curBud)}</span>
                 </div>
-            </div>` : ''}
+            </div>` : (curReserved > 0 ? `
+            <div class="dv2-progress-meta">
+                <span>Reservado mes: <strong>${fmtMoney(curReserved)}</strong></span>
+                <span>Margen libre real: <strong style="color:${curFree < 0 ? 'var(--danger)' : 'var(--success)'}">${fmtMoney(curFree)}</strong></span>
+            </div>` : '')}
 
             ${subPillsHtml}
             ${forecastHtml}
 
             <div class="dv2-debt-entry-bar">
-                <div style="font-size:11px;font-weight:800;text-transform:uppercase;letter-spacing:.4px;color:var(--text-muted);">Registrar movimiento manual en monedero</div>
+                <div style="font-size:11px;font-weight:800;text-transform:uppercase;letter-spacing:.4px;color:var(--text-muted);">Registrar movimiento en monedero</div>
                 <div class="${subs.length > 0 ? 'dv2-row3' : 'dv2-row2'}">
                     <select class="dv2-select" id="dv2WMType">
                         <option value="out">💸 Gasto (Salida)</option>
@@ -2997,7 +2992,7 @@ const DineroApp = (function () {
                     <input class="dv2-input" id="dv2WMDate" type="date" value="${todayISO()}">
                 </div>
                 <div class="dv2-row2">
-                    <input class="dv2-input" id="dv2WMConcept" placeholder="Concepto (ej. Mercadona, Cena...)">
+                    <input class="dv2-input" id="dv2WMConcept" placeholder="Concepto (ej. Luz, Mercadona...)">
                     <input class="dv2-input" id="dv2WMAmt" type="number" step="0.01" min="0.01" placeholder="Importe (€)">
                 </div>
                 <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
@@ -3044,8 +3039,6 @@ const DineroApp = (function () {
         }
 
         function bindWalletDetailEvents() {
-            body.querySelector('#dv2WDVersionsBtn')?.addEventListener('click', () => openVersionsModal(w.id));
-
             body.querySelectorAll('[data-wsub-filter]').forEach(btn => {
                 btn.onclick = () => {
                     selectedSubcat = btn.dataset.wsubFilter || '';
@@ -3053,19 +3046,19 @@ const DineroApp = (function () {
                 };
             });
 
-            body.querySelectorAll('[data-bill-settle]').forEach(btn => {
-                btn.onclick = (e) => {
-                    e.stopPropagation();
-                    const rec = data.recurring.find(r => r.id === btn.dataset.billSettle);
-                    if (rec) openSettleBillSubmodal(rec);
-                };
-            });
-
-            body.querySelectorAll('[data-bill-confirm]').forEach(row => {
-                row.onclick = (e) => {
-                    if (e.target.closest('[data-bill-settle]')) return;
-                    const rec = data.recurring.find(r => r.id === row.dataset.billConfirm);
-                    if (rec) openConfirmBillSubmodal(rec);
+            body.querySelectorAll('[data-select-bill-sub]').forEach(row => {
+                row.onclick = () => {
+                    const subName = row.dataset.selectBillSub || '';
+                    const subSel = body.querySelector('#dv2WMSubcat');
+                    const typeSel = body.querySelector('#dv2WMType');
+                    const conceptInp = body.querySelector('#dv2WMConcept');
+                    const amtInp = body.querySelector('#dv2WMAmt');
+                    if (typeSel) typeSel.value = 'out';
+                    if (subSel) subSel.value = subName;
+                    const subObj = subs.find(s => String(s.name || '').toLowerCase() === subName.toLowerCase());
+                    if (conceptInp && !conceptInp.value) conceptInp.value = subName;
+                    if (amtInp && subObj && Number(subObj.budgetAmount) > 0) amtInp.value = Number(subObj.budgetAmount);
+                    amtInp?.focus();
                 };
             });
 
@@ -3124,8 +3117,14 @@ const DineroApp = (function () {
                     w.movements = (w.movements || []).filter(m => m.id !== wmId);
                     const linkedIdx = data.movements.findIndex(m => m.link && m.link.kind === 'wallet' && m.link.wmId === wmId);
                     if (linkedIdx >= 0) {
+                        const linkedMv = data.movements[linkedIdx];
+                        if (!(linkedMv.link && linkedMv.link.noBankImpact)) {
+                            const acc = getAccounts().find(a => a.id === linkedMv.accountId);
+                            if (acc) acc.balance = round2(Number(acc.balance || 0) - linkedMv.amount);
+                        }
                         data.movements.splice(linkedIdx, 1);
                     }
+                    App.saveData();
                     saveData('wallet-movement-deleted');
                     renderAll();
                     refreshWalletDetail();
@@ -3137,92 +3136,6 @@ const DineroApp = (function () {
         bindWalletDetailEvents();
         body.parentElement.querySelector('#dv2WDClose').onclick = closeModal;
         body.parentElement.querySelector('#dv2WDEdit').onclick = () => { closeModal(); openWalletModal(w.id); };
-    }
-
-    /* Liquida un recibo de Recurring (vinculado a Wallet o directo) con reparto opcional en Debts */
-    function settleRecurringBill(rec, walletObj, mk, finalAmt, settleDate) {
-        const targetMk = mk || currentMonthKey();
-        const amt = round2(Math.abs(Number(finalAmt) || Number(rec.amount) || 0));
-        const date = settleDate || todayISO();
-        if (!amt) return;
-
-        /* 1. Registrar gasto real en el Wallet vinculado */
-        if (walletObj) {
-            walletObj.movements = walletObj.movements || [];
-            walletObj.movements.push({
-                id: uid('wm'),
-                date,
-                concept: rec.name,
-                amount: amt,
-                type: 'out',
-                subcategory: '',
-                recurringId: rec.id
-            });
-        }
-
-        /* 2. Registrar en historial del recibo y avanzar próxima fecha */
-        rec.history = rec.history || [];
-        rec.history.push({
-            id: uid('rh'),
-            date,
-            amount: amt,
-            note: walletObj ? `Liquidado en ${walletObj.name}` : 'Recibo liquidado'
-        });
-        rec.billStates = rec.billStates || {};
-        rec.billStates[targetMk] = { state: 'settled', amount: amt, date };
-
-        if (rec.nextDate) {
-            let nd = rec.nextDate;
-            while (nd <= date) nd = advanceRecurringDate(nd, rec.period);
-            rec.nextDate = nd;
-        }
-
-        /* 3. Si es variable con auto-media configurada (2 o 3 recibos), actualizar estimación futura */
-        if (rec.amountType === 'variable' && rec.autoAverageCount) {
-            rec.amount = getRecurringAverageAmount(rec, rec.autoAverageCount);
-        }
-
-        /* 4. Descontar de cuenta bancaria y registrar en historial unificado */
-        const acc = resolveAccount(rec) || (walletObj ? resolveAccount(walletObj) : null);
-        if (acc) {
-            registerMovement({
-                date,
-                concept: `${rec.name}${walletObj ? ' (' + walletObj.name + ')' : ''}`,
-                amount: -amt,
-                type: 'out',
-                accountId: acc.id,
-                module: walletObj ? 'Wallets' : 'Recurrentes',
-                category: walletObj ? walletObj.name : rec.name,
-                link: { kind: 'recurring', id: rec.id, dedupeKey: `rec:${rec.id}:${targetMk}` }
-            });
-        }
-
-        /* 5. Reparto opcional en Debts: genera apunte positivo (+ Le pago / Presto) sin alterar banco */
-        if (rec.debtSplit && rec.debtSplit.enabled && rec.debtSplit.debtId) {
-            const targetDebt = data.debts.find(d => d.id === rec.debtSplit.debtId);
-            if (targetDebt) {
-                ensureDebtEntries(targetDebt);
-                const splitVal = Number(rec.debtSplit.value) || 0;
-                const splitAmt = rec.debtSplit.mode === 'percent'
-                    ? round2(amt * splitVal / 100)
-                    : round2(splitVal);
-                if (splitAmt > 0) {
-                    targetDebt.entries.push({
-                        id: uid('de'),
-                        entryType: 'favor',
-                        date,
-                        concept: `Reparto ${rec.name}${rec.debtSplit.mode === 'percent' ? ` (${splitVal}%)` : ''}`,
-                        amount: splitAmt,
-                        accountId: '',
-                        affectsAccount: false,
-                        movementId: null
-                    });
-                    recalcDebtTotals(targetDebt);
-                }
-            }
-        }
-
-        saveData('recurring-bill-settled');
     }
 
     /* --- DEBT MODAL (Creación de cuenta abierta con saldo con signo) --- */
@@ -4405,6 +4318,7 @@ const DineroApp = (function () {
 
             const chosenAccId = (bankTgl && bankTgl.checked) ? (body.querySelector('#dv2GCAcc')?.value || '') : '';
             if (chosenAccId) {
+                const contribId = g.contributions[g.contributions.length - 1].id;
                 registerMovement({
                     date,
                     concept: `Objetivo: ${g.name}${note ? ' · ' + note : ''}`,
@@ -4413,7 +4327,7 @@ const DineroApp = (function () {
                     accountId: chosenAccId,
                     module: 'Objetivos',
                     category: g.name,
-                    link: { kind: 'goal', id: g.id }
+                    link: { kind: 'goal', id: g.id, contribId }
                 });
             } else {
                 saveData('goal-contribution');
@@ -4425,7 +4339,7 @@ const DineroApp = (function () {
         };
     }
 
-    /* --- RECURRING MODAL (Conexión con Wallets, Importe Fijo/Variable y Reparto en Debts) --- */
+    /* --- RECURRING MODAL (Cargos fijos periódicos independientes) --- */
     function openRecurringModal(editId) {
         const r = editId ? data.recurring.find(x => x.id === editId) : null;
         const periods = [
@@ -4434,44 +4348,20 @@ const DineroApp = (function () {
             ['semiannual', 'Semestral'], ['annual', 'Anual']
         ].map(([v, l]) => ({ v, l }));
         const accNames = [{ v: '', l: '— Sin cuenta —' }].concat(getAccounts().map(a => ({ v: a.name, l: `${a.icon || '🏦'} ${a.name}` })));
-        const walletOpts = [{ v: '', l: 'Ninguno (cargo directo)' }].concat(data.wallets.map(w => ({ v: w.id, l: `${w.emoji || '👛'} ${w.name}` })));
-        const debtOpts = [{ v: '', l: '— Seleccionar ficha en Debts —' }].concat(data.debts.map(d => ({ v: d.id, l: `${d.emoji || '🔄'} ${d.name}` })));
 
         const matchedRecAcc = r ? resolveAccount(r) : null;
         const currentAccName = matchedRecAcc ? matchedRecAcc.name : (r && r.accountName ? r.accountName : '');
-        const initAmtType = (r && r.amountType === 'variable') ? 'variable' : 'fixed';
-        const initSplit = (r && r.debtSplit) || { enabled: false, debtId: '', mode: 'percent', value: 50 };
 
         const body = openModal(
             `<span class="dv2-badge" style="background:#0ea5e9">${r ? renderIcon(r.emoji, 16) : '🔁'}</span> ${r ? 'Editar pago recurrente' : 'Nuevo pago recurrente'}`,
             '#0ea5e9',
             `
-            ${f('fr0', 'Icono', emojiPicker('dv2REmoji', r ? r.emoji : '📄'))}
+            ${f('fr0', 'Icono', emojiPicker('dv2REmoji', r ? r.emoji : '🔁'))}
+            ${f('fr1', 'Nombre', inp('dv2RName', { value: r ? r.name : '', placeholder: 'Ej. Alquiler, Gimnasio, Netflix...' }))}
             <div class="dv2-row2">
-                ${f('fr1', 'Nombre', inp('dv2RName', { value: r ? r.name : '', placeholder: 'Ej. Fibra, Luz, Agua, Alquiler...' }))}
-                ${f('frWallet', 'Incluir en Wallet', sel('dv2RWallet', walletOpts, r ? (r.walletId || '') : ''))}
-            </div>
-
-            <div class="dv2-field"><label>Tipo de importe</label>
-                <div class="dv2-seg" id="dv2RAmtType" style="--dv2-accent:#0ea5e9">
-                    <button type="button" data-amttype="fixed" class="${initAmtType === 'fixed' ? 'sel' : ''}">Fijo (exacto)</button>
-                    <button type="button" data-amttype="variable" class="${initAmtType === 'variable' ? 'sel' : ''}">Variable / Estimado (~)</button>
-                </div>
-            </div>
-
-            <div class="dv2-row2">
-                ${f('fr2', initAmtType === 'variable' ? 'Importe estimado (~ €)' : 'Importe (€)', inp('dv2RAmt', { type: 'number', step: '0.01', min: '0', value: r ? r.amount : '' }))}
+                ${f('fr2', 'Importe (€)', inp('dv2RAmt', { type: 'number', step: '0.01', min: '0', value: r ? r.amount : '' }))}
                 ${f('fr3', 'Periodicidad', sel('dv2RPeriod', periods, r ? r.period : 'monthly'))}
             </div>
-
-            <div id="dv2RVarTools" style="display:${initAmtType === 'variable' ? 'flex' : 'none'};align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;background:var(--bg);padding:8px 10px;border-radius:9px;border:1px solid var(--border);">
-                <span style="font-size:11.5px;color:var(--text-secondary);font-weight:600;">Media de recibos liquidados:</span>
-                <div style="display:flex;gap:6px;flex-wrap:wrap;">
-                    <button type="button" class="dv2-mini-btn" id="dv2RAvg2">Media últimos 2</button>
-                    <button type="button" class="dv2-mini-btn" id="dv2RAvg3">Media últimos 3</button>
-                </div>
-            </div>
-
             <div class="dv2-row2">
                 ${f('fr4', 'Próximo cobro', inp('dv2RNext', { type: 'date', value: r ? r.nextDate || '' : todayISO() }))}
                 ${f('fr5', 'Cuenta de cargo', sel('dv2RAcc', accNames, currentAccName))}
@@ -4480,24 +4370,6 @@ const DineroApp = (function () {
                 <div class="dv2-seg" id="dv2RActive" style="--dv2-accent:#0ea5e9">
                     <button type="button" data-active="1" class="${!r || r.active ? 'sel' : ''}">Activo</button>
                     <button type="button" data-active="0" class="${r && !r.active ? 'sel' : ''}">Pausado</button>
-                </div>
-            </div>
-
-            <!-- Reparto opcional en Debts -->
-            <div class="dv2-budget-block">
-                <label class="dv2-budget-switch-row">
-                    <span class="dv2-switch">
-                        <input type="checkbox" id="dv2RDebtSplitTgl" ${initSplit.enabled ? 'checked' : ''}>
-                        <span class="dv2-switch-slider"></span>
-                    </span>
-                    <span class="dv2-budget-switch-label">Repartir recibo en Debts al liquidar</span>
-                </label>
-                <div id="dv2RDebtSplitWrap" style="display:${initSplit.enabled ? 'block' : 'none'};margin-top:10px;">
-                    <div class="dv2-row3">
-                        ${sel('dv2RDebtId', debtOpts, initSplit.debtId || '')}
-                        ${sel('dv2RDebtMode', [{ v: 'percent', l: 'Porcentaje (%)' }, { v: 'fixed', l: 'Importe fijo (€)' }], initSplit.mode || 'percent')}
-                        ${inp('dv2RDebtVal', { type: 'number', step: '0.01', min: '0', value: initSplit.value != null ? initSplit.value : 50, placeholder: '50' })}
-                    </div>
                 </div>
             </div>
 
@@ -4525,38 +4397,7 @@ const DineroApp = (function () {
         bindEmojiPicker(body, 'dv2REmoji');
         bindSubcatEditor(body, false);
 
-        let amountType = initAmtType;
-        let autoAverageCount = r && r.autoAverageCount ? r.autoAverageCount : 0;
-        const varTools = body.querySelector('#dv2RVarTools');
         const amtInput = body.querySelector('#dv2RAmt');
-
-        body.querySelector('#dv2RAmtType').addEventListener('click', (e) => {
-            const b = e.target.closest('[data-amttype]');
-            if (!b) return;
-            amountType = b.dataset.amttype;
-            body.querySelectorAll('#dv2RAmtType button').forEach(x => x.classList.toggle('sel', x === b));
-            varTools.style.display = amountType === 'variable' ? 'flex' : 'none';
-        });
-
-        body.querySelector('#dv2RAvg2').onclick = () => {
-            if (!r || !(r.history || []).length) { toast('Aún no hay recibos liquidados en el historial', 'info'); return; }
-            const avg = getRecurringAverageAmount(r, 2);
-            amtInput.value = avg;
-            autoAverageCount = 2;
-            toast(`Media de últimos 2 recibos: ${fmtMoney(avg)}`);
-        };
-        body.querySelector('#dv2RAvg3').onclick = () => {
-            if (!r || !(r.history || []).length) { toast('Aún no hay recibos liquidados en el historial', 'info'); return; }
-            const avg = getRecurringAverageAmount(r, 3);
-            amtInput.value = avg;
-            autoAverageCount = 3;
-            toast(`Media de últimos 3 recibos: ${fmtMoney(avg)}`);
-        };
-
-        const splitTgl = body.querySelector('#dv2RDebtSplitTgl');
-        const splitWrap = body.querySelector('#dv2RDebtSplitWrap');
-        splitTgl.addEventListener('change', () => { splitWrap.style.display = splitTgl.checked ? 'block' : 'none'; });
-
         let active = r ? r.active : true;
         body.querySelector('#dv2RActive').addEventListener('click', (e) => {
             const b = e.target.closest('[data-active]');
@@ -4576,7 +4417,6 @@ const DineroApp = (function () {
             const name = body.querySelector('#dv2RName').value.trim();
             const amount = round2(parseFloat(amtInput.value));
             if (!name || isNaN(amount) || amount <= 0) { toast('Nombre e importe válidos', 'error'); return; }
-            const walletId = body.querySelector('#dv2RWallet').value || '';
             const incl = rTgl.checked;
             const amtRaw = body.querySelector('#dv2RBudgetAmt').value;
             const mk = currentMonthKey();
@@ -4594,28 +4434,16 @@ const DineroApp = (function () {
             const selectedAccName = body.querySelector('#dv2RAcc').value;
             const matchedAcc = getAccounts().find(a => a.name === selectedAccName);
 
-            const debtSplit = {
-                enabled: splitTgl.checked,
-                debtId: body.querySelector('#dv2RDebtId').value || '',
-                mode: body.querySelector('#dv2RDebtMode').value || 'percent',
-                value: round2(parseFloat(body.querySelector('#dv2RDebtVal').value) || 0)
-            };
-
             const obj = {
                 id: r ? r.id : uid('r'),
                 emoji: pickedEmoji(body, 'dv2REmoji'),
                 name,
-                walletId,
-                amountType,
-                autoAverageCount: amountType === 'variable' ? autoAverageCount : 0,
                 amount,
                 period: body.querySelector('#dv2RPeriod').value,
                 nextDate: body.querySelector('#dv2RNext').value || null,
                 accountId: matchedAcc ? matchedAcc.id : null,
                 accountName: selectedAccName,
                 active,
-                debtSplit,
-                billStates: r ? (r.billStates || {}) : {},
                 includeInBudget: incl,
                 budgetAmount,
                 versions,
@@ -4644,32 +4472,21 @@ const DineroApp = (function () {
         const r = data.recurring.find(x => x.id === id);
         if (!r) return;
         const movs = [...(r.history || [])].sort((a, b) => b.date.localeCompare(a.date));
-        const linkedWallet = r.walletId ? data.wallets.find(w => w.id === r.walletId) : null;
         const body = openModal(
             `<span class="dv2-badge" style="background:#0ea5e9">${renderIcon(r.emoji, 16)}</span> ${escapeHtml(r.name)}`,
             '#0ea5e9',
             `<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
-                <div>
-                    <div class="dv2-wallet-amt" style="color:#0ea5e9">${r.amountType === 'variable' ? '~' : ''}${fmtMoney(r.amount)} <span style="font-size:13px;color:var(--text-muted)">/ ${String(periodLabel(r.period)).toLowerCase()}</span></div>
-                    ${linkedWallet ? `<span class="dv2-rec-wallet-pill">${renderIcon(linkedWallet.emoji || '👛', 12)} Vinculado a ${escapeHtml(linkedWallet.name)}</span>` : ''}
-                </div>
+                <div class="dv2-wallet-amt" style="color:#0ea5e9">${fmtMoney(r.amount)} <span style="font-size:13px;color:var(--text-muted)">/ ${String(periodLabel(r.period)).toLowerCase()}</span></div>
                 <button type="button" class="dv2-history-btn" id="dv2RDVersionsBtn" title="Historial de versiones"><i class="fas fa-clock-rotate-left"></i></button>
              </div>
-             <div style="font-size:11px;font-weight:800;text-transform:uppercase;letter-spacing:.4px;color:var(--text-muted);margin:12px 0 6px">Historial de recibos (${movs.length})</div>
+             <div style="font-size:11px;font-weight:800;text-transform:uppercase;letter-spacing:.4px;color:var(--text-muted);margin:12px 0 6px">Historial (${movs.length})</div>
              ${movs.slice(0, 20).map(h => `<div class="dv2-mov-line"><span class="dv2-mov-date">${fmtDate(h.date)}</span><span style="flex:1">${escapeHtml(h.note || 'Cobro')}</span><span class="dv2-neg">−${fmtMoney(Math.abs(h.amount))}</span></div>`).join('') || '<div class="dv2-empty">Sin historial</div>'}`,
-            `<button class="btn btn-primary" id="dv2RSettleDirect"><i class="fas fa-check"></i> Liquidar recibo</button>
-             <button class="btn btn-secondary" id="dv2RClose">Cerrar</button>
+            `<button class="btn btn-secondary" id="dv2RClose">Cerrar</button>
              <button class="btn btn-secondary" id="dv2REdit"><i class="fas fa-pen"></i> Editar</button>`
         );
         body.querySelector('#dv2RDVersionsBtn').onclick = () => openVersionsModal(r.id);
         body.parentElement.querySelector('#dv2RClose').onclick = closeModal;
         body.parentElement.querySelector('#dv2REdit').onclick = () => { closeModal(); openRecurringModal(r.id); };
-        body.parentElement.querySelector('#dv2RSettleDirect').onclick = () => {
-            settleRecurringBill(r, linkedWallet, currentMonthKey(), r.amount, todayISO());
-            closeModal();
-            renderAll();
-            toast(`${r.name} liquidado`);
-        };
     }
 
     /* --- COMMITMENT MODAL --- */
@@ -4867,30 +4684,9 @@ const DineroApp = (function () {
         if (mv) {
             body.parentElement.querySelector('#dv2MDelete').onclick = () => {
                 confirmDelete('¿Eliminar este movimiento?', () => {
-                    const acc = getAccounts().find(a => a.id === mv.accountId);
-                    if (acc) acc.balance = round2(Number(acc.balance || 0) - mv.amount);
-                    /* Si es un traspaso vinculado entre dos cuentas, revertir también el asiento gemelo */
-                    if (mv.link && mv.link.kind === 'transfer' && mv.link.id) {
-                        const peerMv = data.movements.find(x => x.id !== mv.id && x.link && x.link.kind === 'transfer' && x.link.id === mv.link.id);
-                        if (peerMv) {
-                            const peerAcc = getAccounts().find(a => a.id === peerMv.accountId);
-                            if (peerAcc) peerAcc.balance = round2(Number(peerAcc.balance || 0) - peerMv.amount);
-                            data.movements = data.movements.filter(x => x.id !== peerMv.id);
-                        }
-                    }
-                    /* Si estaba vinculado a un apunte de deuda, sincronizar la ficha */
-                    if (mv.link && mv.link.kind === 'debt' && mv.link.id && mv.link.entryId) {
-                        const linkedDebt = data.debts.find(d => d.id === mv.link.id);
-                        if (linkedDebt && Array.isArray(linkedDebt.entries)) {
-                            linkedDebt.entries = linkedDebt.entries.filter(e => e.id !== mv.link.entryId);
-                            recalcDebtTotals(linkedDebt);
-                        }
-                    }
-                    data.movements = data.movements.filter(x => x.id !== mv.id);
-                    App.saveData();
-                    saveData();
+                    deleteMovementById(mv.id);
                     closeModal();
-                    renderAll();
+                    toast('Movimiento eliminado');
                 });
             };
         }
@@ -5430,7 +5226,7 @@ const DineroApp = (function () {
                 });
             });
 
-            data.recurring.filter(r => r.active && r.includeInBudget === true && !isRecurringLinkedToWallet(r)).forEach(r => {
+            data.recurring.filter(r => r.active && r.includeInBudget === true).forEach(r => {
                 const acc = resolveAccount(r, accIndex);
                 items.push({
                     id: r.id, type: 'recurring', name: r.name, icon: r.emoji,
@@ -5583,24 +5379,35 @@ const DineroApp = (function () {
                 }
             } else if (type === 'goal') {
                 const g = targetItem;
+                const contribId = uid('gc');
                 g.saved = round2(g.saved + amt);
                 g.contributions = g.contributions || [];
-                g.contributions.push({ id: uid('gc'), date: actionDate, amount: amt, note: resolvedSubcat });
+                g.contributions.push({ id: contribId, date: actionDate, amount: amt, note: resolvedSubcat });
                 const acc = resolveAccount(g);
                 if (acc) {
                     registerMovement({
                         date: actionDate, concept: `Objetivo: ${g.name}${resolvedSubcat ? ' · ' + resolvedSubcat : ''}`,
                         amount: -amt, type: 'out', accountId: acc.id,
                         module: 'Objetivos', category: g.name, subcategory: resolvedSubcat,
-                        link: { kind: 'goal', id: g.id }
+                        link: { kind: 'goal', id: g.id, contribId }
                     });
                 }
             } else if (type === 'recurring') {
                 const r = targetItem;
                 if (r && r.active) {
-                    const linkedWallet = r.walletId ? data.wallets.find(w => w.id === r.walletId) : null;
-                    settleRecurringBill(r, linkedWallet, actionDate.slice(0, 7), amt, actionDate);
-                    return;
+                    const historyId = uid('rh');
+                    r.history = r.history || [];
+                    r.history.push({ id: historyId, date: actionDate, amount: amt, note: resolvedSubcat });
+                    if (r.nextDate) r.nextDate = advanceRecurringDate(r.nextDate, r.period);
+                    const acc = resolveAccount(r);
+                    if (acc) {
+                        registerMovement({
+                            date: actionDate, concept: `${r.name}${resolvedSubcat ? ' · ' + resolvedSubcat : ''}`,
+                            amount: -amt, type: 'out', accountId: acc.id,
+                            module: 'Recurrentes', category: r.name, subcategory: resolvedSubcat,
+                            link: { kind: 'recurring', id: r.id, historyId, dedupeKey: `${r.id}:${actionDate}` }
+                        });
+                    }
                 }
             }
             App.saveData();
@@ -5695,7 +5502,7 @@ const DineroApp = (function () {
                 module: 'Wallets',
                 category: w.name,
                 subcategory: resolvedSubName,
-                link: { kind: 'wallet', id: w.id, wmId }
+                link: { kind: 'wallet', id: w.id, wmId, noBankImpact: true }
             };
             data.movements.unshift(mv);
             saveData('wallet-movement-added');
