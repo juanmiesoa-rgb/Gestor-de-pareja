@@ -1,8 +1,8 @@
 /* =============================================================================
-   DINERO.JS · v4.5 — Módulo de gestión de dinero personal
+   DINERO.JS · v4.6 — Módulo de gestión de dinero personal
+   - Subcategorías con pago recurrente único opcional (prorrateo mensual y día hábil)
+   - Tarjetas de Wallets con Disponible en negrita (sin duplicar), Gastado y Presupuestado
    - Debts como cuentas abiertas con saldo con signo (tabla 5 cols + desglose)
-   - Conexión Recurring ↔ Wallets (fijos/variables/bimestrales, 3 tramos y reparto)
-   - Reglas de liquidez sin duplicidad (deudas a favor y mini-wallets con fecha)
    - Historial unificado 100 % trazable y modal enriquecido de movimientos
    ============================================================================= */
 const DineroApp = (function () {
@@ -39,6 +39,16 @@ const DineroApp = (function () {
     function addMonths(iso, n) {
         const d = new Date((iso || todayISO()) + 'T00:00:00');
         d.setMonth(d.getMonth() + n);
+        return toISO(d);
+    }
+    /* Si la fecha cae en sábado o domingo, la desplaza al siguiente lunes hábil */
+    function nextBusinessDay(iso) {
+        if (!iso || !/^\d{4}-\d{2}-\d{2}$/.test(iso)) return iso || '';
+        const d = new Date(iso + 'T00:00:00');
+        if (isNaN(d.getTime())) return iso;
+        const dow = d.getDay();
+        if (dow === 6) d.setDate(d.getDate() + 2);
+        else if (dow === 0) d.setDate(d.getDate() + 1);
         return toISO(d);
     }
     function daysFromToday(iso) {
@@ -167,8 +177,44 @@ const DineroApp = (function () {
                         sub.frequency = 'none';
                     }
                     sub.isEstimated = !!sub.isEstimated;
+                    if (sub.recurringPayment && typeof sub.recurringPayment === 'object' && Number(sub.recurringPayment.amount) > 0) {
+                        const rpFreq = ['monthly', 'bimonthly', 'quarterly', 'semiannual', 'annual'].includes(sub.recurringPayment.frequency)
+                            ? sub.recurringPayment.frequency
+                            : 'monthly';
+                        sub.recurringPayment = {
+                            amount: round2(Number(sub.recurringPayment.amount) || 0),
+                            date: String(sub.recurringPayment.date || ''),
+                            frequency: rpFreq
+                        };
+                        sub.budgetAmount = calcSubRecurringMonthlyBudget(sub.recurringPayment);
+                    } else {
+                        sub.recurringPayment = null;
+                        if (sub.frequency === 'none' && sub.baseDate) {
+                            sub.baseDate = '';
+                            storageNeedsSync = true;
+                        }
+                    }
                 });
             });
+        });
+
+        /* Migrar saldo inicial heredado en Wallets sin movimientos para mantener coherencia visual */
+        (parsed.wallets || []).forEach(w => {
+            if (!Array.isArray(w.movements)) w.movements = [];
+            const legacyBal = typeof w.balance === 'number' ? w.balance : (typeof w.initialBalance === 'number' ? w.initialBalance : 0);
+            if (w.movements.length === 0 && Math.abs(legacyBal) >= 0.005) {
+                w.movements.push({
+                    id: uid('wm'),
+                    date: todayISO(),
+                    concept: 'Saldo inicial',
+                    amount: round2(Math.abs(legacyBal)),
+                    type: legacyBal >= 0 ? 'in' : 'out',
+                    subcategory: ''
+                });
+                delete w.balance;
+                delete w.initialBalance;
+                storageNeedsSync = true;
+            }
         });
 
         /* Normalizar y migrar apuntes con signo (entries) en Debts */
@@ -257,18 +303,26 @@ const DineroApp = (function () {
     function resolveAccount(item, accIndex) {
         if (!item) return null;
         const idx = accIndex || buildAccountIndex();
-        if (item.accountId && idx.byId.has(item.accountId)) {
-            return idx.byId.get(item.accountId);
-        }
+        const byIdAcc = (item.accountId && idx.byId.has(item.accountId))
+            ? idx.byId.get(item.accountId)
+            : null;
+        let byNameAcc = null;
         if (item.accountName) {
             const needle = String(item.accountName).trim().toLowerCase();
-            if (idx.byName.has(needle)) return idx.byName.get(needle);
-            const firstWord = needle.split(' ')[0];
-            if (firstWord) {
-                return idx.list.find(a => String(a.name || '').toLowerCase().includes(firstWord)) || null;
+            if (idx.byName.has(needle)) {
+                byNameAcc = idx.byName.get(needle);
+            } else {
+                const firstWord = needle.split(' ')[0];
+                if (firstWord) {
+                    byNameAcc = idx.list.find(a => String(a.name || '').toLowerCase().includes(firstWord)) || null;
+                }
             }
         }
-        return null;
+        /* Si ambos existen pero apuntan a cuentas distintas (ID legado), priorizar el nombre explícito */
+        if (byIdAcc && byNameAcc && byIdAcc.id !== byNameAcc.id) {
+            return byNameAcc;
+        }
+        return byIdAcc || byNameAcc || null;
     }
 
     /* Fase 2: Resuelve la cuenta de una Mini-Wallet (hereda la del Wallet padre si no tiene propia) */
@@ -571,9 +625,29 @@ const DineroApp = (function () {
             .reduce((s, m) => s + (m.type === 'out' ? -Number(m.amount || 0) : Number(m.amount || 0)), 0));
     }
 
+    const SUB_FREQ_DIVISORS = {
+        monthly: 1,
+        bimonthly: 2,
+        quarterly: 3,
+        semiannual: 6,
+        annual: 12
+    };
+
+    function getSubFreqDivisor(freq) {
+        return SUB_FREQ_DIVISORS[freq] || 1;
+    }
+
+    function calcSubRecurringMonthlyBudget(rp) {
+        if (!rp || !(Number(rp.amount) > 0)) return 0;
+        return round2(Number(rp.amount) / getSubFreqDivisor(rp.frequency || 'monthly'));
+    }
+
     function subWalletBudget(sub, mk) {
         mk = mk || currentMonthKey();
         if (!sub || sub.includeInBudget === false) return 0;
+        if (sub.recurringPayment && Number(sub.recurringPayment.amount) > 0) {
+            return calcSubRecurringMonthlyBudget(sub.recurringPayment);
+        }
         return round2(Number(getEffectiveVersion(sub, mk).budgetAmount || 0));
     }
 
@@ -766,17 +840,31 @@ const DineroApp = (function () {
         });
     }
 
-    /* Resuelve la fecha efectiva (YYYY-MM-DD) de una Mini-Wallet con fecha de referencia */
+    /* Resuelve la fecha efectiva (YYYY-MM-DD, ajustada al siguiente día hábil) de una Mini-Wallet */
     function resolveSubcatDueDate(sub) {
-        if (!sub || !sub.baseDate || !/^\d{4}-\d{2}-\d{2}$/.test(sub.baseDate)) return null;
+        if (!sub) return null;
+        if (sub.recurringPayment && sub.recurringPayment.date && /^\d{4}-\d{2}-\d{2}$/.test(sub.recurringPayment.date)) {
+            const today = todayISO();
+            const freq = sub.recurringPayment.frequency || 'monthly';
+            let dt = sub.recurringPayment.date;
+            let guard = 0;
+            while (nextBusinessDay(dt) < today && guard < 120) {
+                const nextDt = advanceRecurringDate(dt, freq);
+                if (!nextDt || nextDt <= dt) break;
+                dt = nextDt;
+                guard++;
+            }
+            return nextBusinessDay(dt);
+        }
+        if (!sub.baseDate || !/^\d{4}-\d{2}-\d{2}$/.test(sub.baseDate)) return null;
         const mk = currentMonthKey();
         const subMk = sub.baseDate.slice(0, 7);
-        if (subMk >= mk) return sub.baseDate;
+        if (subMk >= mk) return nextBusinessDay(sub.baseDate);
         const dayNum = Number(sub.baseDate.split('-')[2]) || 1;
         const [cy, cm] = mk.split('-').map(Number);
         const maxDay = new Date(cy, cm, 0).getDate();
         const clampedDay = Math.min(dayNum, maxDay);
-        return `${mk}-${String(clampedDay).padStart(2, '0')}`;
+        return nextBusinessDay(`${mk}-${String(clampedDay).padStart(2, '0')}`);
     }
 
     /* Saldo total reservado/apartado en Wallets y Mini-Wallets:
@@ -1321,15 +1409,23 @@ const DineroApp = (function () {
         .dv2-subcat-editor { margin-top: 12px; border-top: 1px dashed var(--border); padding-top: 10px; }
         .dv2-subcat-editor-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
         .dv2-subcat-editor-head strong { font-size: 12px; text-transform: uppercase; letter-spacing: .4px; color: var(--text-muted); }
-        .dv2-subcat-editor-card { display: flex; flex-direction: column; gap: 6px; padding: 8px; border: 1px solid var(--border); border-radius: 9px; background: color-mix(in srgb, var(--bg) 55%, var(--bg-card)); margin-bottom: 8px; }
-        .dv2-subcat-editor-top { display: grid; grid-template-columns: 32px minmax(0, 1fr) 98px 30px; gap: 6px; align-items: center; }
-        .dv2-subcat-editor-sub { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: center; padding-left: 38px; }
-        .dv2-subcat-editor-sub.no-acc { grid-template-columns: auto; justify-content: start; }
-        @media (max-width: 520px) { .dv2-subcat-editor-sub { grid-template-columns: 1fr; padding-left: 0; } }
-        .dv2-subcat-date-wrap { display: inline-flex; align-items: center; gap: 6px; font-size: 11px; font-weight: 700; color: var(--text-muted); white-space: nowrap; }
+        .dv2-subcat-editor-card { display: flex; flex-direction: column; gap: 7px; padding: 9px; border: 1px solid var(--border); border-radius: 10px; background: color-mix(in srgb, var(--bg) 55%, var(--bg-card)); margin-bottom: 8px; }
+        .dv2-subcat-editor-top { display: grid; grid-template-columns: 32px minmax(0, 1fr) 106px 30px; gap: 6px; align-items: center; }
+        .dv2-subcat-editor-sub { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; padding-left: 38px; }
+        .dv2-subcat-editor-sub select { flex: 1; min-width: 150px; }
+        @media (max-width: 520px) { .dv2-subcat-editor-sub { padding-left: 0; } }
+        .dv2-subcat-rp-toggle { border: 1px dashed var(--border); background: var(--bg-card); color: var(--text-secondary); border-radius: 7px; padding: 5px 9px; font-size: 11px; font-weight: 700; cursor: pointer; font-family: inherit; display: inline-flex; align-items: center; gap: 5px; transition: all .15s; white-space: nowrap; }
+        .dv2-subcat-rp-toggle:hover { border-color: var(--primary); color: var(--primary); }
+        .dv2-subcat-rp-toggle.active { border-style: solid; border-color: color-mix(in srgb, #f59e0b 55%, var(--border)); background: color-mix(in srgb, #f59e0b 12%, var(--bg-card)); color: #d97706; }
+        .dv2-subcat-rp-box { margin-left: 38px; padding: 8px 10px; border-radius: 8px; background: var(--bg-card); border: 1px solid color-mix(in srgb, #f59e0b 35%, var(--border)); display: flex; flex-direction: column; gap: 6px; }
+        @media (max-width: 520px) { .dv2-subcat-rp-box { margin-left: 0; } }
+        .dv2-subcat-rp-grid { display: grid; grid-template-columns: 1.15fr 0.95fr 1.1fr; gap: 6px; align-items: end; }
+        @media (max-width: 520px) { .dv2-subcat-rp-grid { grid-template-columns: 1fr; } }
+        .dv2-subcat-rp-lbl { display: block; font-size: 9.5px; font-weight: 800; text-transform: uppercase; letter-spacing: .4px; color: var(--text-muted); margin-bottom: 3px; }
+        .dv2-subcat-rp-hint { font-size: 10.5px; color: var(--text-muted); display: flex; justify-content: space-between; align-items: center; gap: 6px; flex-wrap: wrap; }
         .dv2-subcat-editor-card input, .dv2-subcat-editor-card select { width: 100%; padding: 6px 8px; font-size: 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--text); min-width: 0; }
-        .dv2-subcat-date-wrap input[type="date"] { width: 132px; padding: 5px 7px; font-size: 11.5px; }
-        .dv2-subcat-editor-card .icon-prev { width: 32px; height: 32px; display: flex; align-items: center; justify-content: center; font-size: 16px; background: var(--bg); border: 1px solid var(--border); border-radius: 6px; cursor: pointer; }
+        .dv2-subcat-editor-card input[data-sub-budget]:disabled { background: color-mix(in srgb, var(--border-light) 70%, var(--bg)); color: var(--text-secondary); font-weight: 800; cursor: not-allowed; opacity: .9; }
+        .dv2-subcat-editor-card .icon-prev { width: 32px; height: 32px; display: flex; align-items: center; justify-content: center; font-size: 16px; background: var(--bg); border: 1px solid var(--border); border-radius: 6px; cursor: pointer; overflow: hidden; }
         .dv2-subcat-editor-card .del { background: none; border: none; color: var(--text-muted); cursor: pointer; width: 30px; height: 30px; border-radius: 6px; }
         .dv2-subcat-editor-card .del:hover { color: var(--danger); background: var(--danger-light); }
         .dv2-debt-settle-btn { border: 1px solid color-mix(in srgb, var(--success) 45%, var(--border)); background: color-mix(in srgb, var(--success) 10%, var(--bg-card)); color: var(--success); border-radius: 8px; padding: 4px 9px; font-size: 11px; font-weight: 800; cursor: pointer; font-family: inherit; display: inline-flex; align-items: center; gap: 4px; transition: all .15s; white-space: nowrap; }
@@ -1671,11 +1767,17 @@ const DineroApp = (function () {
         const mk = currentMonthKey();
 
         const rows = item.subcategories.map(sub => {
-            const refDateLabel = (sub.baseDate && /^\d{4}-\d{2}-\d{2}$/.test(sub.baseDate))
+            const dueIso = resolveSubcatDueDate(sub);
+            const refDateLabel = (dueIso && /^\d{4}-\d{2}-\d{2}$/.test(dueIso))
                 ? (() => {
-                    const [, m, d] = sub.baseDate.split('-').map(Number);
+                    const [, m, d] = dueIso.split('-').map(Number);
                     return `📅 ${d} ${(MONTH_NAMES[m - 1] || '').toLowerCase()}`;
                 })()
+                : '';
+
+            const hasRp = !!(sub.recurringPayment && Number(sub.recurringPayment.amount) > 0);
+            const rpInfoLabel = hasRp
+                ? `🔁 ${fmtMoney(sub.recurringPayment.amount)} ${periodLabel(sub.recurringPayment.frequency).toLowerCase()}`
                 : '';
 
             if (isWallet) {
@@ -1685,28 +1787,32 @@ const DineroApp = (function () {
                 const subAcc = resolveSubAccount(item, sub);
                 const encodedSub = encodeURIComponent(sub.name || '');
                 return `
-                <div class="dv2-subcat-row" data-miniwallet-open="${item.id}::${encodedSub}" style="cursor:pointer;" title="Abrir detalle de ${escapeHtml(sub.name)}">
-                    <span>${renderIcon(sub.icon || '·', 14)}</span>
+                <div class="dv2-subcat-row" data-miniwallet-open="${item.id}::${encodedSub}" style="cursor:pointer;align-items:flex-start;" title="Abrir detalle de ${escapeHtml(sub.name)}">
+                    <span style="margin-top:2px;">${renderIcon(sub.icon || '·', 15)}</span>
                     <div style="flex:1;min-width:0;">
                         <div class="dv2-subcat-name">${escapeHtml(sub.name)}</div>
-                        <div style="font-size:10px;color:var(--text-muted);display:flex;gap:6px;flex-wrap:wrap;">
+                        <div style="font-size:10px;color:var(--text-muted);display:flex;gap:6px;flex-wrap:wrap;margin-top:1px;">
                             ${subAcc ? `<span><i class="fas fa-link"></i> ${escapeHtml(subAcc.name)}</span>` : ''}
+                            ${rpInfoLabel ? `<span>${rpInfoLabel}</span>` : ''}
                             ${refDateLabel ? `<span>${refDateLabel}</span>` : ''}
                         </div>
                     </div>
-                    <div style="text-align:right;">
-                        <div class="dv2-subcat-amt" style="color:${subBal < 0 ? 'var(--danger)' : 'var(--text)'};">${fmtMoney(subBal)}</div>
-                        ${subBud > 0 ? `<div style="font-size:10px;color:var(--text-muted);">${fmtMoney(subSpent)} / ${fmtMoney(subBud)}</div>` : ''}
+                    <div style="text-align:right;flex-shrink:0;">
+                        <div style="font-size:11px;color:var(--text-secondary);">
+                            Disp.: <strong style="font-weight:800;font-size:12.5px;color:${subBal < 0 ? 'var(--danger)' : 'var(--text)'};">${fmtMoney(subBal)}</strong>
+                        </div>
+                        <div style="font-size:10px;color:var(--text-muted);margin-top:1px;font-variant-numeric:tabular-nums;">
+                            Gast.: ${fmtMoney(subSpent)}${subBud > 0 ? ` · Presup.: ${fmtMoney(subBud)}` : ''}
+                        </div>
                     </div>
                 </div>`;
             }
 
-            const v = getEffectiveVersion(sub, mk);
-            const amt = Number(v.budgetAmount || 0);
+            const amt = subWalletBudget(sub, mk);
             return `
             <div class="dv2-subcat-row">
                 <span>${renderIcon(sub.icon || '·', 14)}</span>
-                <span class="dv2-subcat-name">${escapeHtml(sub.name)}${refDateLabel ? `<span style="font-size:10px;color:var(--text-muted);"> · ${refDateLabel}</span>` : ''}</span>
+                <span class="dv2-subcat-name">${escapeHtml(sub.name)}${rpInfoLabel ? `<span style="font-size:10px;color:var(--text-muted);"> · ${rpInfoLabel}</span>` : ''}${refDateLabel ? `<span style="font-size:10px;color:var(--text-muted);"> · ${refDateLabel}</span>` : ''}</span>
                 <span class="dv2-subcat-amt">${fmtMoney(amt)}</span>
                 <div class="dv2-subcat-actions">
                     <button type="button" class="dv2-history-btn" data-subcat-versions="${item.id}::${sub.id}" title="Versiones mensuales" style="width:22px;height:22px;font-size:10px;">
@@ -1743,8 +1849,11 @@ const DineroApp = (function () {
                         <div style="font-size:10px;color:var(--text-muted);"><i class="fas fa-link"></i> ${accName}</div>
                     </div>
                 </div>
-                <div style="display:flex;justify-content:space-between;align-items:baseline;gap:6px;">
-                    <div class="dv2-wallet-amt" style="color:${bal < 0 ? 'var(--danger)' : 'var(--text)'}">${fmtMoney(bal)}</div>
+                <div style="display:flex;justify-content:space-between;align-items:flex-end;gap:6px;">
+                    <div>
+                        <div style="font-size:10px;font-weight:800;text-transform:uppercase;letter-spacing:.45px;color:var(--text-muted);margin-bottom:1px;">Disponible</div>
+                        <div class="dv2-wallet-amt" style="font-weight:800;color:${bal < 0 ? 'var(--danger)' : 'var(--text)'}">${fmtMoney(bal)}</div>
+                    </div>
                     ${w.includeInBudget ? `<span class="dv2-budget-badge">Presupuesto</span>` : ''}
                 </div>
                 ${bud > 0 ? `
@@ -1752,12 +1861,15 @@ const DineroApp = (function () {
                     <div class="dv2-progress-fill" style="width:${pct}%"></div>
                 </div>
                 <div class="dv2-progress-meta">
-                    <span>Gastado: ${fmtMoney(spent)}</span>
-                    <span>Presup.: ${fmtMoney(bud)}</span>
-                </div>` : ''}
+                    <span>Gastado: <strong>${fmtMoney(spent)}</strong></span>
+                    <span>Presupuestado: <strong>${fmtMoney(bud)}</strong></span>
+                </div>` : `
+                <div class="dv2-progress-meta" style="margin-top:8px;">
+                    <span>Gastado: <strong>${fmtMoney(spent)}</strong></span>
+                    <span>Sin presupuesto</span>
+                </div>`}
                 <div class="dv2-wallet-foot">
                     <span>${hasSubcats ? `${w.subcategories.length} subcategorías` : `${movCount} mov.`}</span>
-                    <span>${bud > 0 ? `Disponible: ${fmtMoney(bal)}` : 'Sin límite mensual'}</span>
                 </div>
                 ${renderSubcatsHTML(w, true)}
             </div>`;
@@ -2715,48 +2827,143 @@ const DineroApp = (function () {
     }
 
     /* =========================================================
-       EDITOR DE SUBCATEGORÍAS (Diseño limpio de 2 líneas + Fecha ref.)
+       EDITOR DE SUBCATEGORÍAS (Símbolo/URL, Concepto, Cuenta y Pago recurrente único opcional)
        ========================================================= */
+    const SUB_RP_FREQS = [
+        { v: 'monthly', l: 'Mensual (÷ 1)' },
+        { v: 'bimonthly', l: 'Bimestral (÷ 2)' },
+        { v: 'quarterly', l: 'Trimestral (÷ 3)' },
+        { v: 'semiannual', l: 'Semestral (÷ 6)' },
+        { v: 'annual', l: 'Anual (÷ 12)' }
+    ];
+
+    function formatBusinessDayHint(iso) {
+        if (!iso || !/^\d{4}-\d{2}-\d{2}$/.test(iso)) return 'Día hábil automático si cae en finde';
+        const adj = nextBusinessDay(iso);
+        if (adj !== iso) {
+            return `Cae en finde → cobro el ${fmtDate(adj)} (sig. día hábil)`;
+        }
+        return `Cobro el ${fmtDate(iso)} (día hábil)`;
+    }
+
+    function subcatEditorCardHTML(sub, withAccount) {
+        const subId = (sub && sub.id) || uid('sub');
+        const iconVal = (sub && sub.icon) || '🛒';
+        const nameVal = (sub && sub.name) || '';
+        const rp = sub && sub.recurringPayment && Number(sub.recurringPayment.amount) > 0
+            ? sub.recurringPayment
+            : null;
+        const hasRp = !!rp;
+        const rpDate = (rp && rp.date) || (sub && sub.baseDate) || todayISO();
+        const rpAmt = rp ? Number(rp.amount) : '';
+        const rpFreq = (rp && rp.frequency) || 'monthly';
+        const effectiveBudget = hasRp
+            ? calcSubRecurringMonthlyBudget({ amount: rpAmt, frequency: rpFreq })
+            : (sub && sub.budgetAmount ? Number(sub.budgetAmount) : '');
+
+        const accCell = withAccount
+            ? `<select data-sub-acc title="Cuenta asociada">
+                    <option value="">Heredar cuenta padre</option>
+                    ${getAccounts().map(a => `<option value="${escapeHtml(a.id)}" ${a.id === ((sub && sub.accountId) || '') ? 'selected' : ''}>${escapeHtml(a.name)}</option>`).join('')}
+               </select>`
+            : '';
+
+        const rpFreqOpts = SUB_RP_FREQS.map(o =>
+            `<option value="${o.v}" ${o.v === rpFreq ? 'selected' : ''}>${o.l}</option>`
+        ).join('');
+
+        return `
+        <div class="dv2-subcat-editor-card" data-sub-id="${escapeHtml(subId)}" data-has-rp="${hasRp ? '1' : '0'}">
+            <div class="dv2-subcat-editor-top">
+                <button type="button" class="icon-prev" data-sub-icon-btn title="Elegir símbolo o URL de imagen">${renderIcon(iconVal, 16)}</button>
+                <input type="hidden" data-sub-icon value="${escapeHtml(iconVal)}">
+                <input type="text" data-sub-name placeholder="Concepto (ej. Luz, Agua...)" value="${escapeHtml(nameVal)}">
+                <input type="number" step="0.01" min="0" data-sub-budget placeholder="Presup. €/mes" value="${effectiveBudget !== '' ? effectiveBudget : ''}" ${hasRp ? 'disabled title="Bloqueado: calculado desde el pago recurrente"' : 'title="Presupuesto mensual manual (€)"'}>
+                <button type="button" class="del" data-sub-del title="Eliminar subcategoría"><i class="fas fa-times"></i></button>
+            </div>
+            <div class="dv2-subcat-editor-sub">
+                ${accCell}
+                <button type="button" class="dv2-subcat-rp-toggle ${hasRp ? 'active' : ''}" data-sub-rp-toggle title="Añadir o quitar el pago recurrente de esta subcategoría">
+                    ${hasRp ? '<i class="fas fa-lock"></i> Pago recurrente (quitar)' : '<i class="fas fa-rotate"></i> + Pago recurrente'}
+                </button>
+            </div>
+            <div class="dv2-subcat-rp-box" data-sub-rp-box style="display:${hasRp ? 'flex' : 'none'};">
+                <div class="dv2-subcat-rp-grid">
+                    <div>
+                        <label class="dv2-subcat-rp-lbl">Fecha cobro</label>
+                        <input type="date" data-sub-rp-date value="${escapeHtml(rpDate)}">
+                    </div>
+                    <div>
+                        <label class="dv2-subcat-rp-lbl">Importe recibo (€)</label>
+                        <input type="number" step="0.01" min="0" data-sub-rp-amount placeholder="0.00" value="${rpAmt !== '' ? rpAmt : ''}">
+                    </div>
+                    <div>
+                        <label class="dv2-subcat-rp-lbl">Frecuencia</label>
+                        <select data-sub-rp-freq>${rpFreqOpts}</select>
+                    </div>
+                </div>
+                <div class="dv2-subcat-rp-hint">
+                    <span data-sub-rp-datehint>${formatBusinessDayHint(rpDate)}</span>
+                    <strong style="color:#d97706;" data-sub-rp-monthlyhint>${hasRp ? `Presupuesto mes: ${fmtMoney(effectiveBudget)}` : 'Presupuesto mes: 0,00 €'}</strong>
+                </div>
+            </div>
+        </div>`;
+    }
+
     function subcatEditorHTML(item, withAccount) {
         const subs = Array.isArray(item && item.subcategories) ? item.subcategories : [];
-        const accOpts = getAccounts().map(a => `<option value="${escapeHtml(a.id)}">${escapeHtml(a.name)}</option>`).join('');
-
-        const rowsHtml = subs.map(sub => {
-            const iconVal = sub.icon || '🛒';
-            const baseDate = sub.baseDate || '';
-            const accCell = withAccount
-                ? `<select data-sub-acc title="Cuenta asociada">
-                        <option value="">Heredar cuenta padre</option>
-                        ${getAccounts().map(a => `<option value="${escapeHtml(a.id)}" ${a.id === (sub.accountId || '') ? 'selected' : ''}>${escapeHtml(a.name)}</option>`).join('')}
-                   </select>`
-                : '';
-            return `
-            <div class="dv2-subcat-editor-card" data-sub-id="${escapeHtml(sub.id || '')}">
-                <div class="dv2-subcat-editor-top">
-                    <button type="button" class="icon-prev" data-sub-icon-btn title="Cambiar icono">${renderIcon(iconVal, 16)}</button>
-                    <input type="hidden" data-sub-icon value="${escapeHtml(iconVal)}">
-                    <input type="text" data-sub-name placeholder="Nombre (ej. Luz, Agua...)" value="${escapeHtml(sub.name || '')}">
-                    <input type="number" step="0.01" min="0" data-sub-budget placeholder="Presup. €" value="${sub.budgetAmount ? Number(sub.budgetAmount) : ''}">
-                    <button type="button" class="del" data-sub-del title="Eliminar"><i class="fas fa-times"></i></button>
-                </div>
-                <div class="dv2-subcat-editor-sub ${withAccount ? '' : 'no-acc'}">
-                    ${accCell}
-                    <label class="dv2-subcat-date-wrap" title="Fecha de referencia aproximada para calendario y cuenta">
-                        <span>Fecha ref.:</span>
-                        <input type="date" data-sub-basedate value="${escapeHtml(baseDate)}">
-                    </label>
-                </div>
-            </div>`;
-        }).join('');
+        const rowsHtml = subs.map(sub => subcatEditorCardHTML(sub, withAccount)).join('');
 
         return `
         <div class="dv2-subcat-editor">
             <div class="dv2-subcat-editor-head">
                 <strong>${withAccount ? 'Subcategorías / Suministros' : 'Subcategorías'}</strong>
-                <button type="button" class="dv2-mini-btn" data-add-subcat><i class="fas fa-plus"></i> Añadir</button>
+                <button type="button" class="dv2-mini-btn" data-add-subcat><i class="fas fa-plus"></i> Añadir subcategoría</button>
             </div>
-            <div data-subcat-list data-acc-options="${escapeHtml(accOpts)}">${rowsHtml}</div>
+            <div data-subcat-list>${rowsHtml}</div>
         </div>`;
+    }
+
+    function syncSubcatRowRecurring(card) {
+        if (!card) return;
+        const hasRp = card.dataset.hasRp === '1';
+        const budgetInp = card.querySelector('[data-sub-budget]');
+        const rpBox = card.querySelector('[data-sub-rp-box]');
+        const toggleBtn = card.querySelector('[data-sub-rp-toggle]');
+        const rpDateInp = card.querySelector('[data-sub-rp-date]');
+        const rpAmtInp = card.querySelector('[data-sub-rp-amount]');
+        const rpFreqSel = card.querySelector('[data-sub-rp-freq]');
+        const dateHintEl = card.querySelector('[data-sub-rp-datehint]');
+        const monthlyHintEl = card.querySelector('[data-sub-rp-monthlyhint]');
+
+        if (rpBox) rpBox.style.display = hasRp ? 'flex' : 'none';
+        if (toggleBtn) {
+            toggleBtn.classList.toggle('active', hasRp);
+            toggleBtn.innerHTML = hasRp
+                ? '<i class="fas fa-lock"></i> Pago recurrente (quitar)'
+                : '<i class="fas fa-rotate"></i> + Pago recurrente';
+        }
+
+        if (hasRp) {
+            const rawAmt = parseFloat(rpAmtInp?.value) || 0;
+            const freq = rpFreqSel?.value || 'monthly';
+            const monthly = calcSubRecurringMonthlyBudget({ amount: rawAmt, frequency: freq });
+            if (budgetInp) {
+                budgetInp.value = monthly;
+                budgetInp.disabled = true;
+                budgetInp.title = 'Bloqueado: calculado desde el pago recurrente';
+            }
+            if (dateHintEl) dateHintEl.textContent = formatBusinessDayHint(rpDateInp?.value || '');
+            if (monthlyHintEl) {
+                const div = getSubFreqDivisor(freq);
+                monthlyHintEl.textContent = div > 1
+                    ? `${fmtMoney(rawAmt)} ÷ ${div} = ${fmtMoney(monthly)}/mes`
+                    : `Presupuesto mes: ${fmtMoney(monthly)}`;
+            }
+        } else if (budgetInp) {
+            budgetInp.disabled = false;
+            budgetInp.title = 'Presupuesto mensual manual (€)';
+        }
     }
 
     function bindSubcatEditor(root, withAccount, onChange) {
@@ -2767,38 +2974,32 @@ const DineroApp = (function () {
         const notify = () => { if (typeof onChange === 'function') onChange(); };
 
         addBtn.addEventListener('click', () => {
-            const row = document.createElement('div');
-            row.className = 'dv2-subcat-editor-card';
-            row.dataset.subId = uid('sub');
-            const accSelectHtml = withAccount
-                ? `<select data-sub-acc title="Cuenta asociada">
-                        <option value="">Heredar cuenta padre</option>
-                        ${getAccounts().map(a => `<option value="${escapeHtml(a.id)}">${escapeHtml(a.name)}</option>`).join('')}
-                   </select>`
-                : '';
-            row.innerHTML = `
-                <div class="dv2-subcat-editor-top">
-                    <button type="button" class="icon-prev" data-sub-icon-btn title="Cambiar icono">🛒</button>
-                    <input type="hidden" data-sub-icon value="🛒">
-                    <input type="text" data-sub-name placeholder="Nombre (ej. Luz, Agua...)">
-                    <input type="number" step="0.01" min="0" data-sub-budget placeholder="Presup. €">
-                    <button type="button" class="del" data-sub-del title="Eliminar"><i class="fas fa-times"></i></button>
-                </div>
-                <div class="dv2-subcat-editor-sub ${withAccount ? '' : 'no-acc'}">
-                    ${accSelectHtml}
-                    <label class="dv2-subcat-date-wrap" title="Fecha de referencia aproximada para calendario y cuenta">
-                        <span>Fecha ref.:</span>
-                        <input type="date" data-sub-basedate value="">
-                    </label>
-                </div>
-            `;
+            const wrap = document.createElement('div');
+            wrap.innerHTML = subcatEditorCardHTML({ id: uid('sub'), icon: '🛒', name: '', budgetAmount: 0 }, withAccount);
+            const row = wrap.firstElementChild;
             listEl.appendChild(row);
             row.querySelector('[data-sub-name]')?.focus();
             notify();
         });
 
         listEl.addEventListener('input', (e) => {
-            if (e.target.matches('[data-sub-budget], [data-sub-name]')) notify();
+            const card = e.target.closest('.dv2-subcat-editor-card');
+            if (!card) return;
+            if (e.target.matches('[data-sub-rp-amount], [data-sub-rp-date]')) {
+                syncSubcatRowRecurring(card);
+                notify();
+            } else if (e.target.matches('[data-sub-budget], [data-sub-name]')) {
+                notify();
+            }
+        });
+
+        listEl.addEventListener('change', (e) => {
+            const card = e.target.closest('.dv2-subcat-editor-card');
+            if (!card) return;
+            if (e.target.matches('[data-sub-rp-freq], [data-sub-rp-date]')) {
+                syncSubcatRowRecurring(card);
+                notify();
+            }
         });
 
         listEl.addEventListener('click', (e) => {
@@ -2808,13 +3009,31 @@ const DineroApp = (function () {
                 notify();
                 return;
             }
+            const rpToggleBtn = e.target.closest('[data-sub-rp-toggle]');
+            if (rpToggleBtn) {
+                const card = rpToggleBtn.closest('.dv2-subcat-editor-card');
+                if (!card) return;
+                const nextState = card.dataset.hasRp !== '1';
+                card.dataset.hasRp = nextState ? '1' : '0';
+                if (nextState) {
+                    const rpAmtInp = card.querySelector('[data-sub-rp-amount]');
+                    const budgetInp = card.querySelector('[data-sub-budget]');
+                    if (rpAmtInp && !rpAmtInp.value && budgetInp && parseFloat(budgetInp.value) > 0) {
+                        rpAmtInp.value = parseFloat(budgetInp.value);
+                    }
+                }
+                syncSubcatRowRecurring(card);
+                if (nextState) card.querySelector('[data-sub-rp-amount]')?.focus();
+                notify();
+                return;
+            }
             const iconBtn = e.target.closest('[data-sub-icon-btn]');
             if (iconBtn) {
                 const row = iconBtn.closest('.dv2-subcat-editor-card');
                 const hiddenInput = row.querySelector('[data-sub-icon]');
                 const curIcon = hiddenInput ? hiddenInput.value : '🛒';
                 const subBody = openSubModal(
-                    `<span class="dv2-badge" style="background:var(--primary)">🎨</span> Elegir icono`,
+                    `<span class="dv2-badge" style="background:var(--primary)">🎨</span> Símbolo o URL de imagen`,
                     emojiPicker('dv2SubIconPicker', curIcon),
                     `<button type="button" class="btn btn-secondary" id="dv2SubIconCancel">Cancelar</button>
                      <button type="button" class="btn btn-primary" id="dv2SubIconOk">Aplicar</button>`
@@ -2845,11 +3064,28 @@ const DineroApp = (function () {
             const id = row.dataset.subId || uid('sub');
             const prev = existingSubs.find(s => s.id === id);
             const icon = (row.querySelector('[data-sub-icon]')?.value || '🛒').trim() || '🛒';
-            const budgetAmount = round2(parseFloat(row.querySelector('[data-sub-budget]')?.value) || 0);
             const accSelect = row.querySelector('[data-sub-acc]');
             const accountId = accSelect ? (accSelect.value || '') : (prev ? prev.accountId || '' : '');
             const accObj = accountId ? accounts.find(a => a.id === accountId) : null;
-            const baseDate = (row.querySelector('[data-sub-basedate]')?.value || '').trim();
+
+            const hasRp = row.dataset.hasRp === '1';
+            const rpAmt = round2(parseFloat(row.querySelector('[data-sub-rp-amount]')?.value) || 0);
+            const rpDate = (row.querySelector('[data-sub-rp-date]')?.value || '').trim();
+            const rpFreq = row.querySelector('[data-sub-rp-freq]')?.value || 'monthly';
+
+            let recurringPayment = null;
+            let budgetAmount = 0;
+            if (hasRp && rpAmt > 0) {
+                recurringPayment = {
+                    amount: rpAmt,
+                    date: rpDate || todayISO(),
+                    frequency: rpFreq
+                };
+                budgetAmount = calcSubRecurringMonthlyBudget(recurringPayment);
+            } else {
+                budgetAmount = round2(parseFloat(row.querySelector('[data-sub-budget]')?.value) || 0);
+            }
+
             const versions = prev ? { ...(prev.versions || {}) } : {};
             versions[mk] = { budgetAmount };
 
@@ -2859,11 +3095,12 @@ const DineroApp = (function () {
                 icon,
                 accountId,
                 accountName: accObj ? accObj.name : '',
-                baseDate,
+                baseDate: recurringPayment ? recurringPayment.date : '',
                 frequency: 'none',
                 isEstimated: false,
                 includeInBudget: prev ? prev.includeInBudget !== false : true,
                 budgetAmount,
+                recurringPayment,
                 versions
             });
         });
@@ -3107,10 +3344,19 @@ const DineroApp = (function () {
                 .filter(m => !activeSubObj || movementMatchesSubcat(m, activeSubObj))
                 .sort((a, b) => (parseDateTs(b.date) - parseDateTs(a.date)) || String(b.id).localeCompare(String(a.id)));
 
+            const activeRpInfo = activeSubObj && activeSubObj.recurringPayment && Number(activeSubObj.recurringPayment.amount) > 0
+                ? `<div style="font-size:11.5px;color:#d97706;font-weight:700;margin-top:3px;">
+                        🔁 Pago recurrente: ${fmtMoney(activeSubObj.recurringPayment.amount)} (${periodLabel(activeSubObj.recurringPayment.frequency).toLowerCase()}) · Próx. cobro: ${fmtDate(resolveSubcatDueDate(activeSubObj))}
+                   </div>`
+                : '';
+
             return `
             <div>
-                <div style="font-size:11px;font-weight:800;text-transform:uppercase;color:var(--text-muted);">${activeSubObj ? `Subcategoría · ${escapeHtml(activeSubObj.name)}` : 'Disponible en monedero'}</div>
-                <div class="dv2-wallet-amt" style="color:${curBal < 0 ? 'var(--danger)' : '#f59e0b'}">${fmtMoney(curBal)}</div>
+                <div style="font-size:11px;font-weight:800;text-transform:uppercase;color:var(--text-muted);">
+                    ${activeSubObj ? `Disponible · ${escapeHtml(activeSubObj.name)}` : 'Disponible en monedero'}
+                </div>
+                <div class="dv2-wallet-amt" style="font-weight:800;color:${curBal < 0 ? 'var(--danger)' : '#f59e0b'}">${fmtMoney(curBal)}</div>
+                ${activeRpInfo}
             </div>
 
             ${curBud > 0 ? `
@@ -3119,10 +3365,14 @@ const DineroApp = (function () {
                     <div class="dv2-progress-fill" style="width:${pct}%"></div>
                 </div>
                 <div class="dv2-progress-meta">
-                    <span>Gastado (real): <strong>${fmtMoney(curSpent)}</strong></span>
+                    <span>Gastado: <strong>${fmtMoney(curSpent)}</strong></span>
                     <span>Presupuestado: <strong>${fmtMoney(curBud)}</strong></span>
                 </div>
-            </div>` : ''}
+            </div>` : `
+            <div class="dv2-progress-meta">
+                <span>Gastado: <strong>${fmtMoney(curSpent)}</strong></span>
+                <span>Sin presupuesto</span>
+            </div>`}
 
             <div class="dv2-debt-entry-bar">
                 <div style="font-size:11px;font-weight:800;text-transform:uppercase;letter-spacing:.4px;color:var(--text-muted);">Registrar movimiento en monedero</div>
@@ -5383,7 +5633,7 @@ const DineroApp = (function () {
                         spentAmount: subWalletSpent(w, sub, mk),
                         balance: subWalletBalance(w, sub),
                         baseDate: sub.baseDate || '',
-                        dueDate: sub.baseDate || '',
+                        dueDate: resolveSubcatDueDate(sub) || sub.baseDate || '',
                         accountId: subAcc ? subAcc.id : null,
                         accountName: subAcc ? subAcc.name : '',
                         includeInBudget: sub.includeInBudget !== false
