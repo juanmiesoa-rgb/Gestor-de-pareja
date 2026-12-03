@@ -1,31 +1,29 @@
 /* =============================================================================
-   VIAJES.JS · v4.0 — Módulo de Planificación y Finanzas de Viajes
+   VIAJES.JS · v4.1 — Módulo de Planificación y Finanzas de Viajes
    -----------------------------------------------------------------------------
-   Mejoras implementadas:
-     1. Configuración y categorías compacta (sin scroll excesivo):
-        · Diseño en 2 columnas: izquierda con foto encuadrada y nítida, datos
-          del viaje y minicalendario; derecha con las categorías presupuestadas.
-     2. Orden y conexión total entre Planificación Diaria y Presupuesto Diario:
-        · Planificación Diaria situada a la izquierda de Presupuesto Diario.
-        · Ordenación cronológica sincronizada por fecha y hora entre ambas.
-        · Tic de vinculación en ambas direcciones (Planificación <-> Presupuesto).
-        · Modal unificado de concepto financiero accesible tanto pinchando en el
-          concepto en Presupuesto Diario como desde la actividad en Planificación
-          Diaria (sin cambiar de pestaña).
-     3. Estados de reserva/pago, fechas límite y notificaciones globales:
-        · Tic rápido a la izquierda de cada concepto en Presupuesto Diario.
-        · 3 estados: No reservado, Reservado (pendiente de pago) y Pagado (que
-          actualiza automáticamente el importe real).
-        · Fecha límite y antelación de notificación (ej. 1 mes antes) conectadas
-          con las alertas de la pantalla principal de Viajes y el Calendario.
-     4. Mini-dial numérico rápido al pinchar en las casillas de Presupuesto/Real:
-        · Permite ajustar importes al instante (+1, +5, +10, +50, -1, -5, -10,
-          = Presup., 0) o escribir directamente sin dificultad.
-     5. Rediseño de Ahorro y Financiación dentro de cada viaje:
-        · KPIs superiores compactos con barrita de porcentaje integrada.
-        · Tarjetas desplegables por pagador/fuente (Nena, Bombón, Fondo Viajes,
-          Cuenta Común...) con presupuestado, pagado, pendiente y listado de
-          movimientos realizados y previstos con fecha.
+   Mejoras implementadas en esta versión:
+     1. Pagadores / Fuentes 100% dinámicos en la base de datos del viaje:
+        · Eliminados los pagadores predefinidos en código; se crean y guardan
+          directamente en trip.fundingSources dentro de cada viaje.
+        · Corregido el botón «+ Mov.» y «✏️» (eliminado stopPropagation bloqueante).
+        · Cabeceras de columna únicas en la parte superior de la tabla/lista.
+     2. Resumen global de pagadores en la pestaña principal «Ahorro y Financiación»:
+        · Agrega todos los pagadores/fuentes de todos los viajes con su
+          presupuestado, pagado ya, pendiente y desglose por viaje y movimiento.
+     3. Presupuesto Diario mejorado:
+        · Dial numérico rápido 100% opaco, con visor editable y guardado directo
+          e inmediato en el estado y almacenamiento persistente.
+        · Iconos de estado (⬜ / 🔖 / ✅) totalmente reactivos manteniendo la
+          posición de desplazamiento del carrusel.
+        · Arrastre (Drag & Drop) vertical para reordenar conceptos dentro de un
+          mismo día y horizontal para mover conceptos entre distintos días
+          (actualizando también Planificación Diaria si están vinculados).
+     4. Planificación Diaria sincronizada:
+        · Selector de hora nativo (<input type="time">) con botones rápidos
+          (09:30, 13:30, 17:00, 21:00, Sin hora).
+        · Al marcar «Incluir en Planificación Diaria» dentro de Presupuesto
+          Diario se despliegan inmediatamente las opciones de horario y notas
+          de planificación.
    ============================================================================= */
 (function () {
     'use strict';
@@ -132,6 +130,7 @@
         .tm-btn-ghost { background: transparent; color: var(--tm-text-secondary); border-color: var(--tm-border); }
         .tm-btn-ghost:hover:not(:disabled) { color: var(--tm-text); border-color: var(--tm-text-muted); background: rgba(148,163,184,.08); }
         .tm-btn-sm { padding: 5px 10px; font-size: 12px; }
+        .tm-btn-xs { padding: 3px 7px; font-size: 11px; border-radius: 6px; }
 
         /* Tabs principales */
         .tm-tabs {
@@ -524,9 +523,9 @@
             border: 1px solid var(--tm-border);
             border-radius: 12px;
             padding: 14px;
-            transition: border-color .2s ease, box-shadow .2s ease;
+            transition: border-color .2s ease, box-shadow .2s ease, transform .15s ease;
         }
-        .tm-day-card-h { flex: 0 0 375px; width: 375px; display: flex; flex-direction: column; }
+        .tm-day-card-h { flex: 0 0 385px; width: 385px; display: flex; flex-direction: column; }
         .tm-day-card.is-selected {
             border: 2px solid var(--tm-primary);
             box-shadow: 0 0 0 3px color-mix(in srgb, var(--tm-primary) 16%, transparent);
@@ -538,6 +537,10 @@
         .tm-day-card.is-today.is-selected {
             border-color: var(--tm-success);
             box-shadow: 0 0 0 3px color-mix(in srgb, var(--tm-success) 22%, transparent);
+        }
+        .tm-day-card.drop-target-day {
+            border: 2px dashed var(--tm-primary) !important;
+            background: color-mix(in srgb, var(--tm-primary) 7%, var(--tm-bg-card)) !important;
         }
         .tm-today-badge {
             display: inline-block;
@@ -610,15 +613,16 @@
             box-shadow: 0 0 0 2px color-mix(in srgb, var(--tm-primary) 20%, transparent);
         }
 
-        /* Líneas dentro de Presupuesto Diario con tic izquierdo de estado */
+        /* Líneas dentro de Presupuesto Diario con drag handle y tic izquierdo */
         .tm-dline {
             display: grid;
-            grid-template-columns: 24px 1fr 62px 62px 20px;
-            gap: 5px;
+            grid-template-columns: 14px 24px 1fr 60px 60px 20px;
+            gap: 4px;
             align-items: center;
             padding: 6px 3px;
             border-top: 1px dashed var(--tm-border);
             font-size: 12px;
+            transition: background .12s, transform .12s;
         }
         .tm-dline-head {
             border-top: none;
@@ -630,13 +634,27 @@
             color: var(--tm-text-muted);
         }
         .tm-dline.over { background: rgba(239,68,68,.06); border-radius: 6px; }
-        .tm-dline.is-paid-line { background: rgba(16,185,129,.05); border-radius: 6px; }
+        .tm-dline.is-paid-line { background: rgba(16,185,129,.07); border-radius: 6px; }
+        .tm-dline.is-dragging { opacity: 0.45; }
+        .tm-dline.drop-before { border-top: 2.5px solid var(--tm-primary) !important; }
+        .tm-dline.drop-after  { border-bottom: 2.5px solid var(--tm-primary) !important; }
+
+        .tm-drag-handle {
+            cursor: grab;
+            color: var(--tm-text-muted);
+            font-size: 12px;
+            user-select: none;
+            text-align: center;
+            line-height: 1;
+        }
+        .tm-drag-handle:hover { color: var(--tm-primary); }
+        .tm-drag-handle:active { cursor: grabbing; }
 
         .tm-status-tick {
-            width: 22px;
-            height: 22px;
+            width: 23px;
+            height: 23px;
             border-radius: 6px;
-            border: 1px solid var(--tm-border);
+            border: 1.5px solid var(--tm-border);
             background: var(--tm-bg);
             cursor: pointer;
             display: inline-flex;
@@ -644,11 +662,11 @@
             justify-content: center;
             font-size: 12px;
             padding: 0;
-            transition: transform .12s, border-color .12s;
+            transition: transform .12s, border-color .12s, background .12s;
         }
         .tm-status-tick:hover { transform: scale(1.12); border-color: var(--tm-primary); }
-        .tm-status-tick.st-paid { border-color: var(--tm-success); background: rgba(16,185,129,.14); }
-        .tm-status-tick.st-res  { border-color: var(--tm-warning); background: rgba(245,158,11,.14); }
+        .tm-status-tick.st-paid { border-color: var(--tm-success); background: rgba(16,185,129,.2); }
+        .tm-status-tick.st-res  { border-color: var(--tm-warning); background: rgba(245,158,11,.2); }
 
         .tm-dline-info {
             display: flex;
@@ -715,26 +733,59 @@
         .tm-del { background: none; border: none; color: var(--tm-text-muted); cursor: pointer; font-size: 13px; padding: 0; }
         .tm-del:hover { color: var(--tm-danger); }
 
-        /* Mini-dial numérico flotante rápido */
+        /* Mini-dial numérico flotante 100% OPACO */
         .tm-num-dial {
             position: fixed;
-            z-index: 1500;
-            background: var(--tm-bg-card);
-            border: 1px solid var(--tm-primary);
-            border-radius: 12px;
-            padding: 10px;
-            box-shadow: 0 14px 34px rgba(15,23,42,.26);
-            width: 246px;
+            z-index: 2500;
+            background: #ffffff !important;
+            color: #0f172a !important;
+            border: 2px solid #2563eb;
+            border-radius: 13px;
+            padding: 11px;
+            box-shadow: 0 18px 42px rgba(15,23,42,.38);
+            width: 264px;
+            opacity: 1 !important;
+            backdrop-filter: none !important;
             animation: tmPop .14s ease;
+        }
+        body.dark .tm-num-dial,
+        body.dark-mode .tm-num-dial,
+        [data-theme="dark"] .tm-num-dial {
+            background: #1e293b !important;
+            color: #f8fafc !important;
+            border-color: #3b82f6;
         }
         .tm-num-dial-head {
             display: flex;
             justify-content: space-between;
             align-items: center;
             font-size: 11px;
-            font-weight: 700;
-            color: var(--tm-text-secondary);
+            font-weight: 800;
             margin-bottom: 7px;
+        }
+        .tm-dial-direct-row {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            margin-bottom: 8px;
+        }
+        .tm-dial-direct-input {
+            width: 100%;
+            padding: 6px 9px;
+            border-radius: 8px;
+            border: 1.5px solid #2563eb;
+            background: #f8fafc;
+            color: #0f172a;
+            font-size: 15px;
+            font-weight: 800;
+            text-align: right;
+            font-family: inherit;
+        }
+        body.dark .tm-dial-direct-input,
+        body.dark-mode .tm-dial-direct-input,
+        [data-theme="dark"] .tm-dial-direct-input {
+            background: #0f172a;
+            color: #f8fafc;
         }
         .tm-num-dial-grid {
             display: grid;
@@ -745,20 +796,35 @@
         .tm-dial-btn {
             padding: 6px 4px;
             border-radius: 7px;
-            border: 1px solid var(--tm-border);
-            background: var(--tm-bg);
-            color: var(--tm-text);
+            border: 1px solid #cbd5e1;
+            background: #f1f5f9;
+            color: #0f172a;
             font-size: 11.5px;
             font-weight: 700;
             cursor: pointer;
             font-family: inherit;
             transition: all .1s;
         }
-        .tm-dial-btn:hover { background: var(--tm-primary); color: #fff; border-color: var(--tm-primary); }
-        .tm-dial-btn.sub:hover { background: var(--tm-danger); border-color: var(--tm-danger); }
+        body.dark .tm-dial-btn,
+        body.dark-mode .tm-dial-btn,
+        [data-theme="dark"] .tm-dial-btn {
+            background: #334155;
+            color: #f8fafc;
+            border-color: #475569;
+        }
+        .tm-dial-btn:hover { background: #2563eb; color: #fff; border-color: #2563eb; }
+        .tm-dial-btn.sub:hover { background: #ef4444; color: #fff; border-color: #ef4444; }
         .tm-dial-actions {
             display: flex;
             gap: 5px;
+        }
+
+        /* Chips rápidos de hora */
+        .tm-time-chips {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 4px;
+            margin-top: 5px;
         }
 
         /* Planificación diaria */
@@ -838,34 +904,50 @@
         }
         .tm-doc-card:hover { box-shadow: var(--tm-shadow); }
 
-        /* Ahorro y financiación rediseñado (Tarjetas por Pagador / Fuente) */
+        /* Ahorro y financiación (Tarjetas por Pagador / Fuente con cabecera única superior) */
         .tm-fund-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: 12px; margin-bottom: 16px; }
         .tm-fund-card { background: var(--tm-bg-card); border: 1px solid var(--tm-border); border-radius: 12px; padding: 13px 15px; }
         .tm-fund-card small { display: block; font-size: 10.5px; text-transform: uppercase; letter-spacing: .5px; color: var(--tm-text-muted); margin-bottom: 4px; }
         .tm-fund-card strong { font-size: 17px; letter-spacing: -.3px; }
 
-        .tm-payers-list { display: flex; flex-direction: column; gap: 10px; }
-        .tm-payer-card {
+        .tm-payers-table-wrap {
             background: var(--tm-bg-card);
             border: 1px solid var(--tm-border);
             border-radius: 12px;
             overflow: hidden;
-            transition: box-shadow .15s;
         }
+        .tm-payers-col-header {
+            display: grid;
+            grid-template-columns: minmax(160px, 1.4fr) repeat(3, minmax(100px, 1fr)) 135px;
+            gap: 12px;
+            padding: 10px 16px;
+            background: rgba(148,163,184,.09);
+            border-bottom: 1px solid var(--tm-border);
+            font-size: 10.5px;
+            font-weight: 800;
+            text-transform: uppercase;
+            letter-spacing: .5px;
+            color: var(--tm-text-muted);
+        }
+        .tm-payers-list { display: flex; flex-direction: column; }
+        .tm-payer-card {
+            border-bottom: 1px solid var(--tm-border);
+        }
+        .tm-payer-card:last-child { border-bottom: none; }
         .tm-payer-head {
             display: grid;
-            grid-template-columns: minmax(150px, 1.3fr) repeat(3, minmax(95px, 1fr)) auto;
+            grid-template-columns: minmax(160px, 1.4fr) repeat(3, minmax(100px, 1fr)) 135px;
             gap: 12px;
             align-items: center;
-            padding: 13px 16px;
+            padding: 12px 16px;
             cursor: pointer;
+            transition: background .12s;
         }
         .tm-payer-head:hover { background: rgba(148,163,184,.05); }
-        .tm-payer-stat small { display: block; font-size: 10px; text-transform: uppercase; color: var(--tm-text-muted); }
         .tm-payer-stat strong { font-size: 13.5px; font-variant-numeric: tabular-nums; }
         .tm-payer-body {
             display: none;
-            border-top: 1px solid var(--tm-border);
+            border-top: 1px dashed var(--tm-border);
             padding: 12px 16px 14px;
             background: rgba(148,163,184,.03);
         }
@@ -881,11 +963,11 @@
         .tm-list li:last-child { border-bottom: none; }
         .tm-list .muted { color: var(--tm-text-muted); font-size: 12px; }
 
-        /* Modales */
+        /* Modales 100% opacos */
         .tm-modal-overlay {
             position: fixed;
             inset: 0;
-            background: rgba(15,23,42,.58);
+            background: rgba(15,23,42,.62);
             backdrop-filter: blur(3px);
             display: none;
             align-items: center;
@@ -895,7 +977,7 @@
         }
         .tm-modal-overlay.active { display: flex; animation: tmFade .2s ease; }
         .tm-modal {
-            background: var(--tm-bg-card);
+            background: #ffffff;
             color: var(--tm-text);
             border-radius: 14px;
             width: 100%;
@@ -905,6 +987,11 @@
             box-shadow: 0 24px 60px rgba(0,0,0,.35);
             border: 1px solid var(--tm-border);
             animation: tmPop .22s ease;
+        }
+        body.dark .tm-modal,
+        body.dark-mode .tm-modal,
+        [data-theme="dark"] .tm-modal {
+            background: #1e293b;
         }
         .tm-modal.tm-modal-lg { max-width: 720px; }
         @keyframes tmPop { from { transform: scale(.96) translateY(10px); opacity: 0; } to { transform: none; opacity: 1; } }
@@ -917,7 +1004,7 @@
             border-bottom: 1px solid var(--tm-border);
             position: sticky;
             top: 0;
-            background: var(--tm-bg-card);
+            background: inherit;
             z-index: 2;
         }
         .tm-modal-head h3 { margin: 0; font-size: 16px; }
@@ -954,13 +1041,14 @@
 
         @media (max-width: 980px) {
             .tm-dash-row, .tm-two-col, .tm-daily-layout, .tm-config-grid { grid-template-columns: 1fr; }
+            .tm-payers-col-header { display: none; }
             .tm-payer-head { grid-template-columns: 1fr 1fr; }
         }
         @media (max-width: 640px) {
             .tm-metrics { grid-template-columns: 1fr; }
             .tm-form-grid { grid-template-columns: 1fr; }
             .tm-select { min-width: 160px; }
-            .tm-day-card-h { flex: 0 0 320px; width: 320px; }
+            .tm-day-card-h { flex: 0 0 330px; width: 330px; }
             .tm-modal { width: 100%; max-width: 100vw; max-height: 92vh; border-radius: 18px 18px 0 0; margin: auto 0 0 0; }
         }
     `; }
@@ -987,6 +1075,7 @@
                 dailyScope: 'day', // 'day' | 'all'
                 openCategories: {},
                 openPayers: {},
+                openGlobalPayers: {},
                 statusFilter: 'proximos',
                 monthFilter: '',
                 dayScroll: 0,
@@ -994,6 +1083,8 @@
             };
 
             this._activeDial = null;
+            this._dragState = null;
+
             this._onKeydown = (e) => {
                 if (e.key === 'Escape') {
                     this._closeNumberDial();
@@ -1039,7 +1130,7 @@
             };
             this._schedulePersist = () => {
                 clearTimeout(this._persistTimer);
-                this._schedulePersist && (this._persistTimer = setTimeout(() => this._persist(), 400));
+                this._persistTimer = setTimeout(() => this._persist(), 350);
             };
             window.addEventListener('beforeunload', () => this._persist());
 
@@ -1109,11 +1200,6 @@
         static daysBetween(a, b) {
             return Math.round((TripManager.parseDate(b) - TripManager.parseDate(a)) / 86400000);
         }
-        static addDays(isoStr, n) {
-            const d = TripManager.parseDate(isoStr);
-            d.setDate(d.getDate() + n);
-            return TripManager.iso(d);
-        }
         static uid(prefix) { return prefix + '-' + Math.random().toString(36).slice(2, 8) + Date.now().toString(36).slice(-3); }
 
         get today() { return TripManager.iso(new Date()); }
@@ -1143,14 +1229,15 @@
             if (!Array.isArray(trip.documents)) trip.documents = [];
             if (!Array.isArray(trip.planningTips)) trip.planningTips = [];
             if (typeof trip.planningNotes !== 'string') trip.planningNotes = '';
+            // Pagadores/fuentes 100% dinámicos en la base de datos del viaje (sin hardcodear en código)
+            if (!Array.isArray(trip.fundingSources)) trip.fundingSources = [];
 
-            // Migrar/normalizar ítems diarios
             const actById = new Map((trip.activities || []).map(a => [a.id, a]));
             trip.days.forEach(d => {
                 if (!Array.isArray(d.items)) d.items = [];
                 d.items.forEach(it => {
                     if (!it.id) it.id = TripManager.uid('di');
-                    if (!it.status) {
+                    if (!it.status || !ITEM_STATUS_META[it.status]) {
                         it.status = ((it.real || 0) >= (it.budgeted || 0) && (it.real || 0) > 0) ? 'pagado' : 'no_reservado';
                     }
                     if (typeof it.dueDate !== 'string') it.dueDate = '';
@@ -1161,17 +1248,6 @@
                     }
                 });
             });
-
-            // Inicializar fuentes de financiación (pagadores) si aún no existen
-            if (!Array.isArray(trip.fundingSources) || trip.fundingSources.length === 0) {
-                const profiles = this._getProfiles();
-                trip.fundingSources = [
-                    { id: TripManager.uid('fs'), name: profiles[0] || 'Nena', icon: '👩', budgeted: 0, movements: [] },
-                    { id: TripManager.uid('fs'), name: profiles[1] || 'Bombón', icon: '👨', budgeted: 0, movements: [] },
-                    { id: TripManager.uid('fs'), name: 'Fondo Ahorro Viajes', icon: '🏦', budgeted: 0, movements: [] },
-                    { id: TripManager.uid('fs'), name: 'Cuenta Común / Groceries', icon: '🛒', budgeted: 0, movements: [] }
-                ];
-            }
         }
 
         _getOrCreateDefaultCategories(trip) {
@@ -1195,6 +1271,9 @@
            ========================================================================= */
         _sortDayItemsLikePlanning(trip, dayObj) {
             if (!dayObj || !Array.isArray(dayObj.items)) return;
+            // Si el usuario reordenó manualmente los ítems de este día arrastrando, respetar su orden
+            if (dayObj.manualOrder) return;
+
             const actOrder = new Map();
             const sortedActs = (trip.activities || [])
                 .filter(a => a.day === dayObj.date)
@@ -1208,13 +1287,12 @@
                 if (aLinked && bLinked) return actOrder.get(a.activityId) - actOrder.get(b.activityId);
                 if (aLinked && !bLinked) return -1;
                 if (!aLinked && bLinked) return 1;
-                return 0; // Conserva orden de creación para extras no vinculados
+                return 0;
             });
         }
 
         _syncActivityToDailyBudget(trip, activity, extraBudgetFields = null) {
             this._ensureDays(trip);
-            // Quitar referencias en otros días si cambió la fecha
             trip.days.forEach(d => {
                 if (d.date !== activity.day) {
                     d.items = (d.items || []).filter(it => it.activityId !== activity.id);
@@ -1463,6 +1541,13 @@
             this.mount.addEventListener('input', (e) => this._onInput(e));
             this.mount.addEventListener('change', (e) => this._onChange(e));
 
+            // Drag & Drop en Presupuesto Diario (entre días y reordenación vertical)
+            this.mount.addEventListener('dragstart', (e) => this._onDragStart(e));
+            this.mount.addEventListener('dragover', (e) => this._onDragOver(e));
+            this.mount.addEventListener('dragleave', (e) => this._onDragLeave(e));
+            this.mount.addEventListener('drop', (e) => this._onDrop(e));
+            this.mount.addEventListener('dragend', (e) => this._onDragEnd(e));
+
             const overlay = this.mount.querySelector('#tm-modal-overlay');
             overlay.addEventListener('click', (e) => { if (e.target === overlay) this.closeModal(); });
             document.addEventListener('keydown', this._onKeydown);
@@ -1619,7 +1704,7 @@
         }
 
         /* =========================================================
-           TAB GLOBAL 1 · RESUMEN (Con notificaciones inteligentes)
+           TAB GLOBAL 1 · RESUMEN
            ========================================================= */
         _filtersBarHTML() {
             const msel = new Intl.DateTimeFormat('es-ES', { month: 'long' });
@@ -1735,7 +1820,6 @@
             allUpcoming.forEach(u => {
                 const daysToDue = TripManager.daysBetween(todayIso, u.dueDate);
                 const notifyMargin = u.notifyDaysBefore > 0 ? u.notifyDaysBefore : 45;
-                // Mostrar si está vencido, si entra dentro de su ventana de notificación, o si está reservado pendiente de pagar
                 if (daysToDue <= notifyMargin || u.status === 'reservado') {
                     const isUrgent = daysToDue <= 14;
                     const stateDesc = u.status === 'reservado'
@@ -1917,12 +2001,17 @@
 
         /* =========================================================
            VISTA DE DETALLE DEL VIAJE
-           - Pestañas arriba del todo (Planificación diaria a la izquierda de Presupuesto diario)
            ========================================================= */
-        _render_detail() {
+        _render_detail(preserveScroll = false) {
             const view = this.mount.querySelector('#tm-view-detail');
             const trip = this.selectedTrip;
             if (!trip) { this.closeTripDetail(); return; }
+
+            // Guardar scroll horizontal del carrusel si se solicitó mantener posición
+            const oldTrackDay = view.querySelector('#tm-track-day');
+            const oldTrackAct = view.querySelector('#tm-track-act');
+            const savedDayScroll = oldTrackDay ? oldTrackDay.scrollLeft : 0;
+            const savedActScroll = oldTrackAct ? oldTrackAct.scrollLeft : 0;
 
             this._ensureDays(trip);
             this._getOrCreateDefaultCategories(trip);
@@ -1939,7 +2028,6 @@
             const totalDays = TripManager.daysBetween(trip.startDate, trip.endDate) + 1;
             const dt = this.state.detailTab || 'config';
 
-            // Pestañas arriba del todo: Planificación diaria a la izquierda de Presupuesto diario
             const tabsBarHTML = `
                 <nav class="tm-subtabs-top" role="tablist">
                     <button type="button" class="tm-subtab ${dt === 'config' ? 'active' : ''}" data-action="detail-tab" data-tab="config">⚙️ Configuración y categorías</button>
@@ -1951,9 +2039,6 @@
 
             let bodyHTML = '';
             if (dt === 'config') {
-                // Diseño compacto en 2 columnas:
-                // Izquierda: foto encuadrada y nítida + datos del viaje + minicalendario
-                // Derecha: categorías presupuestadas (sin duplicar y sin scroll excesivo)
                 bodyHTML = `
                     <div class="tm-config-grid">
                         <div class="tm-config-left-card">
@@ -2016,8 +2101,14 @@
 
             view.innerHTML = tabsBarHTML + bodyHTML;
 
-            if (dt === 'diario' || dt === 'actividades') {
-                this._scrollToSelectedDay(dt === 'diario' ? 'day' : 'act', false);
+            if (dt === 'diario') {
+                const newTrack = view.querySelector('#tm-track-day');
+                if (preserveScroll && newTrack) newTrack.scrollLeft = savedDayScroll;
+                else this._scrollToSelectedDay('day', false);
+            } else if (dt === 'actividades') {
+                const newTrack = view.querySelector('#tm-track-act');
+                if (preserveScroll && newTrack) newTrack.scrollLeft = savedActScroll;
+                else this._scrollToSelectedDay('act', false);
             }
         }
 
@@ -2106,7 +2197,7 @@
         }
 
         /* =========================================================
-           PESTAÑA DETALLE 2 · PLANIFICACIÓN DIARIA (A la izquierda)
+           PESTAÑA DETALLE 2 · PLANIFICACIÓN DIARIA
            ========================================================= */
         _renderDailyPlanningTab(trip) {
             const tipsCount = (trip.planningTips || []).length + (trip.planningNotes && trip.planningNotes.trim() ? 1 : 0);
@@ -2137,7 +2228,6 @@
             const byDay = {};
             (trip.activities || []).forEach(a => { (byDay[a.day] = byDay[a.day] || []).push(a); });
 
-            // Mapa de ítems vinculados en presupuesto diario para mostrar su icono de estado discretamente
             const linkedBudgetMap = new Map();
             days.forEach(d => (d.items || []).forEach(it => {
                 if (it.activityId) linkedBudgetMap.set(it.activityId, it);
@@ -2194,10 +2284,6 @@
 
         /* =========================================================
            PESTAÑA DETALLE 3 · PRESUPUESTO DIARIO
-           - Ordenado igual que Planificación Diaria
-           - Tic rápido a la izquierda (No reservado / Reservado / Pagado)
-           - Pinchar sobre el concepto abre el modal unificado de ajustes
-           - Pinchar en casilla numérica abre el mini-dial numérico rápido
            ========================================================= */
         _renderDailyBudgetTab(trip) {
             const totalBudgeted = this.dailyBudgetedOf(trip);
@@ -2293,7 +2379,7 @@
                             <div class="tm-car-track" id="tm-track-day">${this._daysCarouselInner(trip)}</div>
                             <button type="button" class="tm-car-arrow right" data-action="car-next" data-kind="day" aria-label="Siguiente">›</button>
                         </div>
-                        <p class="tm-hint">💡 Pulsa el icono izquierdo (⬜/🔖/✅) para cambiar estado rápido, pincha sobre el concepto para configurar fecha límite/avisos, o pincha en un número para abrir el mini-dial rápido.</p>
+                        <p class="tm-hint">💡 Arrastra desde <strong>⋮⋮</strong> para reordenar conceptos o moverlos a otro día. Pulsa ⬜/🔖/✅ para cambiar estado o pincha un número para abrir el dial rápido.</p>
                     </div>
 
                     <aside class="tm-daily-cat-sidebar">
@@ -2320,7 +2406,6 @@
             const catFilter = this.state.dailyCatFilter;
 
             return (trip.days || []).map((day, di) => {
-                // Asegurar orden sincronizado con Planificación Diaria
                 this._sortDayItemsLikePlanning(trip, day);
 
                 const isToday = day.date === todayIso;
@@ -2345,7 +2430,10 @@
                         : '';
 
                     return `
-                    <div class="tm-dline ${over ? 'over' : ''} ${isPaid ? 'is-paid-line' : ''}">
+                    <div class="tm-dline ${over ? 'over' : ''} ${isPaid ? 'is-paid-line' : ''}"
+                         draggable="true" data-drag-item="1" data-day="${di}" data-item="${ii}">
+                        <span class="tm-drag-handle" title="Arrastra para mover verticalmente o a otro día">⋮⋮</span>
+
                         <button type="button" class="tm-status-tick ${stMeta.cls}"
                                 data-action="cycle-daily-status" data-day="${di}" data-item="${ii}"
                                 title="Estado: ${stMeta.label} (pincha para cambiar)">${stMeta.icon}</button>
@@ -2360,9 +2448,9 @@
                             ${descHtml}
                         </div>
 
-                        <input class="tm-input tm-input-xs" type="number" min="0" step="1" inputmode="decimal"
+                        <input class="tm-input tm-input-xs" type="number" min="0" step="0.01" inputmode="decimal"
                                value="${it.budgeted}" data-action="day-budgeted" data-day="${di}" data-item="${ii}" title="Presupuestado (pincha para dial)">
-                        <input class="tm-input tm-input-xs ${over ? 'neg' : ''}" type="number" min="0" step="1" inputmode="decimal"
+                        <input class="tm-input tm-input-xs ${over ? 'neg' : ''}" type="number" min="0" step="0.01" inputmode="decimal"
                                value="${it.real}" data-action="day-real" data-day="${di}" data-item="${ii}" title="Gasto real (pincha para dial)">
                         <button type="button" class="tm-del" data-action="del-expense" data-day="${di}" data-item="${ii}" title="Eliminar">✕</button>
                     </div>`;
@@ -2370,7 +2458,7 @@
 
                 return `
                 <div class="tm-day-card tm-day-card-h ${isToday ? 'is-today' : ''} ${isSelected ? 'is-selected' : ''}"
-                     data-day-iso="${day.date}">
+                     data-day-iso="${day.date}" data-drop-day="${di}">
                     <div class="tm-day-head" data-action="select-cal-day" data-date="${day.date}">
                         <div class="tm-day-title">
                             ${TripManager.cap(TripManager.longDate(day.date))}
@@ -2385,9 +2473,9 @@
                         <div class="tm-day-pill ${remain >= 0 ? 'pos' : 'neg'}"><small>Queda</small><strong>${TripManager.fmt(remain)}</strong></div>
                     </div>
 
-                    <div class="tm-dline tm-dline-head"><span>Est.</span><span>Concepto</span><span style="text-align:right">Presup.</span><span style="text-align:right">Real</span><span></span></div>
+                    <div class="tm-dline tm-dline-head"><span></span><span>Est.</span><span>Concepto</span><span style="text-align:right">Presup.</span><span style="text-align:right">Real</span><span></span></div>
                     <div style="flex:1">
-                        ${rows || `<div class="tm-empty" style="padding:12px 6px;font-size:12px;">${catFilter ? 'Sin gastos de esta categoría.' : 'Sin gastos este día.'}</div>`}
+                        ${rows || `<div class="tm-empty" style="padding:12px 6px;font-size:12px;">${catFilter ? 'Sin gastos de esta categoría.' : 'Sin gastos este día (o arrastra uno aquí).'}</div>`}
                     </div>
                     <button type="button" class="tm-btn tm-btn-ghost tm-btn-sm" data-action="add-expense" data-day="${di}" style="margin-top:10px;width:100%;justify-content:center;">
                         ＋ Añadir gasto diario
@@ -2397,13 +2485,174 @@
         }
 
         /* =========================================================
-           MINI-DIAL NUMÉRICO FLOTANTE RÁPIDO
+           DRAG & DROP EN PRESUPUESTO DIARIO (Entre días y vertical)
+           ========================================================= */
+        _onDragStart(e) {
+            const row = e.target.closest('.tm-dline[data-drag-item]');
+            if (!row) return;
+            // Evitar iniciar drag si el usuario está seleccionando texto en el input numérico
+            if (e.target.matches('input, button')) {
+                e.preventDefault();
+                return;
+            }
+            this._closeNumberDial();
+            this._dragState = {
+                fromDayIdx: +row.dataset.day,
+                fromItemIdx: +row.dataset.item
+            };
+            row.classList.add('is-dragging');
+            if (e.dataTransfer) {
+                e.dataTransfer.effectAllowed = 'move';
+                e.dataTransfer.setData('text/plain', `${this._dragState.fromDayIdx}:${this._dragState.fromItemIdx}`);
+            }
+        }
+
+        _onDragOver(e) {
+            if (!this._dragState) return;
+            const targetRow = e.target.closest('.tm-dline[data-drag-item]');
+            const targetCard = e.target.closest('.tm-day-card[data-drop-day]');
+            if (!targetRow && !targetCard) return;
+
+            e.preventDefault();
+            if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+
+            this.mount.querySelectorAll('.drop-before, .drop-after, .drop-target-day').forEach(el => {
+                el.classList.remove('drop-before', 'drop-after', 'drop-target-day');
+            });
+
+            if (targetRow) {
+                const rect = targetRow.getBoundingClientRect();
+                const isBefore = (e.clientY - rect.top) < (rect.height / 2);
+                targetRow.classList.add(isBefore ? 'drop-before' : 'drop-after');
+                targetRow.dataset.dropPos = isBefore ? 'before' : 'after';
+            } else if (targetCard) {
+                targetCard.classList.add('drop-target-day');
+            }
+        }
+
+        _onDragLeave(e) {
+            const targetRow = e.target.closest('.tm-dline[data-drag-item]');
+            if (targetRow) targetRow.classList.remove('drop-before', 'drop-after');
+            const targetCard = e.target.closest('.tm-day-card[data-drop-day]');
+            if (targetCard && !targetCard.contains(e.relatedTarget)) {
+                targetCard.classList.remove('drop-target-day');
+            }
+        }
+
+        _onDrop(e) {
+            if (!this._dragState) return;
+            const trip = this.selectedTrip;
+            if (!trip) return;
+
+            const targetRow = e.target.closest('.tm-dline[data-drag-item]');
+            const targetCard = e.target.closest('.tm-day-card[data-drop-day]');
+            if (!targetRow && !targetCard) return;
+
+            e.preventDefault();
+
+            const { fromDayIdx, fromItemIdx } = this._dragState;
+            const sourceDay = trip.days[fromDayIdx];
+            if (!sourceDay || !sourceDay.items[fromItemIdx]) return;
+
+            const toDayIdx = targetRow ? +targetRow.dataset.day : +targetCard.dataset.dropDay;
+            const destDay = trip.days[toDayIdx];
+            if (!destDay) return;
+
+            // Extraer ítem del día origen
+            const [movedItem] = sourceDay.items.splice(fromItemIdx, 1);
+
+            if (targetRow) {
+                let toItemIdx = +targetRow.dataset.item;
+                const pos = targetRow.dataset.dropPos || 'after';
+                // Ajustar índice si se mueve dentro del mismo día y estaba antes
+                if (fromDayIdx === toDayIdx && fromItemIdx < toItemIdx) {
+                    toItemIdx -= 1;
+                }
+                const insertAt = pos === 'before' ? Math.max(0, toItemIdx) : Math.min(destDay.items.length, toItemIdx + 1);
+                destDay.items.splice(insertAt, 0, movedItem);
+            } else {
+                destDay.items.push(movedItem);
+            }
+
+            // Marcar orden manual para que no se sobreescriba al renderizar
+            sourceDay.manualOrder = true;
+            destDay.manualOrder = true;
+
+            // Si cambió de día y está vinculado con Planificación Diaria, actualizar la fecha de la actividad
+            if (fromDayIdx !== toDayIdx && movedItem.activityId) {
+                const linkedAct = (trip.activities || []).find(a => a.id === movedItem.activityId);
+                if (linkedAct) linkedAct.day = destDay.date;
+            }
+
+            this._dragState = null;
+            this._syncTripToBridge(trip);
+            this._persist();
+            this._render_detail(true);
+            if (fromDayIdx !== toDayIdx) {
+                this._toast(`Movido al ${TripManager.dayShort(destDay.date)}`);
+            }
+        }
+
+        _onDragEnd() {
+            this._dragState = null;
+            this.mount.querySelectorAll('.is-dragging, .drop-before, .drop-after, .drop-target-day').forEach(el => {
+                el.classList.remove('is-dragging', 'drop-before', 'drop-after', 'drop-target-day');
+            });
+        }
+
+        /* =========================================================
+           MINI-DIAL NUMÉRICO FLOTANTE 100% OPACO Y FUNCIONAL
            ========================================================= */
         _closeNumberDial() {
             if (this._activeDial) {
                 this._activeDial.remove();
                 this._activeDial = null;
             }
+        }
+
+        _applyDailyNumericValue(trip, dayIdx, itemIdx, field, rawVal, inputEl = null) {
+            const day = trip.days[dayIdx];
+            const item = day && day.items[itemIdx];
+            if (!item) return 0;
+
+            const clamped = Math.max(Math.round((parseFloat(rawVal) || 0) * 100) / 100, 0);
+            if (field === 'budgeted') {
+                item.budgeted = clamped;
+                if (item.activityId) {
+                    const linkedAct = (trip.activities || []).find(a => a.id === item.activityId);
+                    if (linkedAct) linkedAct.cost = clamped;
+                }
+            } else {
+                item.real = clamped;
+            }
+
+            if (inputEl) {
+                inputEl.value = clamped;
+                const card = inputEl.closest('.tm-day-card');
+                if (card) {
+                    const b = day.items.reduce((s, i) => s + (i.budgeted || 0), 0);
+                    const r = day.items.reduce((s, i) => s + (i.real || 0), 0);
+                    const rem = b - r;
+                    const pills = card.querySelectorAll('.tm-day-pill');
+                    if (pills.length === 3) {
+                        pills[0].querySelector('strong').textContent = TripManager.fmt(b);
+                        pills[1].querySelector('strong').textContent = TripManager.fmt(r);
+                        pills[2].querySelector('strong').textContent = TripManager.fmt(rem);
+                        pills[2].className = 'tm-day-pill ' + (rem >= 0 ? 'pos' : 'neg');
+                    }
+                    const line = inputEl.closest('.tm-dline');
+                    if (line) {
+                        const isOver = (item.real || 0) > (item.budgeted || 0) && (item.real || 0) > 0;
+                        line.classList.toggle('over', isOver);
+                        const realInput = line.querySelector('[data-action="day-real"]');
+                        if (realInput) realInput.classList.toggle('neg', isOver);
+                    }
+                }
+            }
+
+            this._syncTripToBridge(trip);
+            this._persist();
+            return clamped;
         }
 
         _openNumberDial(inputEl, trip, dayIdx, itemIdx, field) {
@@ -2417,10 +2666,15 @@
             dial.className = 'tm-num-dial';
 
             const label = field === 'budgeted' ? 'Presupuesto (€)' : 'Gasto Real (€)';
+            const curVal = field === 'budgeted' ? (item.budgeted || 0) : (item.real || 0);
+
             dial.innerHTML = `
                 <div class="tm-num-dial-head">
-                    <span>⚡ Ajuste rápido · ${label}</span>
-                    <button type="button" class="tm-del" id="dial-close">✕</button>
+                    <span>⚡ ${label}</span>
+                    <button type="button" class="tm-del" id="dial-close" title="Cerrar">✕</button>
+                </div>
+                <div class="tm-dial-direct-row">
+                    <input type="number" step="0.01" min="0" class="tm-dial-direct-input" id="dial-direct-val" value="${curVal}">
                 </div>
                 <div class="tm-num-dial-grid">
                     <button type="button" class="tm-dial-btn sub" data-delta="-50">-50</button>
@@ -2435,14 +2689,14 @@
                 <div class="tm-dial-actions">
                     ${field === 'real' ? `<button type="button" class="tm-btn tm-btn-ghost tm-btn-sm" id="dial-eq" style="flex:1;justify-content:center;">= Presup. (${item.budgeted})</button>` : ''}
                     <button type="button" class="tm-btn tm-btn-ghost tm-btn-sm" id="dial-zero">0 €</button>
-                    <button type="button" class="tm-btn tm-btn-primary tm-btn-sm" id="dial-ok">✔</button>
+                    <button type="button" class="tm-btn tm-btn-primary tm-btn-sm" id="dial-ok">✔ Guardar</button>
                 </div>
             `;
 
             document.body.appendChild(dial);
-            const dialW = 246;
-            const dialH = dial.offsetHeight || 130;
-            let left = Math.min(Math.max(8, rect.left - 90), window.innerWidth - dialW - 12);
+            const dialW = 264;
+            const dialH = dial.offsetHeight || 175;
+            let left = Math.min(Math.max(8, rect.left - 100), window.innerWidth - dialW - 12);
             let top = rect.bottom + 6;
             if (top + dialH > window.innerHeight - 10) {
                 top = Math.max(8, rect.top - dialH - 6);
@@ -2451,31 +2705,51 @@
             dial.style.top = top + 'px';
             this._activeDial = dial;
 
-            const applyDelta = (newVal) => {
-                const clamped = Math.max(Math.round(newVal * 100) / 100, 0);
-                inputEl.value = clamped;
-                inputEl.dispatchEvent(new Event('input', { bubbles: true }));
+            const directInput = dial.querySelector('#dial-direct-val');
+            setTimeout(() => {
+                directInput.focus();
+                directInput.select();
+            }, 10);
+
+            const commitValue = (newVal) => {
+                const saved = this._applyDailyNumericValue(trip, dayIdx, itemIdx, field, newVal, inputEl);
+                directInput.value = saved;
             };
+
+            directInput.addEventListener('input', () => {
+                this._applyDailyNumericValue(trip, dayIdx, itemIdx, field, directInput.value, inputEl);
+            });
+
+            directInput.addEventListener('keydown', (ev) => {
+                if (ev.key === 'Enter') {
+                    ev.preventDefault();
+                    commitValue(directInput.value);
+                    this._closeNumberDial();
+                    this._render_detail(true);
+                }
+            });
 
             dial.addEventListener('click', (ev) => {
                 ev.stopPropagation();
                 const btn = ev.target.closest('[data-delta]');
                 if (btn) {
                     const delta = parseFloat(btn.dataset.delta);
-                    const cur = parseFloat(inputEl.value) || 0;
-                    applyDelta(cur + delta);
+                    const cur = parseFloat(directInput.value) || 0;
+                    commitValue(cur + delta);
                     return;
                 }
                 if (ev.target.id === 'dial-eq') {
-                    applyDelta(item.budgeted || 0);
+                    commitValue(item.budgeted || 0);
                     return;
                 }
                 if (ev.target.id === 'dial-zero') {
-                    applyDelta(0);
+                    commitValue(0);
                     return;
                 }
                 if (ev.target.id === 'dial-ok' || ev.target.id === 'dial-close') {
+                    commitValue(directInput.value);
                     this._closeNumberDial();
+                    this._render_detail(true);
                 }
             });
         }
@@ -2542,7 +2816,7 @@
         }
 
         /* =========================================================
-           PESTAÑA DETALLE 5 · AHORRO Y FINANCIACIÓN (Rediseñada por Pagadores/Fuentes)
+           PESTAÑA DETALLE 5 · AHORRO Y FINANCIACIÓN (Pagadores en BD del viaje)
            ========================================================= */
         _renderTripSavingsTab(trip) {
             this._ensureDays(trip);
@@ -2565,7 +2839,7 @@
                 const pct = srcBudgeted > 0 ? Math.min(Math.round((srcPaid / srcBudgeted) * 100), 100) : (srcPaid > 0 ? 100 : 0);
                 const isOpen = !!this.state.openPayers[src.id];
 
-                const movRows = movs.length ? movs.slice().sort((a, b) => String(a.date || '').localeCompare(String(b.date || ''))).map((m, mIdx) => `
+                const movRows = movs.length ? movs.slice().sort((a, b) => String(a.date || '').localeCompare(String(b.date || ''))).map(m => `
                     <div class="tm-subcat-row">
                         <button type="button" class="tm-status-tick ${m.paid ? 'st-paid' : 'st-res'}"
                                 data-action="toggle-payer-mov" data-source="${src.id}" data-mov="${m.id}"
@@ -2582,7 +2856,7 @@
                         <span class="tm-subcat-total" style="color:${m.paid ? 'var(--tm-success)' : 'var(--tm-text)'}">${TripManager.fmt(m.amount)}</span>
                         <button type="button" class="tm-del" data-action="del-payer-mov" data-source="${src.id}" data-mov="${m.id}" title="Eliminar">✕</button>
                     </div>
-                `).join('') : `<div class="tm-empty" style="padding:10px;">Sin movimientos registrados en esta fuente todavía.</div>`;
+                `).join('') : `<div class="tm-empty" style="padding:10px;">Sin movimientos registrados en esta fuente todavía. Pulsa «＋ Mov.» para añadir uno.</div>`;
 
                 return `
                 <div class="tm-payer-card ${isOpen ? 'open' : ''}">
@@ -2598,25 +2872,22 @@
                         </div>
 
                         <div class="tm-payer-stat">
-                            <small>Presupuestado</small>
                             <strong>${TripManager.fmt(srcBudgeted)}</strong>
                         </div>
                         <div class="tm-payer-stat">
-                            <small>Pagado ya</small>
                             <strong style="color:var(--tm-success)">${TripManager.fmt(srcPaid)}</strong>
                         </div>
                         <div class="tm-payer-stat">
-                            <small>Pendiente / Queda</small>
                             <strong style="color:${srcPending > 0 ? 'var(--tm-danger)' : 'var(--tm-success)'}">
                                 ${TripManager.fmt(srcPending)}
                                 ${srcScheduled > 0 ? `<span style="font-size:10px;color:var(--tm-warning);display:block;">(${TripManager.fmt(srcScheduled)} previsto)</span>` : ''}
                             </strong>
                         </div>
 
-                        <div style="display:flex;align-items:center;gap:6px;" onclick="event.stopPropagation()">
+                        <div style="display:flex;align-items:center;gap:6px;justify-content:flex-end;">
                             <button type="button" class="tm-btn tm-btn-ghost tm-btn-sm" data-action="add-payer-mov" data-source="${src.id}" title="Añadir pago o previsión">＋ Mov.</button>
                             <button type="button" class="tm-btn tm-btn-ghost tm-btn-sm" data-action="edit-payer-source" data-source="${src.id}" title="Editar presupuestado">✏️</button>
-                            <span style="font-size:11px;color:var(--tm-text-muted);padding-left:4px;">${isOpen ? '▼' : '▶'}</span>
+                            <span style="font-size:11px;color:var(--tm-text-muted);padding-left:2px;">${isOpen ? '▼' : '▶'}</span>
                         </div>
                     </div>
                     <div class="tm-payer-body">
@@ -2659,8 +2930,18 @@
                     </button>
                 </div>
 
-                <div class="tm-payers-list">
-                    ${payerCards}
+                ${sources.length ? `
+                <div class="tm-payers-table-wrap">
+                    <div class="tm-payers-col-header">
+                        <span>Pagador / Fuente</span>
+                        <span>Presupuestado</span>
+                        <span>Pagado ya</span>
+                        <span>Pendiente / Queda</span>
+                        <span style="text-align:right">Acciones</span>
+                    </div>
+                    <div class="tm-payers-list">
+                        ${payerCards}
+                    </div>
                 </div>
 
                 <div style="margin-top:12px;padding:10px 14px;border-radius:10px;background:rgba(148,163,184,.08);border:1px solid var(--tm-border);display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;font-size:12.5px;">
@@ -2672,12 +2953,18 @@
                                 ? `Faltan ${TripManager.fmt(diffAssign)} por asignar`
                                 : `Exceso de ${TripManager.fmt(Math.abs(diffAssign))} asignado`}
                     </span>
-                </div>
+                </div>` : `
+                <div class="tm-empty" style="background:var(--tm-bg-card);border:1px solid var(--tm-border);border-radius:12px;">
+                    <div style="font-size:32px;margin-bottom:8px;">👥</div>
+                    <strong>No hay pagadores o fuentes configuradas en este viaje</strong>
+                    <p style="margin:6px 0 14px;">Añade quién financia el viaje (ej. Nena, Bombón, Ahorro Viajes, Cuenta Común...) para controlar cuánto aporta cada uno y qué queda pendiente.</p>
+                    <button type="button" class="tm-btn tm-btn-primary tm-btn-sm" data-action="add-payer-source">＋ Añadir primer pagador / fuente</button>
+                </div>`}
             </section>`;
         }
 
         /* =========================================================
-           TAB GLOBAL 3 · AHORRO Y FINANCIACIÓN GLOBAL
+           TAB GLOBAL 3 · AHORRO Y FINANCIACIÓN GLOBAL (Incluye todos los pagadores de todos los viajes)
            ========================================================= */
         _render_ahorro() {
             const view = this.mount.querySelector('#tm-view-ahorro');
@@ -2688,6 +2975,108 @@
             const totalPlanned = this.trips.reduce((s, t) => s + this.spentPlannedOf(t), 0);
             const totalPaid = this.trips.reduce((s, t) => s + this.paidOf(t), 0);
             const dues = this.upcomingPayments();
+
+            // Agregar todos los pagadores/fuentes de todos los viajes
+            const globalPayersMap = new Map();
+            this.trips.forEach(t => {
+                this._ensureDays(t);
+                (t.fundingSources || []).forEach(src => {
+                    const key = (src.name || 'Sin nombre').trim().toLowerCase();
+                    if (!globalPayersMap.has(key)) {
+                        globalPayersMap.set(key, {
+                            key,
+                            name: src.name || 'Sin nombre',
+                            icon: src.icon || '💳',
+                            budgeted: 0,
+                            paid: 0,
+                            scheduled: 0,
+                            tripsDetail: []
+                        });
+                    }
+                    const entry = globalPayersMap.get(key);
+                    const movs = src.movements || [];
+                    const srcPaid = movs.filter(m => m.paid).reduce((s, m) => s + (Number(m.amount) || 0), 0);
+                    const srcSched = movs.filter(m => !m.paid).reduce((s, m) => s + (Number(m.amount) || 0), 0);
+                    const srcBud = Number(src.budgeted) || 0;
+
+                    entry.budgeted += srcBud;
+                    entry.paid += srcPaid;
+                    entry.scheduled += srcSched;
+                    entry.tripsDetail.push({
+                        tripId: t.id,
+                        tripName: t.name,
+                        budgeted: srcBud,
+                        paid: srcPaid,
+                        scheduled: srcSched,
+                        pending: Math.max(srcBud - srcPaid, 0),
+                        movements: movs
+                    });
+                });
+            });
+            const globalPayers = [...globalPayersMap.values()];
+
+            const globalPayersHTML = globalPayers.length ? `
+                <div class="tm-payers-table-wrap">
+                    <div class="tm-payers-col-header">
+                        <span>Pagador / Fuente</span>
+                        <span>Presupuestado total</span>
+                        <span>Pagado ya</span>
+                        <span>Pendiente / Queda</span>
+                        <span style="text-align:right">Viajes</span>
+                    </div>
+                    <div class="tm-payers-list">
+                        ${globalPayers.map(gp => {
+                            const pending = Math.max(gp.budgeted - gp.paid, 0);
+                            const gpPct = gp.budgeted > 0 ? Math.min(Math.round((gp.paid / gp.budgeted) * 100), 100) : (gp.paid > 0 ? 100 : 0);
+                            const isOpen = !!this.state.openGlobalPayers[gp.key];
+
+                            const tripRows = gp.tripsDetail.map(td => `
+                                <div class="tm-subcat-row">
+                                    <div class="tm-subcat-info">
+                                        <div class="tm-subcat-name">✈️ ${TripManager.esc(td.tripName)}</div>
+                                        <div class="tm-subcat-detail">
+                                            Presupuestado: <strong>${TripManager.fmt(td.budgeted)}</strong> ·
+                                            Pagado: <strong style="color:var(--tm-success)">${TripManager.fmt(td.paid)}</strong> ·
+                                            Pendiente: <strong style="color:${td.pending > 0 ? 'var(--tm-danger)' : 'var(--tm-success)'}">${TripManager.fmt(td.pending)}</strong>
+                                            ${td.scheduled > 0 ? ` (${TripManager.fmt(td.scheduled)} previsto)` : ''}
+                                        </div>
+                                    </div>
+                                    <button type="button" class="tm-btn tm-btn-ghost tm-btn-sm" data-action="open-trip-savings" data-trip="${td.tripId}">
+                                        Ver en viaje ➔
+                                    </button>
+                                </div>
+                            `).join('');
+
+                            return `
+                            <div class="tm-payer-card ${isOpen ? 'open' : ''}">
+                                <div class="tm-payer-head" data-action="toggle-global-payer" data-gpkey="${TripManager.esc(gp.key)}">
+                                    <div style="display:flex;align-items:center;gap:10px;min-width:0;">
+                                        <span style="font-size:20px;">${gp.icon}</span>
+                                        <div style="min-width:0;">
+                                            <div style="font-weight:800;font-size:14px;">${TripManager.esc(gp.name)}</div>
+                                            <div class="tm-progress-track" style="height:5px;width:110px;margin-top:4px;">
+                                                <div class="tm-progress-fill ok" style="width:${gpPct}%"></div>
+                                            </div>
+                                        </div>
+                                    </div>
+                                    <div class="tm-payer-stat"><strong>${TripManager.fmt(gp.budgeted)}</strong></div>
+                                    <div class="tm-payer-stat"><strong style="color:var(--tm-success)">${TripManager.fmt(gp.paid)}</strong></div>
+                                    <div class="tm-payer-stat">
+                                        <strong style="color:${pending > 0 ? 'var(--tm-danger)' : 'var(--tm-success)'}">
+                                            ${TripManager.fmt(pending)}
+                                            ${gp.scheduled > 0 ? `<span style="font-size:10px;color:var(--tm-warning);display:block;">(${TripManager.fmt(gp.scheduled)} previsto)</span>` : ''}
+                                        </strong>
+                                    </div>
+                                    <div style="text-align:right;font-size:12px;color:var(--tm-text-secondary);font-weight:700;">
+                                        ${gp.tripsDetail.length} viaje(s) ${isOpen ? '▼' : '▶'}
+                                    </div>
+                                </div>
+                                <div class="tm-payer-body">${tripRows}</div>
+                            </div>`;
+                        }).join('')}
+                    </div>
+                </div>
+            ` : `<div class="tm-empty" style="padding:18px;">Aún no has creado pagadores o fuentes dentro de ningún viaje.</div>`;
 
             const contribs = [...(ts.contributions || [])].reverse().map(c => `
                 <li><span>${TripManager.shortDate(c.date)} · ${TripManager.esc(c.note || 'Aportación')}
@@ -2709,6 +3098,12 @@
                         <button type="button" class="tm-btn tm-btn-primary" data-action="contribution-modal">＋ Registrar aportación</button>
                     </div>
                 </div>
+
+                <div class="tm-panel" style="margin-top:18px;">
+                    <h3>👥 Resumen global por pagador / fuente (todos los viajes)</h3>
+                    ${globalPayersHTML}
+                </div>
+
                 <div class="tm-two-col">
                     <div class="tm-panel">
                         <h3>🏦 Financiación global de viajes</h3>
@@ -2725,7 +3120,7 @@
                     </div>
                 </div>
                 <div class="tm-panel" style="margin-top:18px;">
-                    <h3>💰 Historial de aportaciones</h3>
+                    <h3>💰 Historial de aportaciones al fondo</h3>
                     <ul class="tm-list">${contribs || '<li><span class="muted">Sin aportaciones todavía.</span></li>'}</ul>
                 </div>`;
         }
@@ -2754,7 +3149,7 @@
             if (overlay) { overlay.classList.remove('active'); overlay.setAttribute('aria-hidden', 'true'); }
         }
 
-        /* --- Modal Unificado de Concepto en Presupuesto Diario --- */
+        /* --- Modal Unificado de Concepto en Presupuesto Diario (con opciones de Planificación Diaria desplegables) --- */
         _openDailyItemModal(trip, dayIdx, itemIdx = null) {
             const day = trip.days[dayIdx];
             if (!day) return;
@@ -2770,6 +3165,12 @@
                 activityId: null,
                 notes: ''
             };
+
+            const linkedAct = item.activityId
+                ? (trip.activities || []).find(a => a.id === item.activityId)
+                : null;
+            const planTimeVal = linkedAct && linkedAct.time && linkedAct.time !== '—' ? linkedAct.time : '';
+            const planNotesVal = linkedAct ? (linkedAct.notes || item.notes || '') : (item.notes || '');
 
             const catNames = [...new Set((trip.categories || []).map(c => c.name).concat(Object.keys(CATEGORY_META)))];
             const catOpts = catNames.map(name => {
@@ -2821,11 +3222,28 @@
                         <div class="tm-field full"><label>Notas</label>
                             <input class="tm-input" id="di-notes" value="${TripManager.esc(item.notes || '')}" placeholder="Localizador, condiciones de cancelación...">
                         </div>
-                        <div class="tm-field full" style="background:rgba(37,99,235,.06);border:1px solid rgba(37,99,235,.2);padding:10px 12px;border-radius:8px;">
-                            <label style="display:flex;align-items:center;gap:8px;cursor:pointer;text-transform:none;font-size:12.5px;color:var(--tm-text);">
+
+                        <div class="tm-field full" style="background:rgba(37,99,235,.06);border:1px solid rgba(37,99,235,.22);padding:11px 12px;border-radius:10px;">
+                            <label style="display:flex;align-items:center;gap:8px;cursor:pointer;text-transform:none;font-size:13px;color:var(--tm-primary);margin-bottom:0;">
                                 <input type="checkbox" id="di-include-plan" ${item.activityId ? 'checked' : ''}>
-                                🎯 Incluir también en Planificación Diaria (desmárcalo para hotel, avión o gastos sin horario)
+                                🎯 Incluir también en Planificación Diaria (configurar horario y detalles de actividad)
                             </label>
+
+                            <div id="di-plan-fields" style="display:${item.activityId ? 'grid' : 'none'};grid-template-columns:1fr 1fr;gap:10px;margin-top:11px;padding-top:10px;border-top:1px dashed rgba(37,99,235,.25);">
+                                <div class="tm-field"><label>Horario de la actividad</label>
+                                    <input class="tm-input" id="di-plan-time" type="time" value="${TripManager.esc(planTimeVal)}">
+                                    <div class="tm-time-chips">
+                                        <button type="button" class="tm-btn tm-btn-ghost tm-btn-xs" data-set-time="09:30">09:30</button>
+                                        <button type="button" class="tm-btn tm-btn-ghost tm-btn-xs" data-set-time="13:30">13:30</button>
+                                        <button type="button" class="tm-btn tm-btn-ghost tm-btn-xs" data-set-time="17:00">17:00</button>
+                                        <button type="button" class="tm-btn tm-btn-ghost tm-btn-xs" data-set-time="21:00">21:00</button>
+                                        <button type="button" class="tm-btn tm-btn-ghost tm-btn-xs" data-set-time="">Sin hora</button>
+                                    </div>
+                                </div>
+                                <div class="tm-field"><label>Notas en Planificación Diaria</label>
+                                    <textarea class="tm-input" id="di-plan-notes" rows="2" placeholder="Detalles visibles en la tarjeta de planificación...">${TripManager.esc(planNotesVal)}</textarea>
+                                </div>
+                            </div>
                         </div>
                     </div>
                     <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:15px;">
@@ -2833,15 +3251,33 @@
                         <button type="button" class="tm-btn tm-btn-ghost" data-action="close-modal">Cancelar</button>
                         <button type="submit" class="tm-btn tm-btn-primary">💾 Guardar cambios</button>
                     </div>
-                </form>`
+                </form>`,
+                true
             );
 
             const form = this.mount.querySelector('#tm-daily-item-form');
             const statusSel = form.querySelector('#di-status');
             const budInput = form.querySelector('#di-budgeted');
             const realInput = form.querySelector('#di-real');
+            const includeChk = form.querySelector('#di-include-plan');
+            const planFieldsBox = form.querySelector('#di-plan-fields');
+            const planTimeInput = form.querySelector('#di-plan-time');
+            const planNotesInput = form.querySelector('#di-plan-notes');
+            const generalNotesInput = form.querySelector('#di-notes');
 
-            // Si el usuario selecciona "Pagado" y el real estaba en 0, igualarlo automáticamente al presupuestado
+            includeChk.addEventListener('change', () => {
+                planFieldsBox.style.display = includeChk.checked ? 'grid' : 'none';
+                if (includeChk.checked && !planNotesInput.value.trim() && generalNotesInput.value.trim()) {
+                    planNotesInput.value = generalNotesInput.value.trim();
+                }
+            });
+
+            form.querySelectorAll('[data-set-time]').forEach(btn => {
+                btn.addEventListener('click', () => {
+                    planTimeInput.value = btn.dataset.setTime;
+                });
+            });
+
             statusSel.addEventListener('change', () => {
                 if (statusSel.value === 'pagado') {
                     const b = parseFloat(budInput.value) || 0;
@@ -2857,9 +3293,9 @@
                         trip.activities = (trip.activities || []).filter(a => a.id !== removed.activityId);
                     }
                     this._syncTripToBridge(trip);
-                    this._schedulePersist();
+                    this._persist();
                     this.closeModal();
-                    this._render_detail();
+                    this._render_detail(true);
                     this._toast('Concepto eliminado');
                 });
             }
@@ -2874,8 +3310,10 @@
                 if (status === 'pagado' && real === 0 && budgeted > 0) real = budgeted;
                 const dueDate = form.querySelector('#di-due').value || '';
                 const notifyDaysBefore = parseInt(form.querySelector('#di-notify').value, 10) || 0;
-                const notes = form.querySelector('#di-notes').value.trim();
-                const includePlan = form.querySelector('#di-include-plan').checked;
+                const notes = generalNotesInput.value.trim();
+                const includePlan = includeChk.checked;
+                const chosenTime = planTimeInput.value.trim() || '—';
+                const chosenPlanNotes = planNotesInput.value.trim() || notes;
 
                 let activityId = item.activityId || null;
                 if (includePlan) {
@@ -2884,27 +3322,27 @@
                         if (act) {
                             act.category = category;
                             act.title = description;
+                            act.time = chosenTime;
                             act.cost = budgeted;
-                            act.notes = notes;
+                            act.notes = chosenPlanNotes;
                             act.paid = status === 'pagado';
                         } else {
                             activityId = TripManager.uid('act');
                             trip.activities.push({
                                 id: activityId, day: day.date, category, title: description,
-                                time: '—', location: '', cost: budgeted, payer: this._getProfiles()[0] || 'Nena',
-                                notes, paid: status === 'pagado'
+                                time: chosenTime, location: '', cost: budgeted, payer: this._getProfiles()[0] || 'Nena',
+                                notes: chosenPlanNotes, paid: status === 'pagado'
                             });
                         }
                     } else {
                         activityId = TripManager.uid('act');
                         trip.activities.push({
                             id: activityId, day: day.date, category, title: description,
-                            time: '—', location: '', cost: budgeted, payer: this._getProfiles()[0] || 'Nena',
-                            notes, paid: status === 'pagado'
+                            time: chosenTime, location: '', cost: budgeted, payer: this._getProfiles()[0] || 'Nena',
+                            notes: chosenPlanNotes, paid: status === 'pagado'
                         });
                     }
                 } else if (activityId) {
-                    // Se desmarcó incluir en planificación diaria
                     trip.activities = (trip.activities || []).filter(a => a.id !== activityId);
                     activityId = null;
                 }
@@ -2914,7 +3352,7 @@
                     activityId,
                     category,
                     description,
-                    time: isEdit ? (item.time || '—') : '—',
+                    time: includePlan ? chosenTime : '—',
                     budgeted,
                     real,
                     status,
@@ -2928,14 +3366,14 @@
 
                 this._sortDayItemsLikePlanning(trip, day);
                 this._syncTripToBridge(trip);
-                this._schedulePersist();
+                this._persist();
                 this.closeModal();
-                this._render_detail();
+                this._render_detail(true);
                 this._toast(isEdit ? 'Concepto actualizado' : 'Gasto añadido al presupuesto');
             });
         }
 
-        /* --- Modal de Actividad en Planificación Diaria (con ajustes financieros integrados) --- */
+        /* --- Modal de Actividad en Planificación Diaria (con selector de hora sencillo + ajustes financieros) --- */
         _openActivityFormModal(trip, dayIso, activityId) {
             this._ensureDays(trip);
             const existing = activityId ? (trip.activities || []).find(a => a.id === activityId) : null;
@@ -2947,7 +3385,6 @@
                 return `<option value="${TripManager.esc(name)}" ${currentCat === name ? 'selected' : ''}>${st.icon} ${TripManager.esc(name)}</option>`;
             }).join('');
 
-            // Buscar si ya tiene un ítem vinculado en Presupuesto Diario
             let linkedBudget = null;
             if (isEdit) {
                 for (const d of (trip.days || [])) {
@@ -2971,6 +3408,8 @@
                 { val: 60, label: '2 meses antes (60 días)' }
             ];
 
+            const currentTime = existing && existing.time && existing.time !== '—' ? existing.time : '';
+
             this.openModal(
                 isEdit ? '✏️ Editar actividad y ajustes' : '➕ Nueva actividad en planificación',
                 TripManager.cap(TripManager.longDate(dayIso)),
@@ -2979,9 +3418,15 @@
                         <div class="tm-field"><label>Categoría *</label>
                             <select class="tm-input" id="ac-cat">${catOpts}</select></div>
                         <div class="tm-field"><label>Horario (opcional)</label>
-                            <input class="tm-input" id="ac-time"
-                                   value="${existing && existing.time !== '—' ? TripManager.esc(existing.time || '') : ''}"
-                                   placeholder="Ej. 10:00"></div>
+                            <input class="tm-input" id="ac-time" type="time" value="${TripManager.esc(currentTime)}">
+                            <div class="tm-time-chips">
+                                <button type="button" class="tm-btn tm-btn-ghost tm-btn-xs" data-ac-time="09:30">09:30</button>
+                                <button type="button" class="tm-btn tm-btn-ghost tm-btn-xs" data-ac-time="13:30">13:30</button>
+                                <button type="button" class="tm-btn tm-btn-ghost tm-btn-xs" data-ac-time="17:00">17:00</button>
+                                <button type="button" class="tm-btn tm-btn-ghost tm-btn-xs" data-ac-time="21:00">21:00</button>
+                                <button type="button" class="tm-btn tm-btn-ghost tm-btn-xs" data-ac-time="">Sin hora</button>
+                            </div>
+                        </div>
                         <div class="tm-field full"><label>Descripción / Actividad *</label>
                             <input class="tm-input" id="ac-title" required
                                    value="${existing ? TripManager.esc(existing.title) : ''}"
@@ -3035,6 +3480,13 @@
             const statusSel = form.querySelector('#ac-status');
             const costInp = form.querySelector('#ac-cost');
             const realInp = form.querySelector('#ac-real');
+            const timeInp = form.querySelector('#ac-time');
+
+            form.querySelectorAll('[data-ac-time]').forEach(btn => {
+                btn.addEventListener('click', () => {
+                    timeInp.value = btn.dataset.acTime;
+                });
+            });
 
             linkChk.addEventListener('change', () => {
                 budgetBox.style.display = linkChk.checked ? 'grid' : 'none';
@@ -3054,9 +3506,9 @@
                     trip.activities = (trip.activities || []).filter(a => a.id !== activityId);
                     this._removeActivityFromDailyBudget(trip, activityId);
                     this._syncTripToBridge(trip);
-                    this._schedulePersist();
+                    this._persist();
                     this.closeModal();
-                    this._render_detail();
+                    this._render_detail(true);
                     this._toast('Actividad eliminada de planificación y presupuesto');
                 });
             }
@@ -3076,7 +3528,7 @@
                     day: dayIso,
                     category: form.querySelector('#ac-cat').value,
                     title,
-                    time: form.querySelector('#ac-time').value.trim() || '—',
+                    time: timeInp.value.trim() || '—',
                     location: existing ? (existing.location || '') : '',
                     cost,
                     payer: existing ? existing.payer : (this._getProfiles()[0] || 'Nena'),
@@ -3103,20 +3555,23 @@
                 });
 
                 this._syncTripToBridge(trip);
-                this._schedulePersist();
+                this._persist();
                 this.closeModal();
-                this._render_detail();
+                this._render_detail(true);
                 this._toast(isEdit ? 'Actividad y ajustes actualizados' : 'Actividad añadida');
             });
         }
 
         /* --- Modales de Pagadores / Fuentes en Ahorro y Financiación --- */
         _openPayerSourceModal(trip, sourceId = null) {
+            this._ensureDays(trip);
             const existing = sourceId ? (trip.fundingSources || []).find(s => s.id === sourceId) : null;
             const isEdit = !!existing;
             const icons = ['👩', '👨', '🏦', '🛒', '💳', '💶', '🎁', '✈️'];
+            const profiles = this._getProfiles();
+
             this.openModal(
-                isEdit ? '✏️ Editar pagador / fuente' : '➕ Nueva fuente / pagador',
+                isEdit ? '✏️ Editar pagador / fuente' : '➕ Nuevo pagador / fuente',
                 TripManager.esc(trip.name),
                 `<form id="tm-payer-source-form">
                     <div class="tm-form-grid">
@@ -3127,7 +3582,12 @@
                             <input class="tm-input" id="ps-budgeted" type="number" min="0" step="10" value="${existing ? (existing.budgeted || 0) : 0}">
                         </div>
                         <div class="tm-field full"><label>Nombre del pagador o cuenta *</label>
-                            <input class="tm-input" id="ps-name" required value="${existing ? TripManager.esc(existing.name) : ''}" placeholder="Ej. Nena, Bombón, Ahorro Viajes, Groceries...">
+                            <input class="tm-input" id="ps-name" required value="${existing ? TripManager.esc(existing.name) : ''}" placeholder="Ej. ${TripManager.esc(profiles[0] || 'Nena')}, ${TripManager.esc(profiles[1] || 'Bombón')}, Ahorro Viajes, Groceries...">
+                            <div class="tm-time-chips">
+                                ${profiles.map(p => `<button type="button" class="tm-btn tm-btn-ghost tm-btn-xs" data-ps-suggest="${TripManager.esc(p)}">${TripManager.esc(p)}</button>`).join('')}
+                                <button type="button" class="tm-btn tm-btn-ghost tm-btn-xs" data-ps-suggest="Fondo Ahorro Viajes">Fondo Ahorro Viajes</button>
+                                <button type="button" class="tm-btn tm-btn-ghost tm-btn-xs" data-ps-suggest="Cuenta Común">Cuenta Común</button>
+                            </div>
                         </div>
                     </div>
                     <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:15px;">
@@ -3139,10 +3599,17 @@
             );
 
             const form = this.mount.querySelector('#tm-payer-source-form');
+            const nameInp = form.querySelector('#ps-name');
+            form.querySelectorAll('[data-ps-suggest]').forEach(btn => {
+                btn.addEventListener('click', () => {
+                    nameInp.value = btn.dataset.psSuggest;
+                });
+            });
+
             if (isEdit) {
                 form.querySelector('#ps-del').addEventListener('click', () => {
                     trip.fundingSources = (trip.fundingSources || []).filter(s => s.id !== sourceId);
-                    this._schedulePersist();
+                    this._persist();
                     this.closeModal();
                     this._render_detail();
                     this._toast('Fuente eliminada');
@@ -3151,7 +3618,7 @@
 
             form.addEventListener('submit', (e) => {
                 e.preventDefault();
-                const name = form.querySelector('#ps-name').value.trim();
+                const name = nameInp.value.trim();
                 if (!name) return;
                 const icon = form.querySelector('#ps-icon').value;
                 const budgeted = Math.max(parseFloat(form.querySelector('#ps-budgeted').value) || 0, 0);
@@ -3165,7 +3632,7 @@
                     trip.fundingSources.push(ns);
                     this.state.openPayers[ns.id] = true;
                 }
-                this._schedulePersist();
+                this._persist();
                 this.closeModal();
                 this._render_detail();
                 this._toast(isEdit ? 'Pagador actualizado' : 'Pagador añadido');
@@ -3173,6 +3640,7 @@
         }
 
         _openPayerMovementModal(trip, sourceId) {
+            this._ensureDays(trip);
             const src = (trip.fundingSources || []).find(s => s.id === sourceId);
             if (!src) return;
             this.openModal(
@@ -3221,7 +3689,7 @@
                     paid
                 });
                 this.state.openPayers[src.id] = true;
-                this._schedulePersist();
+                this._persist();
                 this.closeModal();
                 this._render_detail();
                 this._toast(paid ? 'Pago registrado' : 'Previsión de pago añadida');
@@ -3308,7 +3776,7 @@
                 detailInput.value = '';
                 submitBtn.textContent = '＋ Añadir';
                 tbody.innerHTML = renderTableRows();
-                this._schedulePersist();
+                this._persist();
             });
 
             tbody.addEventListener('click', (e) => {
@@ -3317,7 +3785,7 @@
                     const idx = parseInt(delBtn.dataset.tipDel, 10);
                     trip.planningTips.splice(idx, 1);
                     tbody.innerHTML = renderTableRows();
-                    this._schedulePersist();
+                    this._persist();
                     return;
                 }
                 const editBtn = e.target.closest('[data-tip-edit]');
@@ -3336,7 +3804,7 @@
 
             modalInner.querySelector('#tm-save-notes-close').addEventListener('click', () => {
                 trip.planningNotes = modalInner.querySelector('#tm-free-notes').value;
-                this._schedulePersist();
+                this._persist();
                 this.closeModal();
                 this._render_detail();
                 this._toast('Notas y consejos guardados');
@@ -3394,7 +3862,7 @@
                         notes,
                         addedAt: this.today
                     });
-                    this._schedulePersist();
+                    this._persist();
                     this.closeModal();
                     this._render_detail();
                     this._toast('Documento guardado en el viaje');
@@ -3473,7 +3941,7 @@
                     });
                     this.state.openCategories[trip.id + '|' + cat.id] = true;
                     this._syncTripToBridge(trip);
-                    this._schedulePersist();
+                    this._persist();
                     this.closeModal();
                     this._render_detail();
                     this._toast(`«${subcategory}» añadido a ${cat.name}`);
@@ -3510,7 +3978,7 @@
                 const newCat = { id: TripManager.uid('cat'), name, icon, items: [] };
                 trip.categories.push(newCat);
                 this.state.openCategories[trip.id + '|' + newCat.id] = true;
-                this._schedulePersist();
+                this._persist();
                 this.closeModal();
                 this._render_detail();
                 this._toast(`Categoría «${name}» creada`);
@@ -3606,7 +4074,7 @@
             }
 
             this._syncTripToBridge(found.trip);
-            this._schedulePersist();
+            this._persist();
 
             this.closeModal();
             this.render();
@@ -3676,7 +4144,7 @@
             trip.notes = form.elements['et-notes'].value;
 
             this._syncTripToBridge(trip);
-            this._schedulePersist();
+            this._persist();
 
             this.closeModal();
             this.render();
@@ -3693,7 +4161,7 @@
                 if (window.App && typeof App.syncTripCommitments === 'function') {
                     try { App.syncTripCommitments(trip.id, []); } catch (e) {}
                 }
-                this._schedulePersist();
+                this._persist();
                 this.closeTripDetail();
                 this._toast(`Viaje «${trip.name}» eliminado`);
             };
@@ -3776,7 +4244,7 @@
 
             this.data.trips.push(newTrip);
             this._syncTripToBridge(newTrip);
-            this._schedulePersist();
+            this._persist();
 
             this.closeModal();
             this.render();
@@ -3824,7 +4292,7 @@
                             payer: f.elements['nc-payer'].value,
                             note: f.elements['nc-note'].value.trim() || 'Aportación'
                         });
-                        this._schedulePersist();
+                        this._persist();
                     }
 
                     this.closeModal();
@@ -3841,7 +4309,7 @@
             const track = this.mount.querySelector('#tm-track-' + kind);
             if (!track) return;
             const card = track.querySelector('.tm-day-card');
-            const step = card ? card.offsetWidth + 14 : 375;
+            const step = card ? card.offsetWidth + 14 : 385;
             track.scrollTo({
                 left: Math.max(0, Math.min(track.scrollLeft + dir * step, track.scrollWidth - track.clientWidth)),
                 behavior: 'smooth'
@@ -3849,16 +4317,13 @@
         }
 
         _onClick(e) {
-            // Cerrar mini-dial si se pincha fuera del input y fuera del dial
             if (this._activeDial && !e.target.closest('.tm-num-dial') && !e.target.matches('.tm-input-xs')) {
                 this._closeNumberDial();
             }
 
-            // Si se pincha en una casilla numérica de Presupuesto Diario, seleccionar texto y abrir el mini-dial rápido
             if (e.target.matches('.tm-input-xs') && (e.target.dataset.action === 'day-budgeted' || e.target.dataset.action === 'day-real')) {
                 const trip = this.selectedTrip;
                 if (trip) {
-                    e.target.select();
                     const field = e.target.dataset.action === 'day-budgeted' ? 'budgeted' : 'real';
                     this._openNumberDial(e.target, trip, +e.target.dataset.day, +e.target.dataset.item, field);
                 }
@@ -3878,6 +4343,9 @@
                     break;
                 case 'open-trip-budget':
                     this.openTripDetail(el.dataset.trip, 'diario');
+                    break;
+                case 'open-trip-savings':
+                    this.openTripDetail(el.dataset.trip, 'ahorro');
                     break;
                 case 'back-btn':
                 case 'exit-trip':
@@ -3899,18 +4367,18 @@
                 }
                 case 'set-daily-scope': {
                     this.state.dailyScope = el.dataset.scope || 'day';
-                    this._render_detail();
+                    this._render_detail(true);
                     break;
                 }
                 case 'toggle-daily-cat-filter': {
                     const cname = el.dataset.catName;
                     this.state.dailyCatFilter = (this.state.dailyCatFilter === cname) ? '' : cname;
-                    this._render_detail();
+                    this._render_detail(true);
                     break;
                 }
                 case 'clear-daily-cat-filter': {
                     this.state.dailyCatFilter = '';
-                    this._render_detail();
+                    this._render_detail(true);
                     break;
                 }
                 case 'cycle-daily-status': {
@@ -3920,14 +4388,15 @@
                     const item = day && day.items[+el.dataset.item];
                     if (!item) break;
                     const order = ['no_reservado', 'reservado', 'pagado'];
-                    const nextIdx = (order.indexOf(item.status || 'no_reservado') + 1) % order.length;
+                    const currentStatus = order.includes(item.status) ? item.status : 'no_reservado';
+                    const nextIdx = (order.indexOf(currentStatus) + 1) % order.length;
                     item.status = order[nextIdx];
                     if (item.status === 'pagado' && (item.real || 0) === 0 && (item.budgeted || 0) > 0) {
                         item.real = item.budgeted;
                     }
                     this._syncTripToBridge(trip);
-                    this._schedulePersist();
-                    this._render_detail();
+                    this._persist();
+                    this._render_detail(true);
                     const stMeta = ITEM_STATUS_META[item.status];
                     this._toast(`«${item.description || item.category}»: ${stMeta.label}`);
                     break;
@@ -3968,7 +4437,7 @@
                     if (idx >= 0) {
                         cat.items.splice(idx, 1);
                         this._syncTripToBridge(trip);
-                        this._schedulePersist();
+                        this._persist();
                         this._render_detail();
                         this._toast('Concepto eliminado');
                     }
@@ -4006,7 +4475,7 @@
                     const trip = this.selectedTrip;
                     if (!trip || !Array.isArray(trip.documents)) break;
                     trip.documents = trip.documents.filter(d => d.id !== el.dataset.doc);
-                    this._schedulePersist();
+                    this._persist();
                     this._render_detail();
                     this._toast('Documento eliminado');
                     break;
@@ -4026,6 +4495,12 @@
                     const sid = el.dataset.source;
                     this.state.openPayers[sid] = !this.state.openPayers[sid];
                     el.closest('.tm-payer-card').classList.toggle('open', this.state.openPayers[sid]);
+                    break;
+                }
+                case 'toggle-global-payer': {
+                    const gpkey = el.dataset.gpkey;
+                    this.state.openGlobalPayers[gpkey] = !this.state.openGlobalPayers[gpkey];
+                    el.closest('.tm-payer-card').classList.toggle('open', this.state.openGlobalPayers[gpkey]);
                     break;
                 }
                 case 'add-payer-source': {
@@ -4050,7 +4525,7 @@
                     const mov = src && (src.movements || []).find(m => m.id === el.dataset.mov);
                     if (mov) {
                         mov.paid = !mov.paid;
-                        this._schedulePersist();
+                        this._persist();
                         this._render_detail();
                         this._toast(mov.paid ? 'Marcado como pagado' : 'Marcado como previsto pendiente');
                     }
@@ -4062,7 +4537,7 @@
                     const src = (trip.fundingSources || []).find(s => s.id === el.dataset.source);
                     if (src && Array.isArray(src.movements)) {
                         src.movements = src.movements.filter(m => m.id !== el.dataset.mov);
-                        this._schedulePersist();
+                        this._persist();
                         this._render_detail();
                         this._toast('Movimiento eliminado');
                     }
@@ -4089,8 +4564,8 @@
                             if (linkedAct) linkedAct.cost = 0;
                         }
                         this._syncTripToBridge(trip);
-                        this._schedulePersist();
-                        this._render_detail();
+                        this._persist();
+                        this._render_detail(true);
                     }
                     break;
                 }
@@ -4110,45 +4585,12 @@
 
             const trip = this.selectedTrip;
             if (!trip) return;
-            const day = trip.days[+el.dataset.day];
-            const item = day && day.items[+el.dataset.item];
-            if (!item) return;
-
-            const val = Math.max(parseFloat(el.value) || 0, 0);
-            if (el.dataset.action === 'day-budgeted') {
-                item.budgeted = val;
-                if (item.activityId) {
-                    const linkedAct = (trip.activities || []).find(a => a.id === item.activityId);
-                    if (linkedAct) linkedAct.cost = val;
-                }
-            } else {
-                item.real = val;
+            const field = el.dataset.action === 'day-budgeted' ? 'budgeted' : 'real';
+            const saved = this._applyDailyNumericValue(trip, +el.dataset.day, +el.dataset.item, field, el.value, el);
+            if (this._activeDial) {
+                const dInp = this._activeDial.querySelector('#dial-direct-val');
+                if (dInp && document.activeElement !== dInp) dInp.value = saved;
             }
-
-            // Actualizar KPIs de la tarjeta del día sin perder el foco
-            const card = el.closest('.tm-day-card');
-            if (card) {
-                const b = day.items.reduce((s, i) => s + (i.budgeted || 0), 0);
-                const r = day.items.reduce((s, i) => s + (i.real || 0), 0);
-                const rem = b - r;
-                const pills = card.querySelectorAll('.tm-day-pill');
-                if (pills.length === 3) {
-                    pills[0].querySelector('strong').textContent = TripManager.fmt(b);
-                    pills[1].querySelector('strong').textContent = TripManager.fmt(r);
-                    pills[2].querySelector('strong').textContent = TripManager.fmt(rem);
-                    pills[2].className = 'tm-day-pill ' + (rem >= 0 ? 'pos' : 'neg');
-                }
-                const line = el.closest('.tm-dline');
-                if (line) {
-                    const isOver = (item.real || 0) > (item.budgeted || 0) && (item.real || 0) > 0;
-                    line.classList.toggle('over', isOver);
-                    const realInput = line.querySelector('[data-action="day-real"]');
-                    if (realInput) realInput.classList.toggle('neg', isOver);
-                }
-            }
-
-            this._syncTripToBridge(trip);
-            this._schedulePersist();
         }
 
         _onChange(e) {
