@@ -1,35 +1,31 @@
 /* =============================================================================
-   VIAJES.JS · v3.0 — Módulo de Planificación y Finanzas de Viajes
+   VIAJES.JS · v4.0 — Módulo de Planificación y Finanzas de Viajes
    -----------------------------------------------------------------------------
    Mejoras implementadas:
-     1. Navegación: Al pulsar "Viajes" en el menú lateral izquierdo siempre
-        regresa a la pantalla principal de viajes (Resumen).
-     2. Reestructuración de detalle de viaje:
-        · Pestañas (tabs) situadas arriba del todo.
-        · "Configuración y categorías": contiene la ficha completa del viaje
-          (foto, fechas, cuenta atrás, duración, viajeros, edición y borrado)
-          y las categorías presupuestadas SIN duplicar y SIN "Reglas y avisos".
-        · Resto de pestañas: muestran únicamente el minicalendario interactivo.
-     3. Minicalendario interactivo y detección automática de viaje en curso:
-        · Pinchar en un día del calendario lo marca y desplaza automáticamente
-          hasta ese día tanto en Presupuesto Diario como en Planificación Diaria.
-        · Si el usuario está actualmente de viaje (hoy entre salida y regreso),
-          se marca el día actual en color destacado y se posiciona en él por defecto.
-     4. Conexión Planificación Diaria <-> Presupuesto Diario:
-        · Planificación Diaria muestra solo categoría, descripción, horario y
-          notas adicionales (sin precios ni estado pendiente/pagado).
-        · Al añadir/editar/eliminar una actividad con coste en Planificación
-          Diaria, se sincroniza automáticamente con Presupuesto Diario.
-        · En Presupuesto Diario se pueden añadir gastos independientes (ej. hotel,
-          avión) con opción explícita de incluirlos o no en Planificación Diaria.
-        · Presupuesto Diario muestra Presupuestado, Real y Queda por día, más
-          un panel derecho de Resumen por Categorías filtrable por día.
-     5. Sección de Notas y Consejos en Planificación Diaria (modal editable con
-        tabla estructurada de consejos + notas libres del viaje).
-     6. Nueva pestaña "Documentos" dentro de cada viaje (preparada para futura
-        integración con Google Drive).
-     7. Mejora en "Ahorro y financiación" con cálculo de ritmo de ahorro
-        necesario hasta la salida y lectura resiliente del fondo de ahorro.
+     1. Configuración y categorías compacta (sin scroll excesivo):
+        · Diseño en 2 columnas: izquierda con foto encuadrada y nítida, datos
+          del viaje y minicalendario; derecha con las categorías presupuestadas.
+     2. Orden y conexión total entre Planificación Diaria y Presupuesto Diario:
+        · Planificación Diaria situada a la izquierda de Presupuesto Diario.
+        · Ordenación cronológica sincronizada por fecha y hora entre ambas.
+        · Tic de vinculación en ambas direcciones (Planificación <-> Presupuesto).
+        · Modal unificado de concepto financiero accesible tanto pinchando en el
+          concepto en Presupuesto Diario como desde la actividad en Planificación
+          Diaria (sin cambiar de pestaña).
+     3. Estados de reserva/pago, fechas límite y notificaciones globales:
+        · Tic rápido a la izquierda de cada concepto en Presupuesto Diario.
+        · 3 estados: No reservado, Reservado (pendiente de pago) y Pagado (que
+          actualiza automáticamente el importe real).
+        · Fecha límite y antelación de notificación (ej. 1 mes antes) conectadas
+          con las alertas de la pantalla principal de Viajes y el Calendario.
+     4. Mini-dial numérico rápido al pinchar en las casillas de Presupuesto/Real:
+        · Permite ajustar importes al instante (+1, +5, +10, +50, -1, -5, -10,
+          = Presup., 0) o escribir directamente sin dificultad.
+     5. Rediseño de Ahorro y Financiación dentro de cada viaje:
+        · KPIs superiores compactos con barrita de porcentaje integrada.
+        · Tarjetas desplegables por pagador/fuente (Nena, Bombón, Fondo Viajes,
+          Cuenta Común...) con presupuestado, pagado, pendiente y listado de
+          movimientos realizados y previstos con fecha.
    ============================================================================= */
 (function () {
     'use strict';
@@ -46,7 +42,7 @@
     };
 
     /* =========================================================================
-       2. CATÁLOGO DE CATEGORÍAS ESTÁNDAR CON ICONOS Y COLORES
+       2. CATÁLOGO DE CATEGORÍAS Y ESTADOS
        ========================================================================= */
     const CATEGORY_META = {
         'Avión':       { icon: '✈️', color: '#0ea5e9' },
@@ -57,6 +53,12 @@
         'Compras':     { icon: '🛍️', color: '#ec4899' },
         'Seguro':      { icon: '🛡️', color: '#06b6d4' },
         'Otros':       { icon: '📦', color: '#64748b' }
+    };
+
+    const ITEM_STATUS_META = {
+        no_reservado: { label: 'No reservado', icon: '⬜', short: 'Sin reservar', cls: 'st-none' },
+        reservado:    { label: 'Reservado (pendiente pago)', icon: '🔖', short: 'Reservado', cls: 'st-res' },
+        pagado:       { label: 'Pagado', icon: '✅', short: 'Pagado', cls: 'st-paid' }
     };
 
     /* =========================================================================
@@ -90,9 +92,8 @@
             gap: 12px;
             align-items: center;
             justify-content: space-between;
-            margin-bottom: 12px;
+            margin-bottom: 10px;
         }
-        .tm-header-compact { margin-bottom: 10px; }
         .tm-header-trip-title {
             display: flex;
             align-items: center;
@@ -113,7 +114,7 @@
             font-family: inherit;
         }
         .tm-btn {
-            padding: 9px 14px;
+            padding: 8px 14px;
             border-radius: var(--tm-radius);
             border: 1px solid transparent;
             font-size: 13px;
@@ -130,14 +131,14 @@
         .tm-btn-primary:hover:not(:disabled) { opacity: .92; transform: translateY(-1px); }
         .tm-btn-ghost { background: transparent; color: var(--tm-text-secondary); border-color: var(--tm-border); }
         .tm-btn-ghost:hover:not(:disabled) { color: var(--tm-text); border-color: var(--tm-text-muted); background: rgba(148,163,184,.08); }
-        .tm-btn-sm { padding: 6px 11px; font-size: 12px; }
+        .tm-btn-sm { padding: 5px 10px; font-size: 12px; }
 
         /* Tabs principales */
         .tm-tabs {
             display: flex;
             gap: 4px;
             border-bottom: 1px solid var(--tm-border);
-            margin-bottom: 22px;
+            margin-bottom: 20px;
             overflow-x: auto;
             scrollbar-width: thin;
         }
@@ -168,8 +169,8 @@
             background: var(--tm-bg-card);
             border: 1px solid var(--tm-border);
             border-radius: 14px;
-            padding: 6px;
-            margin-bottom: 16px;
+            padding: 5px;
+            margin-bottom: 14px;
             overflow-x: auto;
             scrollbar-width: none;
             box-shadow: var(--shadow-sm, 0 1px 2px rgba(0,0,0,.04));
@@ -181,7 +182,7 @@
             color: var(--tm-text-secondary);
             font-size: 13px;
             font-weight: 600;
-            padding: 9px 15px;
+            padding: 8px 14px;
             border-radius: 10px;
             cursor: pointer;
             font-family: inherit;
@@ -198,18 +199,18 @@
             box-shadow: 0 2px 8px color-mix(in srgb, var(--tm-primary) 30%, transparent);
         }
 
-        .tm-view { display: none; animation: tmFade .22s ease; }
+        .tm-view { display: none; animation: tmFade .2s ease; }
         .tm-view.active { display: block; }
-        @keyframes tmFade { from { opacity: 0; transform: translateY(5px); } to { opacity: 1; transform: none; } }
+        @keyframes tmFade { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
 
         /* Badges */
         .tm-badge {
             display: inline-flex;
             align-items: center;
             gap: 5px;
-            padding: 3px 10px;
+            padding: 3px 9px;
             border-radius: 999px;
-            font-size: 11px;
+            font-size: 10.5px;
             font-weight: 700;
             letter-spacing: .3px;
             text-transform: uppercase;
@@ -219,6 +220,7 @@
         .tm-badge-realizado { background: rgba(100,116,139,.15); color: #64748b; }
         .tm-badge-pagado    { background: rgba(16,185,129,.15); color: #047857; }
         .tm-badge-pendiente { background: rgba(239,68,68,.14);  color: #b91c1c; }
+        .tm-badge-reservado { background: rgba(245,158,11,.16); color: #b45309; }
 
         /* Grid tarjetas resumen */
         .tm-trips-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(330px, 1fr)); gap: 18px; }
@@ -234,7 +236,7 @@
         }
         .tm-trip-card:hover { transform: translateY(-4px); box-shadow: var(--tm-shadow); }
         .tm-trip-img { position: relative; height: 150px; background: linear-gradient(135deg,#1e3a8a,#7c3aed); }
-        .tm-trip-img img { width: 100%; height: 100%; object-fit: cover; display: block; }
+        .tm-trip-img img { width: 100%; height: 100%; object-fit: cover; object-position: center; display: block; }
         .tm-trip-img .tm-badge { position: absolute; top: 10px; right: 10px; box-shadow: 0 2px 6px rgba(0,0,0,.25); }
         .tm-trip-countdown {
             position: absolute;
@@ -255,37 +257,116 @@
         .tm-metric { background: rgba(148,163,184,.08); border: 1px solid var(--tm-border); border-radius: 8px; padding: 8px; }
         .tm-metric small { display: block; font-size: 10px; color: var(--tm-text-muted); text-transform: uppercase; letter-spacing: .4px; }
         .tm-metric strong { font-size: 13.5px; }
-        .tm-progress-track { height: 8px; border-radius: 999px; background: rgba(148,163,184,.25); overflow: hidden; }
+        .tm-progress-track { height: 7px; border-radius: 999px; background: rgba(148,163,184,.25); overflow: hidden; }
         .tm-progress-fill { height: 100%; border-radius: 999px; background: linear-gradient(90deg, var(--tm-primary), #7c3aed); transition: width .4s ease; }
         .tm-progress-fill.warn { background: linear-gradient(90deg, var(--tm-warning), var(--tm-danger)); }
+        .tm-progress-fill.ok { background: linear-gradient(90deg, var(--tm-success), #34d399); }
         .tm-progress-label { display: flex; justify-content: space-between; font-size: 11.5px; color: var(--tm-text-secondary); margin-top: 5px; }
 
         /* Alertas y dashboard resumen */
-        .tm-alerts { margin-top: 22px; display: flex; flex-direction: column; gap: 10px; }
-        .tm-alert { display: flex; gap: 12px; align-items: flex-start; padding: 13px 16px; border-radius: var(--tm-radius); border: 1px solid var(--tm-border); background: var(--tm-bg-card); }
-        .tm-alert-icon { font-size: 18px; line-height: 1.2; }
-        .tm-alert strong { display: block; font-size: 13.5px; margin-bottom: 2px; }
-        .tm-alert span { font-size: 12.5px; color: var(--tm-text-secondary); }
+        .tm-alerts { margin-top: 20px; display: flex; flex-direction: column; gap: 9px; }
+        .tm-alert {
+            display: flex; gap: 11px; align-items: flex-start;
+            padding: 11px 14px; border-radius: var(--tm-radius);
+            border: 1px solid var(--tm-border); background: var(--tm-bg-card);
+            cursor: pointer; transition: transform .12s ease;
+        }
+        .tm-alert:hover { transform: translateX(2px); }
+        .tm-alert-icon { font-size: 17px; line-height: 1.2; }
+        .tm-alert strong { display: block; font-size: 13px; margin-bottom: 2px; }
+        .tm-alert span { font-size: 12px; color: var(--tm-text-secondary); }
         .tm-alert-warning { border-left: 4px solid var(--tm-warning); }
         .tm-alert-danger  { border-left: 4px solid var(--tm-danger); }
-        .tm-alert-ok      { border-left: 4px solid var(--tm-success); }
+        .tm-alert-ok      { border-left: 4px solid var(--tm-success); cursor: default; }
         .tm-dash-row { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; margin-top: 22px; }
-        .tm-panel { background: var(--tm-bg-card); border: 1px solid var(--tm-border); border-radius: var(--tm-radius); padding: 18px; }
-        .tm-panel h3 { margin: 0 0 14px; font-size: 15px; display: flex; align-items: center; gap: 8px; }
+        .tm-panel { background: var(--tm-bg-card); border: 1px solid var(--tm-border); border-radius: var(--tm-radius); padding: 16px; }
+        .tm-panel h3 { margin: 0 0 12px; font-size: 15px; display: flex; align-items: center; gap: 8px; }
         .tm-chart-wrap { display: flex; gap: 18px; align-items: center; flex-wrap: wrap; }
         .tm-chart-legend { display: flex; flex-direction: column; gap: 8px; font-size: 12.5px; }
         .tm-legend-item { display: flex; align-items: center; gap: 8px; color: var(--tm-text-secondary); }
         .tm-legend-dot { width: 11px; height: 11px; border-radius: 3px; flex-shrink: 0; }
 
-        /* Acordeón de categorías (sin duplicados) */
-        .tm-accordion { display: flex; flex-direction: column; gap: 12px; }
-        .tm-acc-item { background: var(--tm-bg-card); border: 1px solid var(--tm-border); border-radius: var(--tm-radius); overflow: hidden; }
+        /* =========================================================
+           CONFIGURACIÓN Y CATEGORÍAS COMPACTA (2 Columnas)
+           ========================================================= */
+        .tm-config-grid {
+            display: grid;
+            grid-template-columns: minmax(310px, 390px) minmax(0, 1fr);
+            gap: 18px;
+            align-items: start;
+        }
+        .tm-config-left-card {
+            background: var(--tm-bg-card);
+            border: 1px solid var(--tm-border);
+            border-radius: 14px;
+            padding: 14px;
+            box-shadow: var(--shadow-sm, 0 1px 3px rgba(0,0,0,.05));
+        }
+        .tm-config-cover {
+            width: 100%;
+            height: 148px;
+            border-radius: 10px;
+            overflow: hidden;
+            background: linear-gradient(135deg, #1e3a8a, #7c3aed);
+            margin-bottom: 12px;
+            border: 1px solid var(--tm-border);
+        }
+        .tm-config-cover img {
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+            object-position: center;
+            display: block;
+        }
+        .tm-config-title {
+            font-size: 18px;
+            font-weight: 800;
+            margin: 4px 0 2px;
+            letter-spacing: -.2px;
+        }
+        .tm-config-sub {
+            font-size: 12.5px;
+            color: var(--tm-text-secondary);
+            margin-bottom: 10px;
+        }
+        .tm-config-meta-grid {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 7px 10px;
+            font-size: 12px;
+            color: var(--tm-text-secondary);
+            background: rgba(148,163,184,.07);
+            border: 1px solid var(--tm-border);
+            border-radius: 9px;
+            padding: 9px 10px;
+            margin-bottom: 10px;
+        }
+        .tm-config-notes {
+            font-size: 12px;
+            color: var(--tm-text-secondary);
+            background: rgba(148,163,184,.06);
+            border: 1px dashed var(--tm-border);
+            border-radius: 8px;
+            padding: 7px 10px;
+            margin-bottom: 10px;
+        }
+        .tm-config-right-panel {
+            background: var(--tm-bg-card);
+            border: 1px solid var(--tm-border);
+            border-radius: 14px;
+            padding: 14px 16px;
+            box-shadow: var(--shadow-sm, 0 1px 3px rgba(0,0,0,.05));
+        }
+
+        /* Acordeón compacto de categorías */
+        .tm-accordion { display: flex; flex-direction: column; gap: 8px; }
+        .tm-acc-item { background: var(--tm-bg-card); border: 1px solid var(--tm-border); border-radius: 10px; overflow: hidden; }
         .tm-acc-head {
             width: 100%;
             display: flex;
             align-items: center;
-            gap: 12px;
-            padding: 14px 16px;
+            gap: 10px;
+            padding: 10px 13px;
             background: none;
             border: none;
             cursor: pointer;
@@ -293,65 +374,30 @@
             font-family: inherit;
         }
         .tm-acc-head:hover { background: rgba(148,163,184,.07); }
-        .tm-acc-icon { font-size: 18px; }
-        .tm-acc-title { font-weight: 700; font-size: 14.5px; flex: 1; text-align: left; }
-        .tm-acc-sum { font-size: 13px; color: var(--tm-text-secondary); font-weight: 700; font-variant-numeric: tabular-nums; }
-        .tm-acc-chev { transition: transform .2s; color: var(--tm-text-muted); font-size: 12px; }
+        .tm-acc-icon { font-size: 16px; }
+        .tm-acc-title { font-weight: 700; font-size: 13.5px; flex: 1; text-align: left; }
+        .tm-acc-sum { font-size: 12.5px; color: var(--tm-text-secondary); font-weight: 700; font-variant-numeric: tabular-nums; }
+        .tm-acc-chev { transition: transform .2s; color: var(--tm-text-muted); font-size: 11px; }
         .tm-acc-item.open .tm-acc-chev { transform: rotate(90deg); }
-        .tm-acc-body { display: none; border-top: 1px solid var(--tm-border); padding: 8px 16px 14px; }
+        .tm-acc-body { display: none; border-top: 1px solid var(--tm-border); padding: 6px 13px 11px; }
         .tm-acc-item.open .tm-acc-body { display: block; }
-        .tm-subcat-row { display: flex; align-items: center; gap: 12px; padding: 11px 4px; border-bottom: 1px dashed var(--tm-border); }
+        .tm-subcat-row { display: flex; align-items: center; gap: 10px; padding: 8px 2px; border-bottom: 1px dashed var(--tm-border); }
         .tm-subcat-row:last-child { border-bottom: none; }
         .tm-subcat-info { flex: 1; min-width: 0; }
-        .tm-subcat-name { font-size: 13.5px; font-weight: 600; }
-        .tm-subcat-detail { font-size: 12px; color: var(--tm-text-muted); margin-top: 2px; }
-        .tm-subcat-paid { font-size: 11.5px; color: var(--tm-success); white-space: nowrap; }
-        .tm-subcat-total { font-size: 14px; font-weight: 700; white-space: nowrap; }
+        .tm-subcat-name { font-size: 13px; font-weight: 600; }
+        .tm-subcat-detail { font-size: 11.5px; color: var(--tm-text-muted); margin-top: 1px; }
+        .tm-subcat-paid { font-size: 11px; color: var(--tm-success); white-space: nowrap; }
+        .tm-subcat-total { font-size: 13px; font-weight: 700; white-space: nowrap; }
         .tm-pay-arrow {
-            width: 34px; height: 34px; border-radius: 50%;
+            width: 30px; height: 30px; border-radius: 50%;
             border: 1px solid var(--tm-border); background: var(--tm-bg-card);
-            color: var(--tm-primary); font-size: 15px; cursor: pointer;
+            color: var(--tm-primary); font-size: 13px; cursor: pointer;
             display: inline-flex; align-items: center; justify-content: center;
             transition: all .15s; flex-shrink: 0;
         }
-        .tm-pay-arrow:hover { background: var(--tm-primary); color: #fff; transform: scale(1.08); }
+        .tm-pay-arrow:hover { background: var(--tm-primary); color: #fff; transform: scale(1.06); }
 
-        /* Hero de detalle (solo en Configuración y categorías) */
-        .tm-detail-hero {
-            position: relative;
-            border-radius: 16px;
-            overflow: hidden;
-            border: 1px solid var(--tm-border);
-            background: var(--tm-bg-card);
-            margin-bottom: 20px;
-            box-shadow: var(--tm-shadow);
-        }
-        .tm-detail-hero-cover {
-            height: 190px;
-            background: linear-gradient(135deg, #1e3a8a, #7c3aed);
-            position: relative;
-        }
-        .tm-detail-hero-cover img { display: block; width: 100%; height: 100%; object-fit: cover; }
-        .tm-detail-hero-body { padding: 16px 20px 18px; }
-        .tm-detail-kicker {
-            font-size: 10.5px; font-weight: 800; letter-spacing: .7px;
-            text-transform: uppercase; color: var(--tm-text-muted);
-            display: flex; align-items: center; gap: 8px; margin-bottom: 4px;
-        }
-        .tm-detail-hero-body h2 { margin: 0 0 3px; font-size: 22px; letter-spacing: -.3px; }
-        .tm-detail-sub { font-size: 13.5px; color: var(--tm-text-secondary); margin-bottom: 8px; }
-        .tm-detail-meta { display: flex; flex-wrap: wrap; gap: 8px 16px; font-size: 12.5px; color: var(--tm-text-secondary); margin-bottom: 12px; }
-        .tm-detail-notes {
-            font-size: 12.5px;
-            color: var(--tm-text-secondary);
-            background: rgba(148,163,184,.08);
-            border: 1px solid var(--tm-border);
-            border-radius: 8px;
-            padding: 8px 12px;
-            margin-bottom: 12px;
-        }
-        .tm-detail-actions { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 12px; }
-        .tm-detail-section { margin-bottom: 26px; }
+        .tm-detail-section { margin-bottom: 22px; }
         .tm-detail-section-head {
             display: flex;
             align-items: center;
@@ -360,39 +406,39 @@
             flex-wrap: wrap;
             margin-bottom: 12px;
         }
-        .tm-detail-section-head h3 { margin: 0; font-size: 16px; display: flex; align-items: center; gap: 8px; }
+        .tm-detail-section-head h3 { margin: 0; font-size: 15.5px; display: flex; align-items: center; gap: 8px; }
 
         /* Minicalendario interactivo */
         .tm-cal-strip-wrap {
             background: var(--tm-bg-card);
             border: 1px solid var(--tm-border);
             border-radius: 14px;
-            padding: 12px 16px;
-            margin-bottom: 16px;
+            padding: 10px 14px;
+            margin-bottom: 14px;
             display: flex;
             align-items: center;
             justify-content: space-between;
-            gap: 16px;
+            gap: 14px;
             flex-wrap: wrap;
         }
-        .tm-mini-cal-row { display: flex; gap: 14px; flex-wrap: wrap; }
+        .tm-mini-cal-row { display: flex; gap: 10px; flex-wrap: wrap; }
         .tm-mini-cal {
             background: rgba(148,163,184,.06);
             border: 1px solid var(--tm-border);
-            border-radius: 10px;
-            padding: 8px 10px;
+            border-radius: 9px;
+            padding: 7px 8px;
         }
         .tm-mini-cal-title {
-            font-size: 11px; font-weight: 700; text-transform: capitalize;
-            color: var(--tm-text-secondary); margin-bottom: 5px; text-align: center;
+            font-size: 10.5px; font-weight: 700; text-transform: capitalize;
+            color: var(--tm-text-secondary); margin-bottom: 4px; text-align: center;
         }
-        .tm-cal-grid { display: grid; grid-template-columns: repeat(7, 25px); gap: 2px; }
-        .tm-cal-dow { font-size: 9px; font-weight: 800; color: var(--tm-text-muted); text-align: center; }
+        .tm-cal-grid { display: grid; grid-template-columns: repeat(7, 23px); gap: 2px; }
+        .tm-cal-dow { font-size: 8.5px; font-weight: 800; color: var(--tm-text-muted); text-align: center; }
         .tm-cal-day {
-            font-size: 10.5px;
-            line-height: 24px;
+            font-size: 10px;
+            line-height: 22px;
             text-align: center;
-            border-radius: 6px;
+            border-radius: 5px;
             color: var(--tm-text-muted);
             user-select: none;
             transition: all .14s ease;
@@ -432,12 +478,12 @@
         .tm-cal-legend-inline {
             display: flex;
             flex-direction: column;
-            gap: 6px;
+            gap: 5px;
             font-size: 12px;
             color: var(--tm-text-secondary);
         }
         .tm-cal-legend-item { display: flex; align-items: center; gap: 7px; }
-        .tm-cal-swatch { width: 12px; height: 12px; border-radius: 4px; display: inline-block; }
+        .tm-cal-swatch { width: 11px; height: 11px; border-radius: 4px; display: inline-block; }
 
         /* Carrusel horizontal de días */
         .tm-carousel { display: flex; align-items: stretch; gap: 10px; min-width: 0; }
@@ -456,13 +502,13 @@
         .tm-car-arrow {
             flex: none;
             align-self: center;
-            width: 40px;
-            height: 40px;
+            width: 38px;
+            height: 38px;
             border-radius: 50%;
             border: 1px solid var(--tm-border);
             background: var(--tm-bg-card);
             color: var(--tm-text);
-            font-size: 22px;
+            font-size: 20px;
             line-height: 1;
             cursor: pointer;
             box-shadow: 0 3px 10px rgba(0,0,0,.1);
@@ -477,10 +523,10 @@
             background: var(--tm-bg-card);
             border: 1px solid var(--tm-border);
             border-radius: 12px;
-            padding: 15px;
+            padding: 14px;
             transition: border-color .2s ease, box-shadow .2s ease;
         }
-        .tm-day-card-h { flex: 0 0 355px; width: 355px; display: flex; flex-direction: column; }
+        .tm-day-card-h { flex: 0 0 375px; width: 375px; display: flex; flex-direction: column; }
         .tm-day-card.is-selected {
             border: 2px solid var(--tm-primary);
             box-shadow: 0 0 0 3px color-mix(in srgb, var(--tm-primary) 16%, transparent);
@@ -513,7 +559,7 @@
             margin-bottom: 10px;
             cursor: pointer;
         }
-        .tm-day-title { font-size: 14px; font-weight: 700; }
+        .tm-day-title { font-size: 13.5px; font-weight: 700; }
         .tm-day-title small { display: block; font-weight: 500; color: var(--tm-text-muted); font-size: 11.5px; margin-top: 1px; }
 
         /* Resumen diario (Presupuesto, Real, Queda) */
@@ -524,7 +570,7 @@
             background: rgba(148,163,184,.08);
             border: 1px solid var(--tm-border);
             border-radius: 8px;
-            padding: 7px 8px;
+            padding: 6px 8px;
             margin-bottom: 10px;
             font-variant-numeric: tabular-nums;
         }
@@ -537,19 +583,19 @@
         /* Layout de Presupuesto Diario: Carrusel izquierda + Resumen categorías derecha */
         .tm-daily-layout {
             display: grid;
-            grid-template-columns: minmax(0, 1fr) 310px;
-            gap: 18px;
+            grid-template-columns: minmax(0, 1fr) 300px;
+            gap: 16px;
             align-items: start;
         }
         .tm-daily-cat-sidebar {
             background: var(--tm-bg-card);
             border: 1px solid var(--tm-border);
             border-radius: 14px;
-            padding: 16px;
+            padding: 14px;
             box-shadow: var(--shadow-sm, 0 1px 2px rgba(0,0,0,.04));
         }
         .tm-daily-cat-row {
-            padding: 9px 10px;
+            padding: 8px 10px;
             border-radius: 9px;
             border: 1px solid var(--tm-border);
             margin-bottom: 8px;
@@ -564,53 +610,95 @@
             box-shadow: 0 0 0 2px color-mix(in srgb, var(--tm-primary) 20%, transparent);
         }
 
-        /* Líneas dentro de Presupuesto Diario */
+        /* Líneas dentro de Presupuesto Diario con tic izquierdo de estado */
         .tm-dline {
             display: grid;
-            grid-template-columns: 1fr 64px 64px 22px;
-            gap: 6px;
+            grid-template-columns: 24px 1fr 62px 62px 20px;
+            gap: 5px;
             align-items: center;
-            padding: 6px 4px;
+            padding: 6px 3px;
             border-top: 1px dashed var(--tm-border);
             font-size: 12px;
         }
         .tm-dline-head {
             border-top: none;
-            padding: 2px 4px 4px;
-            font-size: 9.5px;
+            padding: 2px 3px 4px;
+            font-size: 9px;
             font-weight: 800;
             letter-spacing: .5px;
             text-transform: uppercase;
             color: var(--tm-text-muted);
         }
         .tm-dline.over { background: rgba(239,68,68,.06); border-radius: 6px; }
+        .tm-dline.is-paid-line { background: rgba(16,185,129,.05); border-radius: 6px; }
+
+        .tm-status-tick {
+            width: 22px;
+            height: 22px;
+            border-radius: 6px;
+            border: 1px solid var(--tm-border);
+            background: var(--tm-bg);
+            cursor: pointer;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 12px;
+            padding: 0;
+            transition: transform .12s, border-color .12s;
+        }
+        .tm-status-tick:hover { transform: scale(1.12); border-color: var(--tm-primary); }
+        .tm-status-tick.st-paid { border-color: var(--tm-success); background: rgba(16,185,129,.14); }
+        .tm-status-tick.st-res  { border-color: var(--tm-warning); background: rgba(245,158,11,.14); }
+
+        .tm-dline-info {
+            display: flex;
+            flex-direction: column;
+            min-width: 0;
+            justify-content: center;
+            cursor: pointer;
+            padding: 2px 4px;
+            border-radius: 5px;
+            transition: background .12s;
+        }
+        .tm-dline-info:hover { background: rgba(37,99,235,.08); }
         .tm-dline-cat {
             display: flex;
             align-items: center;
-            gap: 6px;
+            gap: 5px;
             min-width: 0;
             overflow: hidden;
             text-overflow: ellipsis;
             white-space: nowrap;
-            font-weight: 600;
+            font-weight: 700;
+            font-size: 11.5px;
         }
         .tm-dline-cat::before {
             content: "";
-            width: 8px;
-            height: 8px;
+            width: 7px;
+            height: 7px;
             border-radius: 50%;
             background: var(--dot, var(--tm-primary));
             flex: none;
         }
         .tm-link-tag {
             font-size: 9px;
-            padding: 1px 5px;
+            padding: 1px 4px;
             border-radius: 4px;
             background: rgba(37,99,235,.12);
             color: var(--tm-primary);
             font-weight: 700;
             flex: none;
         }
+        .tm-due-tag {
+            font-size: 9px;
+            padding: 1px 4px;
+            border-radius: 4px;
+            background: rgba(245,158,11,.15);
+            color: #b45309;
+            font-weight: 700;
+            flex: none;
+        }
+
         .tm-input {
             width: 100%;
             padding: 8px 10px;
@@ -622,18 +710,64 @@
             font-family: inherit;
         }
         .tm-input:focus { outline: 2px solid var(--tm-primary); outline-offset: -1px; }
-        .tm-input-xs { padding: 4px 6px; font-size: 12px; border-radius: 6px; text-align: right; }
+        .tm-input-xs { padding: 4px 5px; font-size: 11.5px; border-radius: 6px; text-align: right; cursor: pointer; }
         .tm-input-xs.neg { border-color: var(--tm-danger); color: var(--tm-danger); font-weight: 700; }
-        .tm-del { background: none; border: none; color: var(--tm-text-muted); cursor: pointer; font-size: 14px; }
+        .tm-del { background: none; border: none; color: var(--tm-text-muted); cursor: pointer; font-size: 13px; padding: 0; }
         .tm-del:hover { color: var(--tm-danger); }
 
-        /* Planificación diaria (SIN precios ni pendiente) */
-        .tm-act-list { display: flex; flex-direction: column; gap: 9px; margin-top: 6px; flex: 1; }
+        /* Mini-dial numérico flotante rápido */
+        .tm-num-dial {
+            position: fixed;
+            z-index: 1500;
+            background: var(--tm-bg-card);
+            border: 1px solid var(--tm-primary);
+            border-radius: 12px;
+            padding: 10px;
+            box-shadow: 0 14px 34px rgba(15,23,42,.26);
+            width: 246px;
+            animation: tmPop .14s ease;
+        }
+        .tm-num-dial-head {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            font-size: 11px;
+            font-weight: 700;
+            color: var(--tm-text-secondary);
+            margin-bottom: 7px;
+        }
+        .tm-num-dial-grid {
+            display: grid;
+            grid-template-columns: repeat(4, 1fr);
+            gap: 5px;
+            margin-bottom: 7px;
+        }
+        .tm-dial-btn {
+            padding: 6px 4px;
+            border-radius: 7px;
+            border: 1px solid var(--tm-border);
+            background: var(--tm-bg);
+            color: var(--tm-text);
+            font-size: 11.5px;
+            font-weight: 700;
+            cursor: pointer;
+            font-family: inherit;
+            transition: all .1s;
+        }
+        .tm-dial-btn:hover { background: var(--tm-primary); color: #fff; border-color: var(--tm-primary); }
+        .tm-dial-btn.sub:hover { background: var(--tm-danger); border-color: var(--tm-danger); }
+        .tm-dial-actions {
+            display: flex;
+            gap: 5px;
+        }
+
+        /* Planificación diaria */
+        .tm-act-list { display: flex; flex-direction: column; gap: 8px; margin-top: 6px; flex: 1; }
         .tm-act-card-clean {
             display: flex;
             flex-direction: column;
-            gap: 5px;
-            padding: 11px 12px;
+            gap: 4px;
+            padding: 10px 12px;
             border-radius: 10px;
             border: 1px solid var(--tm-border);
             border-left: 4px solid var(--act-color, var(--tm-primary));
@@ -663,13 +797,13 @@
             background: color-mix(in srgb, var(--act-color, var(--tm-primary)) 14%, transparent);
             color: var(--act-color, var(--tm-primary));
         }
-        .tm-act-time { font-size: 11.5px; color: var(--tm-text-muted); font-weight: 600; }
-        .tm-act-desc { font-size: 13.5px; font-weight: 700; color: var(--tm-text); }
+        .tm-act-time { font-size: 11px; color: var(--tm-text-muted); font-weight: 600; }
+        .tm-act-desc { font-size: 13px; font-weight: 700; color: var(--tm-text); }
         .tm-act-note {
-            font-size: 12px;
+            font-size: 11.5px;
             color: var(--tm-text-secondary);
             background: rgba(148,163,184,.08);
-            padding: 6px 8px;
+            padding: 5px 8px;
             border-radius: 6px;
             line-height: 1.35;
         }
@@ -681,15 +815,15 @@
             justify-content: space-between;
             gap: 14px;
             flex-wrap: wrap;
-            padding: 14px 18px;
+            padding: 13px 16px;
             border-radius: 12px;
             border: 1px dashed var(--tm-primary);
             background: color-mix(in srgb, var(--tm-primary) 6%, var(--tm-bg-card));
-            margin-bottom: 18px;
+            margin-bottom: 16px;
         }
         .tm-doc-grid {
             display: grid;
-            grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+            grid-template-columns: repeat(auto-fill, minmax(270px, 1fr));
             gap: 14px;
         }
         .tm-doc-card {
@@ -704,22 +838,48 @@
         }
         .tm-doc-card:hover { box-shadow: var(--tm-shadow); }
 
-        /* Ahorro y financiación */
-        .tm-save-hero { text-align: center; padding: 26px 18px; }
-        .tm-save-hero .tm-big { font-size: 34px; font-weight: 800; letter-spacing: -1px; }
-        .tm-save-bar { height: 14px; border-radius: 999px; background: rgba(148,163,184,.25); overflow: hidden; margin: 18px 0 8px; }
+        /* Ahorro y financiación rediseñado (Tarjetas por Pagador / Fuente) */
+        .tm-fund-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: 12px; margin-bottom: 16px; }
+        .tm-fund-card { background: var(--tm-bg-card); border: 1px solid var(--tm-border); border-radius: 12px; padding: 13px 15px; }
+        .tm-fund-card small { display: block; font-size: 10.5px; text-transform: uppercase; letter-spacing: .5px; color: var(--tm-text-muted); margin-bottom: 4px; }
+        .tm-fund-card strong { font-size: 17px; letter-spacing: -.3px; }
+
+        .tm-payers-list { display: flex; flex-direction: column; gap: 10px; }
+        .tm-payer-card {
+            background: var(--tm-bg-card);
+            border: 1px solid var(--tm-border);
+            border-radius: 12px;
+            overflow: hidden;
+            transition: box-shadow .15s;
+        }
+        .tm-payer-head {
+            display: grid;
+            grid-template-columns: minmax(150px, 1.3fr) repeat(3, minmax(95px, 1fr)) auto;
+            gap: 12px;
+            align-items: center;
+            padding: 13px 16px;
+            cursor: pointer;
+        }
+        .tm-payer-head:hover { background: rgba(148,163,184,.05); }
+        .tm-payer-stat small { display: block; font-size: 10px; text-transform: uppercase; color: var(--tm-text-muted); }
+        .tm-payer-stat strong { font-size: 13.5px; font-variant-numeric: tabular-nums; }
+        .tm-payer-body {
+            display: none;
+            border-top: 1px solid var(--tm-border);
+            padding: 12px 16px 14px;
+            background: rgba(148,163,184,.03);
+        }
+        .tm-payer-card.open .tm-payer-body { display: block; }
+
+        .tm-save-hero { text-align: center; padding: 24px 18px; }
+        .tm-save-hero .tm-big { font-size: 32px; font-weight: 800; letter-spacing: -1px; }
+        .tm-save-bar { height: 12px; border-radius: 999px; background: rgba(148,163,184,.25); overflow: hidden; margin: 14px 0 8px; }
         .tm-save-bar-fill { height: 100%; border-radius: 999px; background: linear-gradient(90deg, var(--tm-success), #34d399); transition: width .5s ease; }
         .tm-two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; margin-top: 18px; }
         .tm-list { list-style: none; margin: 0; padding: 0; }
-        .tm-list li { display: flex; justify-content: space-between; gap: 10px; padding: 10px 4px; border-bottom: 1px dashed var(--tm-border); font-size: 13px; }
+        .tm-list li { display: flex; justify-content: space-between; gap: 10px; padding: 9px 4px; border-bottom: 1px dashed var(--tm-border); font-size: 13px; }
         .tm-list li:last-child { border-bottom: none; }
         .tm-list .muted { color: var(--tm-text-muted); font-size: 12px; }
-        .tm-fund-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; margin-bottom: 16px; }
-        .tm-fund-card { background: var(--tm-bg-card); border: 1px solid var(--tm-border); border-radius: 12px; padding: 14px 16px; }
-        .tm-fund-card small { display: block; font-size: 10.5px; text-transform: uppercase; letter-spacing: .5px; color: var(--tm-text-muted); margin-bottom: 4px; }
-        .tm-fund-card strong { font-size: 17px; letter-spacing: -.3px; }
-        .tm-fund-bar { height: 12px; border-radius: 999px; background: rgba(148,163,184,.25); overflow: hidden; margin: 10px 0 6px; }
-        .tm-fund-bar-fill { height: 100%; border-radius: 999px; background: linear-gradient(90deg, var(--tm-primary), #60a5fa); transition: width .5s ease; }
 
         /* Modales */
         .tm-modal-overlay {
@@ -753,7 +913,7 @@
             justify-content: space-between;
             align-items: flex-start;
             gap: 12px;
-            padding: 18px 20px 14px;
+            padding: 16px 20px 13px;
             border-bottom: 1px solid var(--tm-border);
             position: sticky;
             top: 0;
@@ -764,26 +924,26 @@
         .tm-modal-head p { margin: 3px 0 0; font-size: 12.5px; color: var(--tm-text-muted); }
         .tm-modal-close { background: none; border: none; font-size: 22px; color: var(--tm-text-muted); cursor: pointer; line-height: 1; }
         .tm-modal-close:hover { color: var(--tm-danger); }
-        .tm-modal-body { padding: 16px 20px 20px; }
-        .tm-form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
-        .tm-field label { display: block; font-size: 11.5px; font-weight: 600; color: var(--tm-text-secondary); margin-bottom: 4px; text-transform: uppercase; letter-spacing: .3px; }
+        .tm-modal-body { padding: 15px 20px 18px; }
+        .tm-form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 11px; }
+        .tm-field label { display: block; font-size: 11px; font-weight: 700; color: var(--tm-text-secondary); margin-bottom: 4px; text-transform: uppercase; letter-spacing: .3px; }
         .tm-field.full { grid-column: 1 / -1; }
         .tm-kv { display: grid; grid-template-columns: 130px 1fr; gap: 6px 12px; font-size: 13.5px; margin-bottom: 14px; }
         .tm-kv dt { color: var(--tm-text-muted); }
         .tm-kv dd { margin: 0; font-weight: 600; }
 
         /* Tabla global de categorías */
-        .tm-empty { text-align: center; padding: 36px 20px; color: var(--tm-text-muted); font-size: 13.5px; }
+        .tm-empty { text-align: center; padding: 30px 18px; color: var(--tm-text-muted); font-size: 13px; }
         .tm-filterbar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 16px; }
         .tm-seg { display: inline-flex; background: rgba(148,163,184,.14); border: 1px solid var(--tm-border); border-radius: 999px; padding: 3px; gap: 2px; }
-        .tm-seg-btn { border: none; background: transparent; color: var(--tm-text-secondary); font-size: 12.5px; font-weight: 600; padding: 7px 14px; border-radius: 999px; cursor: pointer; font-family: inherit; transition: all .15s ease; white-space: nowrap; }
+        .tm-seg-btn { border: none; background: transparent; color: var(--tm-text-secondary); font-size: 12.5px; font-weight: 600; padding: 6px 13px; border-radius: 999px; cursor: pointer; font-family: inherit; transition: all .15s ease; white-space: nowrap; }
         .tm-seg-btn:hover { color: var(--tm-text); }
         .tm-seg-btn.active { background: var(--tm-bg-card); color: var(--tm-primary); box-shadow: 0 1px 4px rgba(0,0,0,.12); }
         .tm-select-sm { padding: 7px 10px; font-size: 12.5px; min-width: 170px; }
         .tm-xscroll { overflow-x: auto; scrollbar-width: thin; }
-        .tm-xtable { width: 100%; border-collapse: collapse; font-size: 13px; min-width: 560px; }
-        .tm-xtable th, .tm-xtable td { padding: 10px 12px; border-bottom: 1px solid var(--tm-border); text-align: left; white-space: nowrap; }
-        .tm-xtable thead th { font-size: 10.5px; text-transform: uppercase; letter-spacing: .5px; color: var(--tm-text-muted); background: rgba(148,163,184,.07); position: sticky; top: 0; }
+        .tm-xtable { width: 100%; border-collapse: collapse; font-size: 13px; min-width: 540px; }
+        .tm-xtable th, .tm-xtable td { padding: 9px 11px; border-bottom: 1px solid var(--tm-border); text-align: left; white-space: nowrap; }
+        .tm-xtable thead th { font-size: 10px; text-transform: uppercase; letter-spacing: .5px; color: var(--tm-text-muted); background: rgba(148,163,184,.07); position: sticky; top: 0; }
         .tm-th-num, .tm-td-num { text-align: right; font-variant-numeric: tabular-nums; }
         .tm-td-num.tm-zero { color: var(--tm-text-muted); }
         .tm-td-num.tm-strong { font-weight: 800; }
@@ -793,13 +953,14 @@
         .tm-hint { font-size: 12px; color: var(--tm-text-muted); margin: 10px 2px 0; }
 
         @media (max-width: 980px) {
-            .tm-dash-row, .tm-two-col, .tm-daily-layout { grid-template-columns: 1fr; }
+            .tm-dash-row, .tm-two-col, .tm-daily-layout, .tm-config-grid { grid-template-columns: 1fr; }
+            .tm-payer-head { grid-template-columns: 1fr 1fr; }
         }
         @media (max-width: 640px) {
             .tm-metrics { grid-template-columns: 1fr; }
             .tm-form-grid { grid-template-columns: 1fr; }
             .tm-select { min-width: 160px; }
-            .tm-day-card-h { flex: 0 0 300px; width: 300px; }
+            .tm-day-card-h { flex: 0 0 320px; width: 320px; }
             .tm-modal { width: 100%; max-width: 100vw; max-height: 92vh; border-radius: 18px 18px 0 0; margin: auto 0 0 0; }
         }
     `; }
@@ -825,13 +986,20 @@
                 dailyCatFilter: '',
                 dailyScope: 'day', // 'day' | 'all'
                 openCategories: {},
+                openPayers: {},
                 statusFilter: 'proximos',
                 monthFilter: '',
                 dayScroll: 0,
                 actScroll: 0
             };
 
-            this._onKeydown = (e) => { if (e.key === 'Escape') this.closeModal(); };
+            this._activeDial = null;
+            this._onKeydown = (e) => {
+                if (e.key === 'Escape') {
+                    this._closeNumberDial();
+                    this.closeModal();
+                }
+            };
 
             this._reloadFromStorage = () => {
                 try {
@@ -871,7 +1039,7 @@
             };
             this._schedulePersist = () => {
                 clearTimeout(this._persistTimer);
-                this._persistTimer = setTimeout(() => this._persist(), 500);
+                this._schedulePersist && (this._persistTimer = setTimeout(() => this._persist(), 400));
             };
             window.addEventListener('beforeunload', () => this._persist());
 
@@ -953,7 +1121,7 @@
         get selectedTrip() { return this.trips.find(t => t.id === this.state.selectedTripId) || null; }
         getState() { return JSON.parse(JSON.stringify(this.data)); }
 
-        /* --------------------- Inicialización segura de estructuras del viaje --------------------- */
+        /* --------------------- Inicialización y migración segura --------------------- */
         _generateDaysForTrip(startDate, endDate) {
             const days = [];
             const cur = TripManager.parseDate(startDate);
@@ -970,12 +1138,40 @@
             if (!trip || !trip.startDate || !trip.endDate) return;
             if (!Array.isArray(trip.days) || trip.days.length === 0) {
                 trip.days = this._generateDaysForTrip(trip.startDate, trip.endDate);
-                this._schedulePersist();
             }
             if (!Array.isArray(trip.activities)) trip.activities = [];
             if (!Array.isArray(trip.documents)) trip.documents = [];
             if (!Array.isArray(trip.planningTips)) trip.planningTips = [];
             if (typeof trip.planningNotes !== 'string') trip.planningNotes = '';
+
+            // Migrar/normalizar ítems diarios
+            const actById = new Map((trip.activities || []).map(a => [a.id, a]));
+            trip.days.forEach(d => {
+                if (!Array.isArray(d.items)) d.items = [];
+                d.items.forEach(it => {
+                    if (!it.id) it.id = TripManager.uid('di');
+                    if (!it.status) {
+                        it.status = ((it.real || 0) >= (it.budgeted || 0) && (it.real || 0) > 0) ? 'pagado' : 'no_reservado';
+                    }
+                    if (typeof it.dueDate !== 'string') it.dueDate = '';
+                    if (typeof it.notifyDaysBefore !== 'number') it.notifyDaysBefore = 0;
+                    if (typeof it.notes !== 'string') it.notes = '';
+                    if (it.activityId && actById.has(it.activityId)) {
+                        it.time = actById.get(it.activityId).time || '—';
+                    }
+                });
+            });
+
+            // Inicializar fuentes de financiación (pagadores) si aún no existen
+            if (!Array.isArray(trip.fundingSources) || trip.fundingSources.length === 0) {
+                const profiles = this._getProfiles();
+                trip.fundingSources = [
+                    { id: TripManager.uid('fs'), name: profiles[0] || 'Nena', icon: '👩', budgeted: 0, movements: [] },
+                    { id: TripManager.uid('fs'), name: profiles[1] || 'Bombón', icon: '👨', budgeted: 0, movements: [] },
+                    { id: TripManager.uid('fs'), name: 'Fondo Ahorro Viajes', icon: '🏦', budgeted: 0, movements: [] },
+                    { id: TripManager.uid('fs'), name: 'Cuenta Común / Groceries', icon: '🛒', budgeted: 0, movements: [] }
+                ];
+            }
         }
 
         _getOrCreateDefaultCategories(trip) {
@@ -997,9 +1193,28 @@
         /* =========================================================================
            SINCRONIZACIÓN BIDIRECCIONAL: PLANIFICACIÓN DIARIA <-> PRESUPUESTO DIARIO
            ========================================================================= */
-        _syncActivityToDailyBudget(trip, activity) {
+        _sortDayItemsLikePlanning(trip, dayObj) {
+            if (!dayObj || !Array.isArray(dayObj.items)) return;
+            const actOrder = new Map();
+            const sortedActs = (trip.activities || [])
+                .filter(a => a.day === dayObj.date)
+                .slice()
+                .sort((a, b) => String(a.time || '99:99').localeCompare(String(b.time || '99:99')));
+            sortedActs.forEach((a, idx) => actOrder.set(a.id, idx));
+
+            dayObj.items.sort((a, b) => {
+                const aLinked = a.activityId && actOrder.has(a.activityId);
+                const bLinked = b.activityId && actOrder.has(b.activityId);
+                if (aLinked && bLinked) return actOrder.get(a.activityId) - actOrder.get(b.activityId);
+                if (aLinked && !bLinked) return -1;
+                if (!aLinked && bLinked) return 1;
+                return 0; // Conserva orden de creación para extras no vinculados
+            });
+        }
+
+        _syncActivityToDailyBudget(trip, activity, extraBudgetFields = null) {
             this._ensureDays(trip);
-            // Eliminar cualquier enlace previo de esta actividad en otros días (por si cambió de fecha)
+            // Quitar referencias en otros días si cambió la fecha
             trip.days.forEach(d => {
                 if (d.date !== activity.day) {
                     d.items = (d.items || []).filter(it => it.activityId !== activity.id);
@@ -1010,32 +1225,59 @@
             if (!targetDay) return;
 
             const existingIdx = targetDay.items.findIndex(it => it.activityId === activity.id);
-            const cost = Math.max(Number(activity.cost) || 0, 0);
+            const shouldLink = extraBudgetFields ? !!extraBudgetFields.linkToBudget : ((Number(activity.cost) || 0) > 0 || existingIdx >= 0);
 
-            if (cost > 0) {
-                if (existingIdx >= 0) {
-                    targetDay.items[existingIdx].category = activity.category || 'Actividades';
-                    targetDay.items[existingIdx].description = activity.title;
-                    targetDay.items[existingIdx].budgeted = cost;
-                } else {
-                    targetDay.items.push({
-                        activityId: activity.id,
-                        category: activity.category || 'Actividades',
-                        description: activity.title,
-                        budgeted: cost,
-                        real: 0
-                    });
-                }
-            } else if (existingIdx >= 0) {
-                // Si el coste se puso a 0 y no tiene gasto real registrado, lo quitamos del presupuesto diario
-                if ((targetDay.items[existingIdx].real || 0) === 0) {
-                    targetDay.items.splice(existingIdx, 1);
-                } else {
-                    targetDay.items[existingIdx].budgeted = 0;
-                    targetDay.items[existingIdx].description = activity.title;
-                    targetDay.items[existingIdx].category = activity.category || 'Actividades';
-                }
+            if (!shouldLink) {
+                if (existingIdx >= 0) targetDay.items.splice(existingIdx, 1);
+                return;
             }
+
+            const cost = Math.max(Number(activity.cost) || 0, 0);
+            const realVal = extraBudgetFields && typeof extraBudgetFields.real === 'number'
+                ? Math.max(extraBudgetFields.real, 0)
+                : (existingIdx >= 0 ? (targetDay.items[existingIdx].real || 0) : 0);
+
+            const statusVal = extraBudgetFields && extraBudgetFields.status
+                ? extraBudgetFields.status
+                : (existingIdx >= 0 ? (targetDay.items[existingIdx].status || 'no_reservado') : 'no_reservado');
+
+            const dueDateVal = extraBudgetFields && typeof extraBudgetFields.dueDate === 'string'
+                ? extraBudgetFields.dueDate
+                : (existingIdx >= 0 ? (targetDay.items[existingIdx].dueDate || '') : '');
+
+            const notifyVal = extraBudgetFields && typeof extraBudgetFields.notifyDaysBefore === 'number'
+                ? extraBudgetFields.notifyDaysBefore
+                : (existingIdx >= 0 ? (targetDay.items[existingIdx].notifyDaysBefore || 0) : 0);
+
+            if (existingIdx >= 0) {
+                Object.assign(targetDay.items[existingIdx], {
+                    category: activity.category || 'Actividades',
+                    description: activity.title,
+                    time: activity.time || '—',
+                    budgeted: cost,
+                    real: realVal,
+                    status: statusVal,
+                    dueDate: dueDateVal,
+                    notifyDaysBefore: notifyVal,
+                    notes: activity.notes || ''
+                });
+            } else {
+                targetDay.items.push({
+                    id: TripManager.uid('di'),
+                    activityId: activity.id,
+                    category: activity.category || 'Actividades',
+                    description: activity.title,
+                    time: activity.time || '—',
+                    budgeted: cost,
+                    real: realVal,
+                    status: statusVal,
+                    dueDate: dueDateVal,
+                    notifyDaysBefore: notifyVal,
+                    notes: activity.notes || ''
+                });
+            }
+
+            this._sortDayItemsLikePlanning(trip, targetDay);
         }
 
         _removeActivityFromDailyBudget(trip, activityId) {
@@ -1126,7 +1368,6 @@
                     };
                 }
             }
-            // Fallback directo desde localStorage de Dinero si aún no se ha montado la pestaña Dinero
             try {
                 const rawDinero = JSON.parse(localStorage.getItem('finanzas_dinero_v2') || 'null');
                 if (rawDinero && Array.isArray(rawDinero.goals)) {
@@ -1159,7 +1400,29 @@
                     const paid = i.payments.reduce((s, p) => s + p.amount, 0);
                     const pending = (i.total || 0) - paid;
                     if (pending > 0.005) {
-                        list.push({ trip: t, item: i, category: c, pending, dueDate: i.dueDate || t.startDate });
+                        list.push({
+                            trip: t,
+                            title: i.subcategory,
+                            categoryName: c.name,
+                            pending,
+                            dueDate: i.dueDate || t.startDate,
+                            status: paid > 0 ? 'reservado' : 'no_reservado',
+                            notifyDaysBefore: 30
+                        });
+                    }
+                }));
+                (t.days || []).forEach(d => (d.items || []).forEach(it => {
+                    if (it.status !== 'pagado') {
+                        const pending = Math.max((it.budgeted || 0) - (it.real || 0), 0);
+                        list.push({
+                            trip: t,
+                            title: it.description || it.category,
+                            categoryName: it.category || 'Otros',
+                            pending,
+                            dueDate: it.dueDate || d.date,
+                            status: it.status || 'no_reservado',
+                            notifyDaysBefore: Number(it.notifyDaysBefore) || 0
+                        });
                     }
                 }));
             });
@@ -1177,7 +1440,7 @@
             shell.injectStylesheet(CSS_ID, moduleCSS());
             this.mount.classList.add('tm-root');
             this.mount.innerHTML = `
-                <header class="tm-header tm-header-compact" id="tm-detail-topbar" style="display:none">
+                <header class="tm-header" id="tm-detail-topbar" style="display:none">
                     <div class="tm-header-trip-title" id="tm-topbar-title"></div>
                     <div class="tm-controls">
                         <button type="button" class="tm-btn tm-btn-ghost tm-btn-sm" id="tm-back-btn" data-action="back-btn">← Volver a viajes</button>
@@ -1204,8 +1467,7 @@
             overlay.addEventListener('click', (e) => { if (e.target === overlay) this.closeModal(); });
             document.addEventListener('keydown', this._onKeydown);
 
-            // REQUISITO 1: Cada vez que se pinche en el menú lateral izquierdo "Viajes",
-            // regresar siempre a la pantalla principal de Viajes (Resumen).
+            // Al pinchar "Viajes" en el menú lateral izquierdo, volver siempre al Resumen de viajes
             if (!this._sidebarNavBound) {
                 this._sidebarNavBound = true;
                 document.addEventListener('click', (e) => {
@@ -1223,6 +1485,7 @@
         }
 
         destroy() {
+            this._closeNumberDial();
             document.removeEventListener('keydown', this._onKeydown);
             if (this._onModuleChange) {
                 document.removeEventListener('app:module-changed', this._onModuleChange);
@@ -1265,35 +1528,47 @@
                         });
                     }
                 }));
+                (trip.days || []).forEach(d => (d.items || []).forEach(it => {
+                    if (it.status !== 'pagado' && it.dueDate) {
+                        const stTag = it.status === 'reservado' ? 'Reservado - Pendiente pago' : 'Sin reservar';
+                        const rem = Math.max((it.budgeted || 0) - (it.real || 0), 0);
+                        pendings.push({
+                            id: `trip-${trip.id}-${it.id}`,
+                            name: `[${stTag}] ${it.description || it.category} · ${trip.name}`,
+                            amount: rem,
+                            dueDate: it.dueDate,
+                            tripId: trip.id,
+                            itemId: it.id
+                        });
+                    }
+                }));
                 try { App.syncTripCommitments(trip.id, pendings); } catch (err) {}
             }
         }
 
         /* --------------------- Navegación interna --------------------- */
         selectTrip(id) {
-            if (id) {
-                this.openTripDetail(id);
-            } else {
-                this.closeTripDetail();
-            }
+            if (id) this.openTripDetail(id);
+            else this.closeTripDetail();
         }
 
         switchTab(tab) {
+            this._closeNumberDial();
             this.state.activeTab = tab;
             this.render();
         }
 
-        openTripDetail(id) {
+        openTripDetail(id, targetDetailTab = 'config') {
+            this._closeNumberDial();
             this.state.selectedTripId = id;
             this.state.activeTab = 'detail';
-            this.state.detailTab = 'config';
+            this.state.detailTab = targetDetailTab;
             this.state.dailyCatFilter = '';
             this.state.dailyScope = 'day';
 
             const trip = this.trips.find(t => t.id === id);
             if (trip) {
                 this._ensureDays(trip);
-                // Si estamos actualmente de viaje, seleccionar por defecto el día de hoy
                 const today = this.today;
                 if (today >= trip.startDate && today <= trip.endDate) {
                     this.state.selectedDayIso = today;
@@ -1306,6 +1581,7 @@
         }
 
         closeTripDetail() {
+            this._closeNumberDial();
             this.state.selectedTripId = null;
             this.state.activeTab = 'resumen';
             this.render();
@@ -1343,7 +1619,7 @@
         }
 
         /* =========================================================
-           TAB GLOBAL 1 · RESUMEN
+           TAB GLOBAL 1 · RESUMEN (Con notificaciones inteligentes)
            ========================================================= */
         _filtersBarHTML() {
             const msel = new Intl.DateTimeFormat('es-ES', { month: 'long' });
@@ -1389,7 +1665,7 @@
                         </p>
                     </div>
                     <div class="tm-panel">
-                        <h3>🔔 Resumen de vencimientos</h3>
+                        <h3>🔔 Notificaciones pendientes de reservas y pagos</h3>
                         <div class="tm-alerts" style="margin-top:0;">${this._alertsHTML()}</div>
                     </div>
                 </div>` : ''}`;
@@ -1453,20 +1729,40 @@
 
         _alertsHTML() {
             const alerts = [];
-            this.trips.filter(t => this.statusOf(t) !== 'realizado').forEach(t => {
-                const days = this.daysUntil(t);
-                const pendings = this.upcomingPayments(t);
-                const pendingSum = pendings.reduce((s, p) => s + p.pending, 0);
-                if (days < 45 && pendingSum > 0) {
-                    alerts.push(`<div class="tm-alert tm-alert-danger"><span class="tm-alert-icon">🚨</span><div><strong>«${TripManager.esc(t.name)}»: quedan ${days} días y hay ${TripManager.fmt(pendingSum)} pendientes</strong><span>${pendings.length} reserva(s) por abonar.</span></div></div>`);
-                } else if (pendingSum > 0) {
-                    alerts.push(`<div class="tm-alert tm-alert-warning"><span class="tm-alert-icon">📌</span><div><strong>«${TripManager.esc(t.name)}»: ${TripManager.fmt(pendingSum)} pendientes</strong><span>Faltan ${days} días para la salida.</span></div></div>`);
+            const todayIso = this.today;
+            const allUpcoming = this.upcomingPayments();
+
+            allUpcoming.forEach(u => {
+                const daysToDue = TripManager.daysBetween(todayIso, u.dueDate);
+                const notifyMargin = u.notifyDaysBefore > 0 ? u.notifyDaysBefore : 45;
+                // Mostrar si está vencido, si entra dentro de su ventana de notificación, o si está reservado pendiente de pagar
+                if (daysToDue <= notifyMargin || u.status === 'reservado') {
+                    const isUrgent = daysToDue <= 14;
+                    const stateDesc = u.status === 'reservado'
+                        ? '🔖 Reservado · Pendiente de pagar'
+                        : '⬜ Sin reservar todavía';
+                    const timeDesc = daysToDue < 0
+                        ? `⚠️ Vencido hace ${Math.abs(daysToDue)} día(s) (${TripManager.shortDate(u.dueDate)})`
+                        : daysToDue === 0
+                            ? `⏰ Límite HOY (${TripManager.shortDate(u.dueDate)})`
+                            : `Límite: ${TripManager.shortDate(u.dueDate)} (faltan ${daysToDue} días)`;
+
+                    alerts.push(`
+                        <div class="tm-alert ${isUrgent ? 'tm-alert-danger' : 'tm-alert-warning'}"
+                             data-action="open-trip-budget" data-trip="${u.trip.id}">
+                            <span class="tm-alert-icon">${isUrgent ? '🚨' : '🔔'}</span>
+                            <div>
+                                <strong>${TripManager.esc(u.trip.name)} · ${TripManager.esc(u.title)} ${u.pending > 0 ? `(${TripManager.fmt(u.pending)})` : ''}</strong>
+                                <span>${stateDesc} · ${timeDesc}</span>
+                            </div>
+                        </div>`);
                 }
             });
+
             if (!alerts.length) {
-                alerts.push(`<div class="tm-alert tm-alert-ok"><span class="tm-alert-icon">✅</span><div><strong>Todo al día</strong><span>No hay pagos urgentes pendientes.</span></div></div>`);
+                alerts.push(`<div class="tm-alert tm-alert-ok"><span class="tm-alert-icon">✅</span><div><strong>Todo al día</strong><span>No hay reservas ni pagos pendientes dentro del plazo de aviso.</span></div></div>`);
             }
-            return alerts.join('');
+            return alerts.slice(0, 8).join('');
         }
 
         _drawPie(trip) {
@@ -1561,7 +1857,7 @@
         }
 
         /* =========================================================
-           MINICALENDARIO INTERACTIVO (Usado en todo el detalle)
+           MINICALENDARIO INTERACTIVO
            ========================================================= */
         _miniMonth(trip, monthIso) {
             const [y, m] = monthIso.split('-').map(Number);
@@ -1621,10 +1917,7 @@
 
         /* =========================================================
            VISTA DE DETALLE DEL VIAJE
-           - Pestañas ARRIBA DEL TODO
-           - Configuración y categorías: toda la info del viaje + categorías
-             (una sola vez, sin reglas y avisos)
-           - Resto de tabs: solo minicalendario arriba + contenido de la tab
+           - Pestañas arriba del todo (Planificación diaria a la izquierda de Presupuesto diario)
            ========================================================= */
         _render_detail() {
             const view = this.mount.querySelector('#tm-view-detail');
@@ -1634,7 +1927,6 @@
             this._ensureDays(trip);
             this._getOrCreateDefaultCategories(trip);
 
-            // Asegurar que selectedDayIso sea válido y si estamos de viaje y no se ha tocado, vaya a hoy
             const validDates = new Set(trip.days.map(d => d.date));
             if (!this.state.selectedDayIso || !validDates.has(this.state.selectedDayIso)) {
                 this.state.selectedDayIso = (this.today >= trip.startDate && this.today <= trip.endDate)
@@ -1647,60 +1939,71 @@
             const totalDays = TripManager.daysBetween(trip.startDate, trip.endDate) + 1;
             const dt = this.state.detailTab || 'config';
 
-            // 1. PESTAÑAS ARRIBA DEL TODO
+            // Pestañas arriba del todo: Planificación diaria a la izquierda de Presupuesto diario
             const tabsBarHTML = `
                 <nav class="tm-subtabs-top" role="tablist">
                     <button type="button" class="tm-subtab ${dt === 'config' ? 'active' : ''}" data-action="detail-tab" data-tab="config">⚙️ Configuración y categorías</button>
-                    <button type="button" class="tm-subtab ${dt === 'diario' ? 'active' : ''}" data-action="detail-tab" data-tab="diario">💰 Presupuesto diario</button>
                     <button type="button" class="tm-subtab ${dt === 'actividades' ? 'active' : ''}" data-action="detail-tab" data-tab="actividades">🎯 Planificación diaria</button>
+                    <button type="button" class="tm-subtab ${dt === 'diario' ? 'active' : ''}" data-action="detail-tab" data-tab="diario">💰 Presupuesto diario</button>
                     <button type="button" class="tm-subtab ${dt === 'documentos' ? 'active' : ''}" data-action="detail-tab" data-tab="documentos">📄 Documentos</button>
                     <button type="button" class="tm-subtab ${dt === 'ahorro' ? 'active' : ''}" data-action="detail-tab" data-tab="ahorro">💶 Ahorro y financiación</button>
                 </nav>`;
 
-            // 2. CONTENIDO SEGÚN LA PESTAÑA ACTIVA
             let bodyHTML = '';
             if (dt === 'config') {
-                // En Configuración y categorías aparece TODA la información del viaje + categorías (una vez, sin reglas/avisos)
+                // Diseño compacto en 2 columnas:
+                // Izquierda: foto encuadrada y nítida + datos del viaje + minicalendario
+                // Derecha: categorías presupuestadas (sin duplicar y sin scroll excesivo)
                 bodyHTML = `
-                    <div class="tm-detail-hero">
-                        <div class="tm-detail-hero-cover">
-                            <img src="${trip.image}" alt="${TripManager.esc(trip.destination)}" onerror="this.style.display='none'">
-                        </div>
-                        <div class="tm-detail-hero-body">
-                            <div class="tm-detail-kicker">INFORMACIÓN DEL VIAJE · <span class="tm-badge tm-badge-${st}">${this.statusLabel(trip)}</span></div>
-                            <h2>${TripManager.esc(trip.name)}</h2>
-                            <div class="tm-detail-sub">📍 ${TripManager.esc(trip.destination)}</div>
-                            <div class="tm-detail-meta">
-                                <span>🗓️ ${TripManager.shortDate(trip.startDate)} → ${TripManager.shortDate(trip.endDate)}</span>
-                                <span>⏳ ${st === 'realizado' ? 'Finalizado' : st === 'en-curso' ? '🟢 ¡En curso hoy!' : `Faltan ${days} días`}</span>
-                                <span>🧮 ${totalDays} días de viaje</span>
+                    <div class="tm-config-grid">
+                        <div class="tm-config-left-card">
+                            <div class="tm-config-cover">
+                                <img src="${trip.image}" alt="${TripManager.esc(trip.destination)}" onerror="this.style.display='none'">
+                            </div>
+                            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+                                <span style="font-size:10px;font-weight:800;letter-spacing:.6px;text-transform:uppercase;color:var(--tm-text-muted);">FICHA DEL VIAJE</span>
+                                <span class="tm-badge tm-badge-${st}">${this.statusLabel(trip)}</span>
+                            </div>
+                            <h2 class="tm-config-title">${TripManager.esc(trip.name)}</h2>
+                            <div class="tm-config-sub">📍 ${TripManager.esc(trip.destination)}</div>
+
+                            <div class="tm-config-meta-grid">
+                                <span>🗓️ ${TripManager.shortDate(trip.startDate)}</span>
+                                <span>🏁 ${TripManager.shortDate(trip.endDate)}</span>
+                                <span>⏳ ${st === 'realizado' ? 'Finalizado' : st === 'en-curso' ? '🟢 En curso' : `Faltan ${days} días`}</span>
+                                <span>🧮 ${totalDays} días</span>
                                 <span>👥 ${TripManager.esc((trip.travelers || []).join(', '))}</span>
                                 <span>💶 Límite: <strong>${TripManager.fmt(trip.budgetLimit)}</strong></span>
                             </div>
-                            ${trip.notes ? `<div class="tm-detail-notes">📝 ${TripManager.esc(trip.notes)}</div>` : ''}
-                            ${this._calHTML(trip, false)}
-                            <div class="tm-detail-actions">
-                                <button type="button" class="tm-btn tm-btn-primary tm-btn-sm" data-action="edit-trip">✏️ Editar datos generales</button>
-                                <button type="button" class="tm-btn tm-btn-ghost tm-btn-sm" data-action="delete-trip" style="color:var(--tm-danger)">🗑️ Eliminar viaje</button>
+
+                            ${trip.notes ? `<div class="tm-config-notes">📝 ${TripManager.esc(trip.notes)}</div>` : ''}
+
+                            <div style="margin-bottom:10px;">
+                                ${this._calHTML(trip, false)}
+                            </div>
+
+                            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                                <button type="button" class="tm-btn tm-btn-primary tm-btn-sm" data-action="edit-trip" style="flex:1;justify-content:center;">✏️ Editar viaje</button>
+                                <button type="button" class="tm-btn tm-btn-ghost tm-btn-sm" data-action="delete-trip" style="color:var(--tm-danger)" title="Eliminar viaje">🗑️ Eliminar</button>
                             </div>
                         </div>
-                    </div>
 
-                    <section class="tm-detail-section">
-                        <div class="tm-detail-section-head">
-                            <h3>🗂️ Categorías y reservas del viaje</h3>
-                            <button type="button" class="tm-btn tm-btn-ghost tm-btn-sm" data-action="add-custom-category">＋ Nueva categoría</button>
+                        <div class="tm-config-right-panel">
+                            <div class="tm-detail-section-head" style="margin-bottom:10px;">
+                                <h3>🗂️ Categorías y reservas</h3>
+                                <button type="button" class="tm-btn tm-btn-ghost tm-btn-sm" data-action="add-custom-category">＋ Categoría</button>
+                            </div>
+                            <div class="tm-accordion">${this._catAccordionHTML(trip)}</div>
                         </div>
-                        <div class="tm-accordion">${this._catAccordionHTML(trip)}</div>
-                    </section>`;
-            } else if (dt === 'diario') {
-                bodyHTML = `
-                    ${this._calHTML(trip, true)}
-                    ${this._renderDailyBudgetTab(trip)}`;
+                    </div>`;
             } else if (dt === 'actividades') {
                 bodyHTML = `
                     ${this._calHTML(trip, true)}
                     ${this._renderDailyPlanningTab(trip)}`;
+            } else if (dt === 'diario') {
+                bodyHTML = `
+                    ${this._calHTML(trip, true)}
+                    ${this._renderDailyBudgetTab(trip)}`;
             } else if (dt === 'documentos') {
                 bodyHTML = `
                     ${this._calHTML(trip, true)}
@@ -1708,15 +2011,11 @@
             } else if (dt === 'ahorro') {
                 bodyHTML = `
                     ${this._calHTML(trip, true)}
-                    <section class="tm-detail-section">
-                        <h3>💶 Ahorro y financiación del viaje</h3>
-                        ${this._privateFundHTML(trip)}
-                    </section>`;
+                    ${this._renderTripSavingsTab(trip)}`;
             }
 
             view.innerHTML = tabsBarHTML + bodyHTML;
 
-            // Desplazar automáticamente al día seleccionado en Presupuesto Diario o Planificación Diaria
             if (dt === 'diario' || dt === 'actividades') {
                 this._scrollToSelectedDay(dt === 'diario' ? 'day' : 'act', false);
             }
@@ -1732,13 +2031,12 @@
             }
         }
 
-        /* --------------------- Categorías (una sola vez, sin duplicados) --------------------- */
+        /* --------------------- Categorías (columna derecha en Configuración) --------------------- */
         _catAccordionHTML(trip) {
             return (trip.categories || []).map(cat => {
                 const catTotal = cat.items.reduce((s, i) => s + (i.total || 0), 0);
                 const catPaid = cat.items.reduce((s, i) => s + i.payments.reduce((x, p) => x + p.amount, 0), 0);
 
-                // Sumar también lo presupuestado por día en esta categoría
                 const dailyItems = [];
                 (trip.days || []).forEach(d => {
                     (d.items || []).filter(i => i.category === cat.name).forEach(i => dailyItems.push({ ...i, date: d.date }));
@@ -1760,31 +2058,33 @@
                         <div class="tm-subcat-info">
                             <div class="tm-subcat-name">${TripManager.esc(item.subcategory)}</div>
                             <div class="tm-subcat-detail">${TripManager.esc(item.provider)} · ${TripManager.esc(item.city)}
-                                ${item.dueDate ? '· 📅 vence ' + TripManager.shortDate(item.dueDate) : ''}</div>
-                            <div class="tm-subcat-paid">${itemPaid > 0 ? 'Pagado ' + TripManager.fmt(itemPaid) + ' de ' + TripManager.fmt(item.total) : 'Sin pagos registrados'}</div>
+                                ${item.dueDate ? '· 📅 ' + TripManager.shortDate(item.dueDate) : ''}</div>
+                            <div class="tm-subcat-paid">${itemPaid > 0 ? 'Pagado ' + TripManager.fmt(itemPaid) : 'Sin pagos aún'}</div>
                         </div>
                         <span class="tm-badge tm-badge-${fullyPaid ? 'pagado' : 'pendiente'}">${fullyPaid ? 'Pagado' : 'Pendiente'}</span>
                         <span class="tm-subcat-total">${TripManager.fmt(item.total)}</span>
-                        <button type="button" class="tm-pay-arrow" title="Ver / registrar pagos parciales"
+                        <button type="button" class="tm-pay-arrow" title="Pagos parciales"
                                 data-action="payments-modal" data-trip="${trip.id}" data-item="${item.id}">➔</button>
-                        <button type="button" class="tm-del" title="Eliminar concepto"
+                        <button type="button" class="tm-del" title="Eliminar"
                                 data-action="del-cat-item" data-cat="${cat.id}" data-item="${item.id}">✕</button>
                     </div>`;
                 }).join('');
 
                 if (dailyItems.length > 0) {
-                    rows += dailyItems.map(item => `
+                    rows += dailyItems.map(item => {
+                        const stMeta = ITEM_STATUS_META[item.status] || ITEM_STATUS_META.no_reservado;
+                        return `
                         <div class="tm-subcat-row" style="background: rgba(148,163,184,0.04);">
                             <div class="tm-subcat-info">
-                                <div class="tm-subcat-name">📅 ${TripManager.esc(item.description || 'Gasto diario')}</div>
+                                <div class="tm-subcat-name">${stMeta.icon} ${TripManager.esc(item.description || 'Gasto diario')}</div>
                                 <div class="tm-subcat-detail">Presupuesto diario · ${TripManager.shortDate(item.date)}</div>
-                                <div class="tm-subcat-paid">${item.real > 0 ? 'Real: ' + TripManager.fmt(item.real) : 'Sin gasto real aún'}</div>
+                                <div class="tm-subcat-paid">${item.real > 0 ? 'Real: ' + TripManager.fmt(item.real) : stMeta.short}</div>
                             </div>
-                            <span class="tm-badge tm-badge-${item.real >= item.budgeted && item.real > 0 ? 'pagado' : 'pendiente'}">${item.real >= item.budgeted && item.real > 0 ? 'Realizado' : 'Planificado'}</span>
+                            <span class="tm-badge tm-badge-${item.status === 'pagado' ? 'pagado' : (item.status === 'reservado' ? 'reservado' : 'pendiente')}">${stMeta.short}</span>
                             <span class="tm-subcat-total">${TripManager.fmt(item.budgeted)}</span>
-                            <span style="width:34px"></span>
-                        </div>
-                    `).join('');
+                            <span style="width:30px"></span>
+                        </div>`;
+                    }).join('');
                 }
 
                 return `
@@ -1796,9 +2096,9 @@
                         <span class="tm-acc-chev">▶</span>
                     </button>
                     <div class="tm-acc-body">
-                        ${rows || '<div class="tm-empty" style="padding:12px;">Sin conceptos en esta categoría todavía.</div>'}
-                        <div style="padding-top:10px;display:flex;gap:8px;flex-wrap:wrap;">
-                            <button type="button" class="tm-btn tm-btn-ghost tm-btn-sm" data-action="add-cat-item" data-cat="${cat.id}">＋ Añadir reserva / gasto fijo</button>
+                        ${rows || '<div class="tm-empty" style="padding:8px;">Sin conceptos todavía.</div>'}
+                        <div style="padding-top:8px;display:flex;gap:8px;flex-wrap:wrap;">
+                            <button type="button" class="tm-btn tm-btn-ghost tm-btn-sm" data-action="add-cat-item" data-cat="${cat.id}">＋ Añadir reserva fija</button>
                         </div>
                     </div>
                 </div>`;
@@ -1806,9 +2106,98 @@
         }
 
         /* =========================================================
-           PESTAÑA DETALLE 2 · PRESUPUESTO DIARIO
-           - Muestra Presupuesto, Real y Queda por día y total
-           - Panel derecho: Resumen de categorías filtrable por día y clicable
+           PESTAÑA DETALLE 2 · PLANIFICACIÓN DIARIA (A la izquierda)
+           ========================================================= */
+        _renderDailyPlanningTab(trip) {
+            const tipsCount = (trip.planningTips || []).length + (trip.planningNotes && trip.planningNotes.trim() ? 1 : 0);
+            return `
+            <section class="tm-detail-section">
+                <div class="tm-detail-section-head">
+                    <h3>🎯 Planificación diaria</h3>
+                    <button type="button" class="tm-btn tm-btn-primary tm-btn-sm" data-action="open-planning-notes-modal">
+                        📝 Notas y consejos del viaje ${tipsCount > 0 ? `(${tipsCount})` : ''}
+                    </button>
+                </div>
+
+                <div class="tm-carousel" data-carousel="act">
+                    <button type="button" class="tm-car-arrow left" data-action="car-prev" data-kind="act" aria-label="Anterior">‹</button>
+                    <div class="tm-car-track" id="tm-track-act">${this._activitiesCarouselInner(trip)}</div>
+                    <button type="button" class="tm-car-arrow right" data-action="car-next" data-kind="act" aria-label="Siguiente">›</button>
+                </div>
+                <p class="tm-hint">💡 Al añadir o editar una actividad puedes activar el tic de <strong>Presupuesto Diario</strong> para configurar su coste, real, estado de reserva y fecha límite desde aquí mismo.</p>
+            </section>`;
+        }
+
+        _activitiesCarouselInner(trip) {
+            const days = trip.days || [];
+            if (!days.length) return '<div class="tm-empty" style="padding:10px;">Sin días configurados.</div>';
+
+            const todayIso = this.today;
+            const selIso = this.state.selectedDayIso;
+            const byDay = {};
+            (trip.activities || []).forEach(a => { (byDay[a.day] = byDay[a.day] || []).push(a); });
+
+            // Mapa de ítems vinculados en presupuesto diario para mostrar su icono de estado discretamente
+            const linkedBudgetMap = new Map();
+            days.forEach(d => (d.items || []).forEach(it => {
+                if (it.activityId) linkedBudgetMap.set(it.activityId, it);
+            }));
+
+            return days.map((d, i) => {
+                const isToday = d.date === todayIso;
+                const isSelected = d.date === selIso;
+                const dayActs = (byDay[d.date] || []).slice().sort((a, b) =>
+                    String(a.time || '99:99').localeCompare(String(b.time || '99:99'))
+                );
+
+                const rows = dayActs.map(a => {
+                    const catName = a.category || 'Actividades';
+                    const catStyle = this._catStyle(catName);
+                    const timeStr = String(a.time || '').trim();
+                    const linkedBudget = linkedBudgetMap.get(a.id);
+                    const stMeta = linkedBudget ? (ITEM_STATUS_META[linkedBudget.status] || ITEM_STATUS_META.no_reservado) : null;
+
+                    return `
+                    <div class="tm-act-card-clean" style="--act-color:${catStyle.color}"
+                         data-action="edit-activity" data-trip="${trip.id}" data-activity="${a.id}" tabindex="0" role="button">
+                        <div class="tm-act-top">
+                            <span class="tm-act-cat-pill">${catStyle.icon} ${TripManager.esc(catName)}</span>
+                            <span style="display:inline-flex;align-items:center;gap:6px;">
+                                ${stMeta ? `<span title="Vinculado en Presupuesto Diario: ${stMeta.label}" style="font-size:12px;">${stMeta.icon}</span>` : ''}
+                                ${timeStr && timeStr !== '—' ? `<span class="tm-act-time">🕒 ${TripManager.esc(timeStr)}</span>` : ''}
+                            </span>
+                        </div>
+                        <div class="tm-act-desc">${TripManager.esc(a.title)}</div>
+                        ${a.notes ? `<div class="tm-act-note">📝 ${TripManager.esc(a.notes)}</div>` : ''}
+                    </div>`;
+                }).join('');
+
+                return `
+                <div class="tm-day-card tm-day-card-h ${isToday ? 'is-today' : ''} ${isSelected ? 'is-selected' : ''}"
+                     data-day-iso="${d.date}">
+                    <div class="tm-day-head" data-action="select-cal-day" data-date="${d.date}">
+                        <div class="tm-day-title">
+                            ${TripManager.cap(TripManager.longDate(d.date))}
+                            ${isToday ? '<span class="tm-today-badge">HOY</span>' : ''}
+                            <small>Día ${i + 1}/${days.length} · ${dayActs.length} actividad(es)</small>
+                        </div>
+                    </div>
+                    <div class="tm-act-list">
+                        ${rows || '<div class="tm-empty" style="padding:14px 8px;font-size:12px;">Sin actividades planificadas este día.</div>'}
+                    </div>
+                    <button type="button" class="tm-btn tm-btn-ghost tm-btn-sm" data-action="add-activity" data-day="${d.date}" style="margin-top:10px;width:100%;justify-content:center;">
+                        ＋ Añadir actividad
+                    </button>
+                </div>`;
+            }).join('');
+        }
+
+        /* =========================================================
+           PESTAÑA DETALLE 3 · PRESUPUESTO DIARIO
+           - Ordenado igual que Planificación Diaria
+           - Tic rápido a la izquierda (No reservado / Reservado / Pagado)
+           - Pinchar sobre el concepto abre el modal unificado de ajustes
+           - Pinchar en casilla numérica abre el mini-dial numérico rápido
            ========================================================= */
         _renderDailyBudgetTab(trip) {
             const totalBudgeted = this.dailyBudgetedOf(trip);
@@ -1820,7 +2209,6 @@
             const selDayReal = selDay ? selDay.items.reduce((s, i) => s + (i.real || 0), 0) : 0;
             const selDayRemain = selDayBudgeted - selDayReal;
 
-            // Calcular resumen de categorías según el alcance (día seleccionado o todo el viaje)
             const scopeDays = this.state.dailyScope === 'all'
                 ? (trip.days || [])
                 : (selDay ? [selDay] : []);
@@ -1850,22 +2238,22 @@
                 return `
                 <div class="tm-daily-cat-row ${isFiltered ? 'active-filter' : ''}"
                      data-action="toggle-daily-cat-filter" data-cat-name="${TripManager.esc(c.name)}"
-                     title="Pincha para filtrar los días por ${TripManager.esc(c.name)}">
+                     title="Pincha para filtrar por ${TripManager.esc(c.name)}">
                     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
-                        <span style="font-weight:700;font-size:13px;">${c.icon} ${TripManager.esc(c.name)}</span>
-                        <span style="font-size:12px;font-weight:800;color:${rem >= 0 ? 'var(--tm-success)' : 'var(--tm-danger)'}">
+                        <span style="font-weight:700;font-size:12.5px;">${c.icon} ${TripManager.esc(c.name)}</span>
+                        <span style="font-size:11.5px;font-weight:800;color:${rem >= 0 ? 'var(--tm-success)' : 'var(--tm-danger)'}">
                             ${rem >= 0 ? 'Queda ' + TripManager.fmt(rem) : 'Exceso ' + TripManager.fmt(Math.abs(rem))}
                         </span>
                     </div>
-                    <div style="display:flex;justify-content:space-between;font-size:11.5px;color:var(--tm-text-secondary);margin-bottom:5px;">
+                    <div style="display:flex;justify-content:space-between;font-size:11px;color:var(--tm-text-secondary);margin-bottom:5px;">
                         <span>Presup: <strong>${TripManager.fmt(c.budgeted)}</strong></span>
                         <span>Real: <strong>${TripManager.fmt(c.real)}</strong></span>
                     </div>
-                    <div class="tm-progress-track" style="height:6px;">
+                    <div class="tm-progress-track" style="height:5px;">
                         <div class="tm-progress-fill ${c.real > c.budgeted ? 'warn' : ''}" style="width:${pct}%;background:${c.color}"></div>
                     </div>
                 </div>`;
-            }).join('') : `<div class="tm-empty" style="padding:18px 8px;">Sin gastos registrados en ${this.state.dailyScope === 'day' ? 'este día' : 'el viaje'}.</div>`;
+            }).join('') : `<div class="tm-empty" style="padding:16px 8px;">Sin gastos registrados en ${this.state.dailyScope === 'day' ? 'este día' : 'el viaje'}.</div>`;
 
             return `
             <section class="tm-detail-section">
@@ -1873,11 +2261,11 @@
                     <h3>💰 Presupuesto diario</h3>
                     ${this.state.dailyCatFilter ? `
                         <button type="button" class="tm-btn tm-btn-ghost tm-btn-sm" data-action="clear-daily-cat-filter">
-                            ✕ Filtro activo: <strong>${TripManager.esc(this.state.dailyCatFilter)}</strong>
+                            ✕ Filtro: <strong>${TripManager.esc(this.state.dailyCatFilter)}</strong>
                         </button>` : ''}
                 </div>
 
-                <div class="tm-fund-grid" style="margin-bottom:16px;">
+                <div class="tm-fund-grid" style="margin-bottom:14px;">
                     <div class="tm-fund-card">
                         <small>Presupuesto diario total</small>
                         <strong>${TripManager.fmt(totalBudgeted)}</strong>
@@ -1891,7 +2279,7 @@
                         <strong style="color:${totalRemain >= 0 ? 'var(--tm-success)' : 'var(--tm-danger)'}">${TripManager.fmt(totalRemain)}</strong>
                     </div>
                     <div class="tm-fund-card" style="border-color:var(--tm-primary)">
-                        <small>Día seleccionado (${selDay ? TripManager.dayShort(selDay.date) : '—'})</small>
+                        <small>Día sel. (${selDay ? TripManager.dayShort(selDay.date) : '—'})</small>
                         <strong style="color:${selDayRemain >= 0 ? 'var(--tm-success)' : 'var(--tm-danger)'}">
                             Queda ${TripManager.fmt(selDayRemain)}
                         </strong>
@@ -1905,17 +2293,15 @@
                             <div class="tm-car-track" id="tm-track-day">${this._daysCarouselInner(trip)}</div>
                             <button type="button" class="tm-car-arrow right" data-action="car-next" data-kind="day" aria-label="Siguiente">›</button>
                         </div>
-                        <p class="tm-hint">💡 Los importes de Planificación Diaria se sincronizan aquí automáticamente. También puedes añadir gastos directos (ej. hotel, avión) sin incluirlos en la agenda.</p>
+                        <p class="tm-hint">💡 Pulsa el icono izquierdo (⬜/🔖/✅) para cambiar estado rápido, pincha sobre el concepto para configurar fecha límite/avisos, o pincha en un número para abrir el mini-dial rápido.</p>
                     </div>
 
                     <aside class="tm-daily-cat-sidebar">
-                        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;">
-                            <h4 style="margin:0;font-size:14px;font-weight:800;">📊 Resumen categorías</h4>
-                        </div>
-                        <div class="tm-seg" style="width:100%;margin-bottom:12px;">
+                        <h4 style="margin:0 0 8px;font-size:13.5px;font-weight:800;">📊 Resumen categorías</h4>
+                        <div class="tm-seg" style="width:100%;margin-bottom:10px;">
                             <button type="button" class="tm-seg-btn ${this.state.dailyScope === 'day' ? 'active' : ''}"
                                     data-action="set-daily-scope" data-scope="day" style="flex:1">
-                                Día sel. (${selDay ? TripManager.dayShort(selDay.date) : ''})
+                                Día (${selDay ? TripManager.dayShort(selDay.date) : ''})
                             </button>
                             <button type="button" class="tm-seg-btn ${this.state.dailyScope === 'all' ? 'active' : ''}"
                                     data-action="set-daily-scope" data-scope="all" style="flex:1">
@@ -1923,9 +2309,6 @@
                             </button>
                         </div>
                         ${catSidebarRows}
-                        <p style="font-size:11px;color:var(--tm-text-muted);margin:8px 0 0;">
-                            Pincha una categoría para filtrar los conceptos del día.
-                        </p>
                     </aside>
                 </div>
             </section>`;
@@ -1937,6 +2320,9 @@
             const catFilter = this.state.dailyCatFilter;
 
             return (trip.days || []).map((day, di) => {
+                // Asegurar orden sincronizado con Planificación Diaria
+                this._sortDayItemsLikePlanning(trip, day);
+
                 const isToday = day.date === todayIso;
                 const isSelected = day.date === selIso;
                 const b = day.items.reduce((s, i) => s + (i.budgeted || 0), 0);
@@ -1948,7 +2334,10 @@
 
                 const rows = indexedItems.map(({ it, ii }) => {
                     const over = (it.real || 0) > (it.budgeted || 0) && (it.real || 0) > 0;
+                    const isPaid = it.status === 'pagado';
                     const catStyle = this._catStyle(it.category || 'Otros');
+                    const stMeta = ITEM_STATUS_META[it.status] || ITEM_STATUS_META.no_reservado;
+
                     const descHtml = it.description
                         ? `<span style="font-size:10.5px;color:var(--tm-text-muted);line-height:1.15;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:2px;">
                             ${TripManager.esc(it.description)}
@@ -1956,18 +2345,25 @@
                         : '';
 
                     return `
-                    <div class="tm-dline ${over ? 'over' : ''}">
-                        <div style="display:flex;flex-direction:column;min-width:0;justify-content:center;">
+                    <div class="tm-dline ${over ? 'over' : ''} ${isPaid ? 'is-paid-line' : ''}">
+                        <button type="button" class="tm-status-tick ${stMeta.cls}"
+                                data-action="cycle-daily-status" data-day="${di}" data-item="${ii}"
+                                title="Estado: ${stMeta.label} (pincha para cambiar)">${stMeta.icon}</button>
+
+                        <div class="tm-dline-info" data-action="edit-daily-item-modal" data-day="${di}" data-item="${ii}"
+                             title="Pincha para abrir ajustes de este concepto">
                             <span class="tm-dline-cat" style="--dot:${catStyle.color}">
                                 ${TripManager.esc(it.category || 'Otros')}
-                                ${it.activityId ? '<span class="tm-link-tag" title="Conectado con Planificación Diaria">🎯 Plan</span>' : ''}
+                                ${it.activityId ? '<span class="tm-link-tag" title="Conectado con Planificación Diaria">🎯</span>' : ''}
+                                ${it.dueDate && it.status !== 'pagado' ? `<span class="tm-due-tag" title="Fecha límite: ${TripManager.shortDate(it.dueDate)}">⏰ ${TripManager.dayShort(it.dueDate)}</span>` : ''}
                             </span>
                             ${descHtml}
                         </div>
+
                         <input class="tm-input tm-input-xs" type="number" min="0" step="1" inputmode="decimal"
-                               value="${it.budgeted}" data-action="day-budgeted" data-day="${di}" data-item="${ii}" title="Presupuestado">
+                               value="${it.budgeted}" data-action="day-budgeted" data-day="${di}" data-item="${ii}" title="Presupuestado (pincha para dial)">
                         <input class="tm-input tm-input-xs ${over ? 'neg' : ''}" type="number" min="0" step="1" inputmode="decimal"
-                               value="${it.real}" data-action="day-real" data-day="${di}" data-item="${ii}" title="Gasto real">
+                               value="${it.real}" data-action="day-real" data-day="${di}" data-item="${ii}" title="Gasto real (pincha para dial)">
                         <button type="button" class="tm-del" data-action="del-expense" data-day="${di}" data-item="${ii}" title="Eliminar">✕</button>
                     </div>`;
                 }).join('');
@@ -1989,7 +2385,7 @@
                         <div class="tm-day-pill ${remain >= 0 ? 'pos' : 'neg'}"><small>Queda</small><strong>${TripManager.fmt(remain)}</strong></div>
                     </div>
 
-                    <div class="tm-dline tm-dline-head"><span>Concepto</span><span>Presup.</span><span>Real</span><span></span></div>
+                    <div class="tm-dline tm-dline-head"><span>Est.</span><span>Concepto</span><span style="text-align:right">Presup.</span><span style="text-align:right">Real</span><span></span></div>
                     <div style="flex:1">
                         ${rows || `<div class="tm-empty" style="padding:12px 6px;font-size:12px;">${catFilter ? 'Sin gastos de esta categoría.' : 'Sin gastos este día.'}</div>`}
                     </div>
@@ -2001,87 +2397,91 @@
         }
 
         /* =========================================================
-           PESTAÑA DETALLE 3 · PLANIFICACIÓN DIARIA
-           - SIN precio ni pendiente/pagado
-           - Solo Categoría, Descripción, Horario y Notas adicionales
-           - Sección de Notas / Consejos del viaje (modal editable)
+           MINI-DIAL NUMÉRICO FLOTANTE RÁPIDO
            ========================================================= */
-        _renderDailyPlanningTab(trip) {
-            const tipsCount = (trip.planningTips || []).length + (trip.planningNotes && trip.planningNotes.trim() ? 1 : 0);
-            return `
-            <section class="tm-detail-section">
-                <div class="tm-detail-section-head">
-                    <h3>🎯 Planificación diaria</h3>
-                    <button type="button" class="tm-btn tm-btn-primary tm-btn-sm" data-action="open-planning-notes-modal">
-                        📝 Notas y consejos del viaje ${tipsCount > 0 ? `(${tipsCount})` : ''}
-                    </button>
-                </div>
-
-                <div class="tm-carousel" data-carousel="act">
-                    <button type="button" class="tm-car-arrow left" data-action="car-prev" data-kind="act" aria-label="Anterior">‹</button>
-                    <div class="tm-car-track" id="tm-track-act">${this._activitiesCarouselInner(trip)}</div>
-                    <button type="button" class="tm-car-arrow right" data-action="car-next" data-kind="act" aria-label="Siguiente">›</button>
-                </div>
-                <p class="tm-hint">💡 Si añades un coste al crear o editar una actividad, se enviará directamente al Presupuesto Diario sin mostrarse aquí.</p>
-            </section>`;
+        _closeNumberDial() {
+            if (this._activeDial) {
+                this._activeDial.remove();
+                this._activeDial = null;
+            }
         }
 
-        _activitiesCarouselInner(trip) {
-            const days = trip.days || [];
-            if (!days.length) return '<div class="tm-empty" style="padding:10px;">Sin días configurados.</div>';
+        _openNumberDial(inputEl, trip, dayIdx, itemIdx, field) {
+            this._closeNumberDial();
+            const day = trip.days[dayIdx];
+            const item = day && day.items[itemIdx];
+            if (!item) return;
 
-            const todayIso = this.today;
-            const selIso = this.state.selectedDayIso;
-            const byDay = {};
-            (trip.activities || []).forEach(a => { (byDay[a.day] = byDay[a.day] || []).push(a); });
+            const rect = inputEl.getBoundingClientRect();
+            const dial = document.createElement('div');
+            dial.className = 'tm-num-dial';
 
-            return days.map((d, i) => {
-                const isToday = d.date === todayIso;
-                const isSelected = d.date === selIso;
-                const dayActs = (byDay[d.date] || []).slice().sort((a, b) =>
-                    String(a.time || '').localeCompare(String(b.time || ''))
-                );
+            const label = field === 'budgeted' ? 'Presupuesto (€)' : 'Gasto Real (€)';
+            dial.innerHTML = `
+                <div class="tm-num-dial-head">
+                    <span>⚡ Ajuste rápido · ${label}</span>
+                    <button type="button" class="tm-del" id="dial-close">✕</button>
+                </div>
+                <div class="tm-num-dial-grid">
+                    <button type="button" class="tm-dial-btn sub" data-delta="-50">-50</button>
+                    <button type="button" class="tm-dial-btn sub" data-delta="-10">-10</button>
+                    <button type="button" class="tm-dial-btn sub" data-delta="-5">-5</button>
+                    <button type="button" class="tm-dial-btn sub" data-delta="-1">-1</button>
+                    <button type="button" class="tm-dial-btn" data-delta="1">+1</button>
+                    <button type="button" class="tm-dial-btn" data-delta="5">+5</button>
+                    <button type="button" class="tm-dial-btn" data-delta="10">+10</button>
+                    <button type="button" class="tm-dial-btn" data-delta="50">+50</button>
+                </div>
+                <div class="tm-dial-actions">
+                    ${field === 'real' ? `<button type="button" class="tm-btn tm-btn-ghost tm-btn-sm" id="dial-eq" style="flex:1;justify-content:center;">= Presup. (${item.budgeted})</button>` : ''}
+                    <button type="button" class="tm-btn tm-btn-ghost tm-btn-sm" id="dial-zero">0 €</button>
+                    <button type="button" class="tm-btn tm-btn-primary tm-btn-sm" id="dial-ok">✔</button>
+                </div>
+            `;
 
-                // En Planificación Diaria NO sale precio ni pendiente:
-                // solo Categoría, Descripción, Horario opcional y Nota adicional.
-                const rows = dayActs.map(a => {
-                    const catName = a.category || 'Actividades';
-                    const catStyle = this._catStyle(catName);
-                    const timeStr = String(a.time || '').trim();
-                    return `
-                    <div class="tm-act-card-clean" style="--act-color:${catStyle.color}"
-                         data-action="edit-activity" data-trip="${trip.id}" data-activity="${a.id}" tabindex="0" role="button">
-                        <div class="tm-act-top">
-                            <span class="tm-act-cat-pill">${catStyle.icon} ${TripManager.esc(catName)}</span>
-                            ${timeStr && timeStr !== '—' ? `<span class="tm-act-time">🕒 ${TripManager.esc(timeStr)}</span>` : ''}
-                        </div>
-                        <div class="tm-act-desc">${TripManager.esc(a.title)}</div>
-                        ${a.notes ? `<div class="tm-act-note">📝 ${TripManager.esc(a.notes)}</div>` : ''}
-                    </div>`;
-                }).join('');
+            document.body.appendChild(dial);
+            const dialW = 246;
+            const dialH = dial.offsetHeight || 130;
+            let left = Math.min(Math.max(8, rect.left - 90), window.innerWidth - dialW - 12);
+            let top = rect.bottom + 6;
+            if (top + dialH > window.innerHeight - 10) {
+                top = Math.max(8, rect.top - dialH - 6);
+            }
+            dial.style.left = left + 'px';
+            dial.style.top = top + 'px';
+            this._activeDial = dial;
 
-                return `
-                <div class="tm-day-card tm-day-card-h ${isToday ? 'is-today' : ''} ${isSelected ? 'is-selected' : ''}"
-                     data-day-iso="${d.date}">
-                    <div class="tm-day-head" data-action="select-cal-day" data-date="${d.date}">
-                        <div class="tm-day-title">
-                            ${TripManager.cap(TripManager.longDate(d.date))}
-                            ${isToday ? '<span class="tm-today-badge">HOY</span>' : ''}
-                            <small>Día ${i + 1}/${days.length} · ${dayActs.length} actividad(es)</small>
-                        </div>
-                    </div>
-                    <div class="tm-act-list">
-                        ${rows || '<div class="tm-empty" style="padding:14px 8px;font-size:12px;">Sin actividades planificadas este día.</div>'}
-                    </div>
-                    <button type="button" class="tm-btn tm-btn-ghost tm-btn-sm" data-action="add-activity" data-day="${d.date}" style="margin-top:10px;width:100%;justify-content:center;">
-                        ＋ Añadir actividad
-                    </button>
-                </div>`;
-            }).join('');
+            const applyDelta = (newVal) => {
+                const clamped = Math.max(Math.round(newVal * 100) / 100, 0);
+                inputEl.value = clamped;
+                inputEl.dispatchEvent(new Event('input', { bubbles: true }));
+            };
+
+            dial.addEventListener('click', (ev) => {
+                ev.stopPropagation();
+                const btn = ev.target.closest('[data-delta]');
+                if (btn) {
+                    const delta = parseFloat(btn.dataset.delta);
+                    const cur = parseFloat(inputEl.value) || 0;
+                    applyDelta(cur + delta);
+                    return;
+                }
+                if (ev.target.id === 'dial-eq') {
+                    applyDelta(item.budgeted || 0);
+                    return;
+                }
+                if (ev.target.id === 'dial-zero') {
+                    applyDelta(0);
+                    return;
+                }
+                if (ev.target.id === 'dial-ok' || ev.target.id === 'dial-close') {
+                    this._closeNumberDial();
+                }
+            });
         }
 
         /* =========================================================
-           PESTAÑA DETALLE 4 · DOCUMENTOS (Preparado para Google Drive)
+           PESTAÑA DETALLE 4 · DOCUMENTOS
            ========================================================= */
         _renderDocumentsTab(trip) {
             const docs = trip.documents || [];
@@ -2121,10 +2521,10 @@
                     <div>
                         <strong style="display:block;font-size:13.5px;margin-bottom:2px;">☁️ Integración con Google Drive (Próximamente)</strong>
                         <span style="font-size:12px;color:var(--tm-text-secondary);">
-                            Aquí podrás vincular una carpeta de Google Drive para sincronizar billetes, reservas y seguros automáticamente. De momento puedes adjuntar archivos o enlaces directos.
+                            Aquí podrás vincular una carpeta de Google Drive para sincronizar billetes, reservas y seguros automáticamente.
                         </span>
                     </div>
-                    <button type="button" class="tm-btn tm-btn-ghost tm-btn-sm" disabled title="Disponible en una próxima actualización">
+                    <button type="button" class="tm-btn tm-btn-ghost tm-btn-sm" disabled>
                         Conectar Google Drive (Pronto)
                     </button>
                 </div>
@@ -2132,7 +2532,7 @@
                 <div class="tm-doc-grid">
                     ${docCards || `
                     <div class="tm-empty" style="grid-column:1/-1;background:var(--tm-bg-card);border:1px solid var(--tm-border);border-radius:12px;">
-                        <div style="font-size:36px;margin-bottom:8px;">📂</div>
+                        <div style="font-size:34px;margin-bottom:8px;">📂</div>
                         <strong>No hay documentos guardados en este viaje</strong>
                         <p style="margin:6px 0 14px;">Guarda tarjetas de embarque, reservas de hotel, pólizas de seguro o enlaces de Drive.</p>
                         <button type="button" class="tm-btn tm-btn-primary tm-btn-sm" data-action="add-document-modal">＋ Añadir primer documento</button>
@@ -2142,71 +2542,143 @@
         }
 
         /* =========================================================
-           PESTAÑA DETALLE 5 & GLOBAL 3 · AHORRO Y FINANCIACIÓN
+           PESTAÑA DETALLE 5 · AHORRO Y FINANCIACIÓN (Rediseñada por Pagadores/Fuentes)
            ========================================================= */
-        _privateFundHTML(trip) {
+        _renderTripSavingsTab(trip) {
+            this._ensureDays(trip);
             const ts = this._getTripSavingsData();
-            const saved = ts.saved;
+            const savedFund = ts.saved;
             const planned = this.plannedOf(trip);
             const paid = this.paidOf(trip);
             const remaining = Math.max(planned - paid, 0);
-            const deficit = Math.max(remaining - saved, 0);
-            const coverage = remaining > 0 ? Math.min(Math.round(saved / remaining * 100), 999) : 100;
-            const fundPct = remaining > 0 ? Math.min(Math.round(Math.min(saved, remaining) / remaining * 100), 100) : 100;
+            const paidPct = planned > 0 ? Math.min(Math.round((paid / planned) * 100), 100) : 0;
 
-            const daysLeft = Math.max(this.daysUntil(trip), 0);
-            const monthsLeft = Math.max(daysLeft / 30, 1);
-            const monthlyNeeded = deficit > 0 && daysLeft > 0 ? (deficit / monthsLeft) : 0;
+            const sources = trip.fundingSources || [];
+            const totalAssigned = sources.reduce((s, f) => s + (Number(f.budgeted) || 0), 0);
 
-            const tripDues = this.upcomingPayments(trip).map(d => `
-                <li>
-                    <span>${TripManager.esc(d.item.subcategory)} <span class="muted">(${TripManager.esc(d.category.name)} · vence ${TripManager.shortDate(d.dueDate)})</span></span>
-                    <strong style="color:var(--tm-danger)">${TripManager.fmt(d.pending)}</strong>
-                </li>`).join('');
+            const payerCards = sources.map(src => {
+                const movs = src.movements || [];
+                const srcPaid = movs.filter(m => m.paid).reduce((s, m) => s + (Number(m.amount) || 0), 0);
+                const srcScheduled = movs.filter(m => !m.paid).reduce((s, m) => s + (Number(m.amount) || 0), 0);
+                const srcBudgeted = Number(src.budgeted) || 0;
+                const srcPending = Math.max(srcBudgeted - srcPaid, 0);
+                const pct = srcBudgeted > 0 ? Math.min(Math.round((srcPaid / srcBudgeted) * 100), 100) : (srcPaid > 0 ? 100 : 0);
+                const isOpen = !!this.state.openPayers[src.id];
 
-            const contribs = [...(ts.contributions || [])].slice(-6).reverse().map(c => `
-                <li><span>${TripManager.shortDate(c.date)} · ${TripManager.esc(c.note || 'Aportación')}
-                    ${c.payer ? `<span class="muted">(${TripManager.esc(c.payer)})</span>` : ''}</span>
-                    <strong style="color:var(--tm-success)">+${TripManager.fmt(c.amount)}</strong></li>`).join('');
-
-            return `
-                <div class="tm-fund-grid">
-                    <div class="tm-fund-card"><small>Coste total planificado</small><strong>${TripManager.fmt(planned)}</strong></div>
-                    <div class="tm-fund-card"><small>Ya pagado / Real</small><strong style="color:var(--tm-success)">${TripManager.fmt(paid)}</strong></div>
-                    <div class="tm-fund-card"><small>Restante por pagar</small><strong style="color:var(--tm-danger)">${TripManager.fmt(remaining)}</strong></div>
-                    <div class="tm-fund-card"><small>Fondo de ahorro viajes</small><strong style="color:var(--tm-primary)">${TripManager.fmt(saved)}</strong></div>
-                </div>
-
-                <div class="tm-panel" style="padding:16px 18px;">
-                    <h3 style="font-size:14px;margin:0 0 6px;">Cobertura del fondo de ahorro sobre «${TripManager.esc(trip.name)}»</h3>
-                    <div class="tm-fund-bar"><div class="tm-fund-bar-fill" style="width:${fundPct}%"></div></div>
-                    <div style="display:flex;justify-content:space-between;font-size:12.5px;color:var(--tm-text-secondary);flex-wrap:wrap;gap:6px;">
-                        <span>${coverage >= 100
-                            ? '✅ El fondo de ahorro cubre el 100% de lo pendiente de este viaje'
-                            : `El fondo cubre el ${coverage}% de lo pendiente (faltan ${TripManager.fmt(deficit)})`}</span>
-                        <span>${TripManager.fmt(Math.min(saved, remaining))} / ${TripManager.fmt(remaining)}</span>
+                const movRows = movs.length ? movs.slice().sort((a, b) => String(a.date || '').localeCompare(String(b.date || ''))).map((m, mIdx) => `
+                    <div class="tm-subcat-row">
+                        <button type="button" class="tm-status-tick ${m.paid ? 'st-paid' : 'st-res'}"
+                                data-action="toggle-payer-mov" data-source="${src.id}" data-mov="${m.id}"
+                                title="${m.paid ? 'Pagado (pincha para marcar como previsto pendiente)' : 'Previsto pendiente (pincha para marcar como pagado)'}">
+                            ${m.paid ? '✅' : '⏳'}
+                        </button>
+                        <div class="tm-subcat-info">
+                            <div class="tm-subcat-name">${TripManager.esc(m.concept || 'Aportación / Pago')}</div>
+                            <div class="tm-subcat-detail">
+                                ${m.paid ? 'Abonado el ' : 'Previsto para el '}<strong>${m.date ? TripManager.shortDate(m.date) : 'Sin fecha'}</strong>
+                            </div>
+                        </div>
+                        <span class="tm-badge tm-badge-${m.paid ? 'pagado' : 'reservado'}">${m.paid ? 'Pagado' : 'Previsto'}</span>
+                        <span class="tm-subcat-total" style="color:${m.paid ? 'var(--tm-success)' : 'var(--tm-text)'}">${TripManager.fmt(m.amount)}</span>
+                        <button type="button" class="tm-del" data-action="del-payer-mov" data-source="${src.id}" data-mov="${m.id}" title="Eliminar">✕</button>
                     </div>
-                    ${monthlyNeeded > 0 ? `
-                    <div style="margin-top:10px;padding:9px 12px;border-radius:8px;background:rgba(245,158,11,.1);color:#b45309;font-size:12.5px;">
-                        💡 Ritmo sugerido: ahorrando <strong>${TripManager.fmt(monthlyNeeded)}/mes</strong> durante los próximos ${daysLeft} días cubrirás todo el viaje sin descuadrar la cuenta común.
-                    </div>` : ''}
-                    <div style="margin-top:14px;display:flex;gap:10px;flex-wrap:wrap;">
-                        <button type="button" class="tm-btn tm-btn-primary tm-btn-sm" data-action="contribution-modal">＋ Registrar aportación al fondo</button>
-                    </div>
-                </div>
+                `).join('') : `<div class="tm-empty" style="padding:10px;">Sin movimientos registrados en esta fuente todavía.</div>`;
 
-                <div class="tm-two-col">
-                    <div class="tm-panel" style="padding:16px 18px;">
-                        <h3 style="font-size:14px;margin:0 0 8px;">📆 Pendiente de abonar en este viaje</h3>
-                        <ul class="tm-list">${tripDues || '<li><span class="muted">✅ Todas las reservas de este viaje están pagadas.</span></li>'}</ul>
+                return `
+                <div class="tm-payer-card ${isOpen ? 'open' : ''}">
+                    <div class="tm-payer-head" data-action="toggle-payer-card" data-source="${src.id}">
+                        <div style="display:flex;align-items:center;gap:10px;min-width:0;">
+                            <span style="font-size:20px;">${src.icon || '💳'}</span>
+                            <div style="min-width:0;">
+                                <div style="font-weight:800;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${TripManager.esc(src.name)}</div>
+                                <div class="tm-progress-track" style="height:5px;width:110px;margin-top:4px;">
+                                    <div class="tm-progress-fill ok" style="width:${pct}%"></div>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="tm-payer-stat">
+                            <small>Presupuestado</small>
+                            <strong>${TripManager.fmt(srcBudgeted)}</strong>
+                        </div>
+                        <div class="tm-payer-stat">
+                            <small>Pagado ya</small>
+                            <strong style="color:var(--tm-success)">${TripManager.fmt(srcPaid)}</strong>
+                        </div>
+                        <div class="tm-payer-stat">
+                            <small>Pendiente / Queda</small>
+                            <strong style="color:${srcPending > 0 ? 'var(--tm-danger)' : 'var(--tm-success)'}">
+                                ${TripManager.fmt(srcPending)}
+                                ${srcScheduled > 0 ? `<span style="font-size:10px;color:var(--tm-warning);display:block;">(${TripManager.fmt(srcScheduled)} previsto)</span>` : ''}
+                            </strong>
+                        </div>
+
+                        <div style="display:flex;align-items:center;gap:6px;" onclick="event.stopPropagation()">
+                            <button type="button" class="tm-btn tm-btn-ghost tm-btn-sm" data-action="add-payer-mov" data-source="${src.id}" title="Añadir pago o previsión">＋ Mov.</button>
+                            <button type="button" class="tm-btn tm-btn-ghost tm-btn-sm" data-action="edit-payer-source" data-source="${src.id}" title="Editar presupuestado">✏️</button>
+                            <span style="font-size:11px;color:var(--tm-text-muted);padding-left:4px;">${isOpen ? '▼' : '▶'}</span>
+                        </div>
                     </div>
-                    <div class="tm-panel" style="padding:16px 18px;">
-                        <h3 style="font-size:14px;margin:0 0 8px;">💰 Últimas aportaciones al fondo</h3>
-                        <ul class="tm-list">${contribs || '<li><span class="muted">Sin aportaciones registradas todavía.</span></li>'}</ul>
+                    <div class="tm-payer-body">
+                        ${movRows}
                     </div>
                 </div>`;
+            }).join('');
+
+            const diffAssign = planned - totalAssigned;
+
+            return `
+            <section class="tm-detail-section">
+                <div class="tm-fund-grid">
+                    <div class="tm-fund-card">
+                        <small>Coste total planificado</small>
+                        <strong>${TripManager.fmt(planned)}</strong>
+                        <div class="tm-progress-track" style="height:5px;margin-top:7px;">
+                            <div class="tm-progress-fill ok" style="width:${paidPct}%"></div>
+                        </div>
+                        <span style="font-size:10.5px;color:var(--tm-text-muted);">${paidPct}% cubierto/pagado</span>
+                    </div>
+                    <div class="tm-fund-card">
+                        <small>Ya pagado / Real</small>
+                        <strong style="color:var(--tm-success)">${TripManager.fmt(paid)}</strong>
+                    </div>
+                    <div class="tm-fund-card">
+                        <small>Restante por pagar</small>
+                        <strong style="color:${remaining > 0 ? 'var(--tm-danger)' : 'var(--tm-success)'}">${TripManager.fmt(remaining)}</strong>
+                    </div>
+                    <div class="tm-fund-card">
+                        <small>Fondo ahorro viajes</small>
+                        <strong style="color:var(--tm-primary)">${TripManager.fmt(savedFund)}</strong>
+                    </div>
+                </div>
+
+                <div class="tm-detail-section-head" style="margin-top:18px;">
+                    <h3>👥 Reparto y movimientos por pagador / fuente</h3>
+                    <button type="button" class="tm-btn tm-btn-primary tm-btn-sm" data-action="add-payer-source">
+                        ＋ Añadir pagador / fuente
+                    </button>
+                </div>
+
+                <div class="tm-payers-list">
+                    ${payerCards}
+                </div>
+
+                <div style="margin-top:12px;padding:10px 14px;border-radius:10px;background:rgba(148,163,184,.08);border:1px solid var(--tm-border);display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;font-size:12.5px;">
+                    <span>Total presupuestado entre pagadores: <strong>${TripManager.fmt(totalAssigned)}</strong> de <strong>${TripManager.fmt(planned)}</strong></span>
+                    <span style="font-weight:700;color:${Math.abs(diffAssign) < 1 ? 'var(--tm-success)' : 'var(--tm-warning)'}">
+                        ${Math.abs(diffAssign) < 1
+                            ? '✅ 100% del viaje repartido'
+                            : diffAssign > 0
+                                ? `Faltan ${TripManager.fmt(diffAssign)} por asignar`
+                                : `Exceso de ${TripManager.fmt(Math.abs(diffAssign))} asignado`}
+                    </span>
+                </div>
+            </section>`;
         }
 
+        /* =========================================================
+           TAB GLOBAL 3 · AHORRO Y FINANCIACIÓN GLOBAL
+           ========================================================= */
         _render_ahorro() {
             const view = this.mount.querySelector('#tm-view-ahorro');
             const ts = this._getTripSavingsData();
@@ -2223,7 +2695,7 @@
                     <strong style="color:var(--tm-success)">+${TripManager.fmt(c.amount)}</strong></li>`).join('');
 
             const dueRows = dues.map(d => `
-                <li><span>${TripManager.esc(d.item.subcategory)} <span class="muted">· ${TripManager.esc(d.trip.name)}</span></span>
+                <li><span>${TripManager.esc(d.title)} <span class="muted">· ${TripManager.esc(d.trip.name)}</span></span>
                     <strong style="white-space:nowrap">${TripManager.fmt(d.pending)} <span class="muted">(${TripManager.shortDate(d.dueDate)})</span></strong></li>`).join('');
 
             view.innerHTML = `
@@ -2245,12 +2717,10 @@
                             <li><span>Total ya pagado</span><strong style="color:var(--tm-success)">${TripManager.fmt(totalPaid)}</strong></li>
                             <li><span>Restante por financiar</span><strong style="color:var(--tm-danger)">${TripManager.fmt(Math.max(totalPlanned - totalPaid, 0))}</strong></li>
                             <li><span>Ahorro disponible en fondo</span><strong>${TripManager.fmt(saved)}</strong></li>
-                            <li><span>Cobertura del ahorro sobre el restante</span>
-                                <strong>${totalPlanned - totalPaid > 0 ? Math.round(Math.min(saved / (totalPlanned - totalPaid), 1) * 100) : 100}%</strong></li>
                         </ul>
                     </div>
                     <div class="tm-panel">
-                        <h3>📆 Próximos vencimientos de pago</h3>
+                        <h3>📆 Próximos vencimientos y reservas pendientes</h3>
                         <ul class="tm-list">${dueRows || '<li><span class="muted">No hay vencimientos programados.</span></li>'}</ul>
                     </div>
                 </div>
@@ -2261,9 +2731,10 @@
         }
 
         /* =========================================================================
-           MODALES (Actividad, Gasto Diario, Notas/Consejos, Documentos, Pagos)
+           MODALES UNIFICADOS
            ========================================================================= */
         openModal(title, subtitle, bodyHTML, large = false) {
+            this._closeNumberDial();
             const overlay = this.mount.querySelector('#tm-modal-overlay');
             const modalBox = overlay.querySelector('.tm-modal');
             modalBox.classList.toggle('tm-modal-lg', !!large);
@@ -2278,8 +2749,483 @@
         }
 
         closeModal() {
+            this._closeNumberDial();
             const overlay = this.mount && this.mount.querySelector('#tm-modal-overlay');
             if (overlay) { overlay.classList.remove('active'); overlay.setAttribute('aria-hidden', 'true'); }
+        }
+
+        /* --- Modal Unificado de Concepto en Presupuesto Diario --- */
+        _openDailyItemModal(trip, dayIdx, itemIdx = null) {
+            const day = trip.days[dayIdx];
+            if (!day) return;
+            const isEdit = itemIdx !== null && day.items[itemIdx];
+            const item = isEdit ? day.items[itemIdx] : {
+                category: 'Alojamiento',
+                description: '',
+                budgeted: 0,
+                real: 0,
+                status: 'no_reservado',
+                dueDate: '',
+                notifyDaysBefore: 30,
+                activityId: null,
+                notes: ''
+            };
+
+            const catNames = [...new Set((trip.categories || []).map(c => c.name).concat(Object.keys(CATEGORY_META)))];
+            const catOpts = catNames.map(name => {
+                const st = this._catStyle(name);
+                return `<option value="${TripManager.esc(name)}" ${item.category === name ? 'selected' : ''}>${st.icon} ${TripManager.esc(name)}</option>`;
+            }).join('');
+
+            const notifyOpts = [
+                { val: 0, label: 'Sin notificación previa' },
+                { val: 1, label: '1 día antes' },
+                { val: 7, label: '1 semana antes (7 días)' },
+                { val: 15, label: '15 días antes' },
+                { val: 30, label: '1 mes antes (30 días)' },
+                { val: 60, label: '2 meses antes (60 días)' }
+            ];
+
+            this.openModal(
+                isEdit ? '⚙️ Ajustes del concepto en presupuesto' : '➕ Añadir gasto al presupuesto diario',
+                `${TripManager.cap(TripManager.longDate(day.date))}`,
+                `<form id="tm-daily-item-form" autocomplete="off">
+                    <div class="tm-form-grid">
+                        <div class="tm-field"><label>Categoría</label>
+                            <select class="tm-input" id="di-cat">${catOpts}</select>
+                        </div>
+                        <div class="tm-field"><label>Estado reserva / pago</label>
+                            <select class="tm-input" id="di-status">
+                                <option value="no_reservado" ${item.status === 'no_reservado' ? 'selected' : ''}>⬜ No reservado</option>
+                                <option value="reservado" ${item.status === 'reservado' ? 'selected' : ''}>🔖 Reservado (pendiente de pago)</option>
+                                <option value="pagado" ${item.status === 'pagado' ? 'selected' : ''}>✅ Pagado</option>
+                            </select>
+                        </div>
+                        <div class="tm-field full"><label>Descripción / Concepto *</label>
+                            <input class="tm-input" id="di-desc" required value="${TripManager.esc(item.description)}" placeholder="Ej. Vuelo ida y vuelta, Hotel, Cena...">
+                        </div>
+                        <div class="tm-field"><label>Presupuesto (€)</label>
+                            <input class="tm-input" id="di-budgeted" type="number" min="0" step="0.01" value="${item.budgeted || 0}">
+                        </div>
+                        <div class="tm-field"><label>Gasto Real (€)</label>
+                            <input class="tm-input" id="di-real" type="number" min="0" step="0.01" value="${item.real || 0}">
+                        </div>
+                        <div class="tm-field"><label>Fecha límite / margen</label>
+                            <input class="tm-input" id="di-due" type="date" value="${item.dueDate || ''}">
+                        </div>
+                        <div class="tm-field"><label>Notificación en Resumen y Calendario</label>
+                            <select class="tm-input" id="di-notify">
+                                ${notifyOpts.map(o => `<option value="${o.val}" ${Number(item.notifyDaysBefore) === o.val ? 'selected' : ''}>${o.label}</option>`).join('')}
+                            </select>
+                        </div>
+                        <div class="tm-field full"><label>Notas</label>
+                            <input class="tm-input" id="di-notes" value="${TripManager.esc(item.notes || '')}" placeholder="Localizador, condiciones de cancelación...">
+                        </div>
+                        <div class="tm-field full" style="background:rgba(37,99,235,.06);border:1px solid rgba(37,99,235,.2);padding:10px 12px;border-radius:8px;">
+                            <label style="display:flex;align-items:center;gap:8px;cursor:pointer;text-transform:none;font-size:12.5px;color:var(--tm-text);">
+                                <input type="checkbox" id="di-include-plan" ${item.activityId ? 'checked' : ''}>
+                                🎯 Incluir también en Planificación Diaria (desmárcalo para hotel, avión o gastos sin horario)
+                            </label>
+                        </div>
+                    </div>
+                    <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:15px;">
+                        ${isEdit ? '<button type="button" class="tm-btn tm-btn-ghost" id="di-del-btn" style="margin-right:auto;color:var(--tm-danger)">🗑️ Eliminar</button>' : ''}
+                        <button type="button" class="tm-btn tm-btn-ghost" data-action="close-modal">Cancelar</button>
+                        <button type="submit" class="tm-btn tm-btn-primary">💾 Guardar cambios</button>
+                    </div>
+                </form>`
+            );
+
+            const form = this.mount.querySelector('#tm-daily-item-form');
+            const statusSel = form.querySelector('#di-status');
+            const budInput = form.querySelector('#di-budgeted');
+            const realInput = form.querySelector('#di-real');
+
+            // Si el usuario selecciona "Pagado" y el real estaba en 0, igualarlo automáticamente al presupuestado
+            statusSel.addEventListener('change', () => {
+                if (statusSel.value === 'pagado') {
+                    const b = parseFloat(budInput.value) || 0;
+                    const r = parseFloat(realInput.value) || 0;
+                    if (r === 0 && b > 0) realInput.value = b;
+                }
+            });
+
+            if (isEdit) {
+                form.querySelector('#di-del-btn').addEventListener('click', () => {
+                    const removed = day.items.splice(itemIdx, 1)[0];
+                    if (removed && removed.activityId) {
+                        trip.activities = (trip.activities || []).filter(a => a.id !== removed.activityId);
+                    }
+                    this._syncTripToBridge(trip);
+                    this._schedulePersist();
+                    this.closeModal();
+                    this._render_detail();
+                    this._toast('Concepto eliminado');
+                });
+            }
+
+            form.addEventListener('submit', (e) => {
+                e.preventDefault();
+                const category = form.querySelector('#di-cat').value;
+                const status = statusSel.value;
+                const description = form.querySelector('#di-desc').value.trim() || category;
+                const budgeted = Math.max(parseFloat(budInput.value) || 0, 0);
+                let real = Math.max(parseFloat(realInput.value) || 0, 0);
+                if (status === 'pagado' && real === 0 && budgeted > 0) real = budgeted;
+                const dueDate = form.querySelector('#di-due').value || '';
+                const notifyDaysBefore = parseInt(form.querySelector('#di-notify').value, 10) || 0;
+                const notes = form.querySelector('#di-notes').value.trim();
+                const includePlan = form.querySelector('#di-include-plan').checked;
+
+                let activityId = item.activityId || null;
+                if (includePlan) {
+                    if (activityId) {
+                        const act = (trip.activities || []).find(a => a.id === activityId);
+                        if (act) {
+                            act.category = category;
+                            act.title = description;
+                            act.cost = budgeted;
+                            act.notes = notes;
+                            act.paid = status === 'pagado';
+                        } else {
+                            activityId = TripManager.uid('act');
+                            trip.activities.push({
+                                id: activityId, day: day.date, category, title: description,
+                                time: '—', location: '', cost: budgeted, payer: this._getProfiles()[0] || 'Nena',
+                                notes, paid: status === 'pagado'
+                            });
+                        }
+                    } else {
+                        activityId = TripManager.uid('act');
+                        trip.activities.push({
+                            id: activityId, day: day.date, category, title: description,
+                            time: '—', location: '', cost: budgeted, payer: this._getProfiles()[0] || 'Nena',
+                            notes, paid: status === 'pagado'
+                        });
+                    }
+                } else if (activityId) {
+                    // Se desmarcó incluir en planificación diaria
+                    trip.activities = (trip.activities || []).filter(a => a.id !== activityId);
+                    activityId = null;
+                }
+
+                const updatedData = {
+                    id: isEdit ? item.id : TripManager.uid('di'),
+                    activityId,
+                    category,
+                    description,
+                    time: isEdit ? (item.time || '—') : '—',
+                    budgeted,
+                    real,
+                    status,
+                    dueDate,
+                    notifyDaysBefore,
+                    notes
+                };
+
+                if (isEdit) day.items[itemIdx] = updatedData;
+                else day.items.push(updatedData);
+
+                this._sortDayItemsLikePlanning(trip, day);
+                this._syncTripToBridge(trip);
+                this._schedulePersist();
+                this.closeModal();
+                this._render_detail();
+                this._toast(isEdit ? 'Concepto actualizado' : 'Gasto añadido al presupuesto');
+            });
+        }
+
+        /* --- Modal de Actividad en Planificación Diaria (con ajustes financieros integrados) --- */
+        _openActivityFormModal(trip, dayIso, activityId) {
+            this._ensureDays(trip);
+            const existing = activityId ? (trip.activities || []).find(a => a.id === activityId) : null;
+            const isEdit = !!existing;
+            const catNames = [...new Set((trip.categories || []).map(c => c.name).concat(Object.keys(CATEGORY_META)))];
+            const currentCat = (existing && existing.category) || 'Actividades';
+            const catOpts = catNames.map(name => {
+                const st = this._catStyle(name);
+                return `<option value="${TripManager.esc(name)}" ${currentCat === name ? 'selected' : ''}>${st.icon} ${TripManager.esc(name)}</option>`;
+            }).join('');
+
+            // Buscar si ya tiene un ítem vinculado en Presupuesto Diario
+            let linkedBudget = null;
+            if (isEdit) {
+                for (const d of (trip.days || [])) {
+                    const found = (d.items || []).find(it => it.activityId === existing.id);
+                    if (found) { linkedBudget = found; break; }
+                }
+            }
+
+            const hasBudgetLink = !!linkedBudget || (existing && (existing.cost || 0) > 0);
+            const bStatus = linkedBudget ? linkedBudget.status : 'no_reservado';
+            const bDue = linkedBudget ? (linkedBudget.dueDate || '') : '';
+            const bNotify = linkedBudget ? (Number(linkedBudget.notifyDaysBefore) || 0) : 30;
+            const bReal = linkedBudget ? (linkedBudget.real || 0) : 0;
+
+            const notifyOpts = [
+                { val: 0, label: 'Sin notificación previa' },
+                { val: 1, label: '1 día antes' },
+                { val: 7, label: '1 semana antes (7 días)' },
+                { val: 15, label: '15 días antes' },
+                { val: 30, label: '1 mes antes (30 días)' },
+                { val: 60, label: '2 meses antes (60 días)' }
+            ];
+
+            this.openModal(
+                isEdit ? '✏️ Editar actividad y ajustes' : '➕ Nueva actividad en planificación',
+                TripManager.cap(TripManager.longDate(dayIso)),
+                `<form id="tm-act-form">
+                    <div class="tm-form-grid">
+                        <div class="tm-field"><label>Categoría *</label>
+                            <select class="tm-input" id="ac-cat">${catOpts}</select></div>
+                        <div class="tm-field"><label>Horario (opcional)</label>
+                            <input class="tm-input" id="ac-time"
+                                   value="${existing && existing.time !== '—' ? TripManager.esc(existing.time || '') : ''}"
+                                   placeholder="Ej. 10:00"></div>
+                        <div class="tm-field full"><label>Descripción / Actividad *</label>
+                            <input class="tm-input" id="ac-title" required
+                                   value="${existing ? TripManager.esc(existing.title) : ''}"
+                                   placeholder="Ej. Vuelo Madrid - Roma, Visita Coliseo, Cena Trastevere..."></div>
+                        <div class="tm-field full"><label>Notas o texto adicional</label>
+                            <textarea class="tm-input" id="ac-notes" rows="2" placeholder="Detalles, código de reserva, consejos...">${existing ? TripManager.esc(existing.notes || '') : ''}</textarea></div>
+
+                        <div class="tm-field full" style="background:rgba(37,99,235,.06);border:1px solid rgba(37,99,235,.22);padding:11px 12px;border-radius:10px;">
+                            <label style="display:flex;align-items:center;gap:8px;cursor:pointer;text-transform:none;font-size:13px;color:var(--tm-primary);margin-bottom:0;">
+                                <input type="checkbox" id="ac-link-budget" ${hasBudgetLink ? 'checked' : ''}>
+                                💰 Vincular con Presupuesto Diario (configurar coste, real, estado y avisos aquí mismo)
+                            </label>
+
+                            <div id="ac-budget-fields" style="display:${hasBudgetLink ? 'grid' : 'none'};grid-template-columns:1fr 1fr;gap:10px;margin-top:11px;padding-top:10px;border-top:1px dashed rgba(37,99,235,.25);">
+                                <div class="tm-field"><label>Presupuesto / Estimado (€)</label>
+                                    <input class="tm-input" id="ac-cost" type="number" min="0" step="0.01" value="${existing ? (existing.cost || 0) : 0}">
+                                </div>
+                                <div class="tm-field"><label>Gasto Real (€)</label>
+                                    <input class="tm-input" id="ac-real" type="number" min="0" step="0.01" value="${bReal}">
+                                </div>
+                                <div class="tm-field"><label>Estado reserva / pago</label>
+                                    <select class="tm-input" id="ac-status">
+                                        <option value="no_reservado" ${bStatus === 'no_reservado' ? 'selected' : ''}>⬜ No reservado</option>
+                                        <option value="reservado" ${bStatus === 'reservado' ? 'selected' : ''}>🔖 Reservado (pendiente pago)</option>
+                                        <option value="pagado" ${bStatus === 'pagado' ? 'selected' : ''}>✅ Pagado</option>
+                                    </select>
+                                </div>
+                                <div class="tm-field"><label>Fecha límite / margen</label>
+                                    <input class="tm-input" id="ac-due" type="date" value="${bDue}">
+                                </div>
+                                <div class="tm-field full"><label>Notificación previa</label>
+                                    <select class="tm-input" id="ac-notify">
+                                        ${notifyOpts.map(o => `<option value="${o.val}" ${bNotify === o.val ? 'selected' : ''}>${o.label}</option>`).join('')}
+                                    </select>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                    <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:14px;">
+                        ${isEdit ? '<button type="button" class="tm-btn tm-btn-ghost" id="ac-del" style="margin-right:auto;color:var(--tm-danger)">🗑️ Eliminar</button>' : ''}
+                        <button type="button" class="tm-btn tm-btn-ghost" data-action="close-modal">Cancelar</button>
+                        <button type="submit" class="tm-btn tm-btn-primary">💾 Guardar</button>
+                    </div>
+                </form>`,
+                true
+            );
+
+            const form = this.mount.querySelector('#tm-act-form');
+            const linkChk = form.querySelector('#ac-link-budget');
+            const budgetBox = form.querySelector('#ac-budget-fields');
+            const statusSel = form.querySelector('#ac-status');
+            const costInp = form.querySelector('#ac-cost');
+            const realInp = form.querySelector('#ac-real');
+
+            linkChk.addEventListener('change', () => {
+                budgetBox.style.display = linkChk.checked ? 'grid' : 'none';
+            });
+
+            statusSel.addEventListener('change', () => {
+                if (statusSel.value === 'pagado') {
+                    const c = parseFloat(costInp.value) || 0;
+                    const r = parseFloat(realInp.value) || 0;
+                    if (r === 0 && c > 0) realInp.value = c;
+                }
+            });
+
+            const delBtn = form.querySelector('#ac-del');
+            if (delBtn) {
+                delBtn.addEventListener('click', () => {
+                    trip.activities = (trip.activities || []).filter(a => a.id !== activityId);
+                    this._removeActivityFromDailyBudget(trip, activityId);
+                    this._syncTripToBridge(trip);
+                    this._schedulePersist();
+                    this.closeModal();
+                    this._render_detail();
+                    this._toast('Actividad eliminada de planificación y presupuesto');
+                });
+            }
+
+            form.addEventListener('submit', (e) => {
+                e.preventDefault();
+                const title = form.querySelector('#ac-title').value.trim();
+                if (!title) { this._toast('La descripción es obligatoria', 'error'); return; }
+
+                const linkToBudget = linkChk.checked;
+                const cost = linkToBudget ? Math.max(parseFloat(costInp.value) || 0, 0) : 0;
+                const status = statusSel.value;
+                let real = linkToBudget ? Math.max(parseFloat(realInp.value) || 0, 0) : 0;
+                if (linkToBudget && status === 'pagado' && real === 0 && cost > 0) real = cost;
+
+                const payload = {
+                    day: dayIso,
+                    category: form.querySelector('#ac-cat').value,
+                    title,
+                    time: form.querySelector('#ac-time').value.trim() || '—',
+                    location: existing ? (existing.location || '') : '',
+                    cost,
+                    payer: existing ? existing.payer : (this._getProfiles()[0] || 'Nena'),
+                    notes: form.querySelector('#ac-notes').value.trim(),
+                    paid: status === 'pagado'
+                };
+
+                if (!trip.activities) trip.activities = [];
+                let savedAct;
+                if (isEdit) {
+                    Object.assign(existing, payload);
+                    savedAct = existing;
+                } else {
+                    savedAct = { id: TripManager.uid('act'), ...payload };
+                    trip.activities.push(savedAct);
+                }
+
+                this._syncActivityToDailyBudget(trip, savedAct, {
+                    linkToBudget,
+                    real,
+                    status,
+                    dueDate: form.querySelector('#ac-due').value || '',
+                    notifyDaysBefore: parseInt(form.querySelector('#ac-notify').value, 10) || 0
+                });
+
+                this._syncTripToBridge(trip);
+                this._schedulePersist();
+                this.closeModal();
+                this._render_detail();
+                this._toast(isEdit ? 'Actividad y ajustes actualizados' : 'Actividad añadida');
+            });
+        }
+
+        /* --- Modales de Pagadores / Fuentes en Ahorro y Financiación --- */
+        _openPayerSourceModal(trip, sourceId = null) {
+            const existing = sourceId ? (trip.fundingSources || []).find(s => s.id === sourceId) : null;
+            const isEdit = !!existing;
+            const icons = ['👩', '👨', '🏦', '🛒', '💳', '💶', '🎁', '✈️'];
+            this.openModal(
+                isEdit ? '✏️ Editar pagador / fuente' : '➕ Nueva fuente / pagador',
+                TripManager.esc(trip.name),
+                `<form id="tm-payer-source-form">
+                    <div class="tm-form-grid">
+                        <div class="tm-field"><label>Icono</label>
+                            <select class="tm-input" id="ps-icon">${icons.map(ic => `<option value="${ic}" ${existing && existing.icon === ic ? 'selected' : ''}>${ic}</option>`).join('')}</select>
+                        </div>
+                        <div class="tm-field"><label>Presupuestado a aportar (€)</label>
+                            <input class="tm-input" id="ps-budgeted" type="number" min="0" step="10" value="${existing ? (existing.budgeted || 0) : 0}">
+                        </div>
+                        <div class="tm-field full"><label>Nombre del pagador o cuenta *</label>
+                            <input class="tm-input" id="ps-name" required value="${existing ? TripManager.esc(existing.name) : ''}" placeholder="Ej. Nena, Bombón, Ahorro Viajes, Groceries...">
+                        </div>
+                    </div>
+                    <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:15px;">
+                        ${isEdit ? '<button type="button" class="tm-btn tm-btn-ghost" id="ps-del" style="margin-right:auto;color:var(--tm-danger)">🗑️ Eliminar fuente</button>' : ''}
+                        <button type="button" class="tm-btn tm-btn-ghost" data-action="close-modal">Cancelar</button>
+                        <button type="submit" class="tm-btn tm-btn-primary">💾 Guardar</button>
+                    </div>
+                </form>`
+            );
+
+            const form = this.mount.querySelector('#tm-payer-source-form');
+            if (isEdit) {
+                form.querySelector('#ps-del').addEventListener('click', () => {
+                    trip.fundingSources = (trip.fundingSources || []).filter(s => s.id !== sourceId);
+                    this._schedulePersist();
+                    this.closeModal();
+                    this._render_detail();
+                    this._toast('Fuente eliminada');
+                });
+            }
+
+            form.addEventListener('submit', (e) => {
+                e.preventDefault();
+                const name = form.querySelector('#ps-name').value.trim();
+                if (!name) return;
+                const icon = form.querySelector('#ps-icon').value;
+                const budgeted = Math.max(parseFloat(form.querySelector('#ps-budgeted').value) || 0, 0);
+
+                if (isEdit) {
+                    existing.name = name;
+                    existing.icon = icon;
+                    existing.budgeted = budgeted;
+                } else {
+                    const ns = { id: TripManager.uid('fs'), name, icon, budgeted, movements: [] };
+                    trip.fundingSources.push(ns);
+                    this.state.openPayers[ns.id] = true;
+                }
+                this._schedulePersist();
+                this.closeModal();
+                this._render_detail();
+                this._toast(isEdit ? 'Pagador actualizado' : 'Pagador añadido');
+            });
+        }
+
+        _openPayerMovementModal(trip, sourceId) {
+            const src = (trip.fundingSources || []).find(s => s.id === sourceId);
+            if (!src) return;
+            this.openModal(
+                `💶 Añadir movimiento en ${TripManager.esc(src.name)}`,
+                'Registra una aportación ya pagada o un pago previsto futuro',
+                `<form id="tm-payer-mov-form">
+                    <div class="tm-form-grid">
+                        <div class="tm-field full"><label>Concepto *</label>
+                            <input class="tm-input" id="pm-concept" required placeholder="Ej. Aportación inicial, Pago vuelos, Cuota prevista...">
+                        </div>
+                        <div class="tm-field"><label>Importe (€) *</label>
+                            <input class="tm-input" id="pm-amount" type="number" min="0.01" step="0.01" required placeholder="0.00">
+                        </div>
+                        <div class="tm-field"><label>Fecha (real o prevista) *</label>
+                            <input class="tm-input" id="pm-date" type="date" required value="${this.today}">
+                        </div>
+                        <div class="tm-field full"><label>Estado del movimiento</label>
+                            <select class="tm-input" id="pm-paid">
+                                <option value="true">✅ Ya pagado / aportado</option>
+                                <option value="false">⏳ Pendiente previsto (a pagar en esa fecha)</option>
+                            </select>
+                        </div>
+                    </div>
+                    <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:15px;">
+                        <button type="button" class="tm-btn tm-btn-ghost" data-action="close-modal">Cancelar</button>
+                        <button type="submit" class="tm-btn tm-btn-primary">✔ Añadir movimiento</button>
+                    </div>
+                </form>`
+            );
+
+            this.mount.querySelector('#tm-payer-mov-form').addEventListener('submit', (e) => {
+                e.preventDefault();
+                const f = e.target;
+                const concept = f.querySelector('#pm-concept').value.trim();
+                const amount = Math.max(parseFloat(f.querySelector('#pm-amount').value) || 0, 0);
+                const date = f.querySelector('#pm-date').value;
+                const paid = f.querySelector('#pm-paid').value === 'true';
+                if (!concept || !(amount > 0)) return;
+
+                if (!Array.isArray(src.movements)) src.movements = [];
+                src.movements.push({
+                    id: TripManager.uid('pm'),
+                    concept,
+                    amount,
+                    date,
+                    paid
+                });
+                this.state.openPayers[src.id] = true;
+                this._schedulePersist();
+                this.closeModal();
+                this._render_detail();
+                this._toast(paid ? 'Pago registrado' : 'Previsión de pago añadida');
+            });
         }
 
         /* --- Modal de Notas y Consejos en Planificación Diaria --- */
@@ -2466,203 +3412,6 @@
                     saveDoc(urlInput, '', false);
                 }
             });
-        }
-
-        /* --- Modal para añadir línea directa en Presupuesto Diario --- */
-        _openAddLineModal(trip, dayIdx) {
-            const catNames = [...new Set((trip.categories || []).map(c => c.name).concat(Object.keys(CATEGORY_META)))];
-            const opts = catNames.map(name => {
-                const st = this._catStyle(name);
-                return `<option value="${TripManager.esc(name)}">${st.icon} ${TripManager.esc(name)}</option>`;
-            }).join('');
-
-            this.openModal(
-                '➕ Añadir gasto al presupuesto diario',
-                `${TripManager.cap(TripManager.longDate(trip.days[dayIdx].date))}`,
-                `<form id="tm-add-line-form">
-                    <div class="tm-form-grid">
-                        <div class="tm-field"><label>Categoría</label>
-                            <select class="tm-input" id="al-cat">${opts}<option value="__custom__">+ Otra…</option></select>
-                        </div>
-                        <div class="tm-field" id="al-custom-wrap" style="display:none">
-                            <label>Nueva categoría</label>
-                            <input class="tm-input" id="al-custom" placeholder="Ej. Souvenirs">
-                        </div>
-                        <div class="tm-field full"><label>Descripción / Concepto *</label>
-                            <input class="tm-input" id="al-desc" required placeholder="Ej. Noche de hotel, Vuelo, Cena, Metro...">
-                        </div>
-                        <div class="tm-field"><label>Presupuesto (€)</label>
-                            <input class="tm-input" id="al-budgeted" type="number" min="0" step="0.01" value="0">
-                        </div>
-                        <div class="tm-field"><label>Gasto real (€)</label>
-                            <input class="tm-input" id="al-real" type="number" min="0" step="0.01" value="0">
-                        </div>
-                        <div class="tm-field full" style="background:rgba(148,163,184,.08);padding:10px 12px;border-radius:8px;">
-                            <label style="display:flex;align-items:center;gap:8px;cursor:pointer;text-transform:none;font-size:12.5px;color:var(--tm-text);">
-                                <input type="checkbox" id="al-include-plan">
-                                Incluir también en Planificación Diaria (desmarcado por defecto para hotel, avión o gastos sueltos)
-                            </label>
-                        </div>
-                    </div>
-                    <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:14px;">
-                        <button type="button" class="tm-btn tm-btn-ghost" data-action="close-modal">Cancelar</button>
-                        <button type="submit" class="tm-btn tm-btn-primary">✔ Añadir gasto</button>
-                    </div>
-                </form>`
-            );
-
-            const form = this.mount.querySelector('#tm-add-line-form');
-            const catSel = form.querySelector('#al-cat');
-            const customWrap = form.querySelector('#al-custom-wrap');
-            catSel.addEventListener('change', () => {
-                customWrap.style.display = catSel.value === '__custom__' ? '' : 'none';
-            });
-
-            form.addEventListener('submit', (e) => {
-                e.preventDefault();
-                let cat = catSel.value;
-                if (cat === '__custom__') cat = form.querySelector('#al-custom').value.trim();
-                if (!cat) { this._toast('Indica una categoría', 'error'); return; }
-
-                const desc = form.querySelector('#al-desc').value.trim() || cat;
-                const budgeted = Math.max(parseFloat(form.querySelector('#al-budgeted').value) || 0, 0);
-                const real = Math.max(parseFloat(form.querySelector('#al-real').value) || 0, 0);
-                const includePlan = form.querySelector('#al-include-plan').checked;
-
-                let activityId = null;
-                if (includePlan) {
-                    activityId = TripManager.uid('act');
-                    trip.activities.push({
-                        id: activityId,
-                        day: trip.days[dayIdx].date,
-                        category: cat,
-                        title: desc,
-                        time: '—',
-                        location: '',
-                        cost: budgeted,
-                        payer: this._getProfiles()[0] || 'Nena',
-                        notes: '',
-                        paid: real > 0
-                    });
-                }
-
-                trip.days[dayIdx].items.push({
-                    activityId,
-                    category: cat,
-                    description: desc,
-                    budgeted,
-                    real
-                });
-
-                this._syncTripToBridge(trip);
-                this._schedulePersist();
-                this.closeModal();
-                this._render_detail();
-                this._toast(`«${desc}» añadido al presupuesto diario`);
-            });
-        }
-
-        /* --- Modal para añadir/editar actividad en Planificación Diaria (conecta con Presupuesto Diario) --- */
-        _openActivityFormModal(trip, dayIso, activityId) {
-            const existing = activityId ? (trip.activities || []).find(a => a.id === activityId) : null;
-            const isEdit = !!existing;
-            const catNames = [...new Set((trip.categories || []).map(c => c.name).concat(Object.keys(CATEGORY_META)))];
-            const currentCat = (existing && existing.category) || 'Actividades';
-            const catOpts = catNames.map(name => {
-                const st = this._catStyle(name);
-                return `<option value="${TripManager.esc(name)}" ${currentCat === name ? 'selected' : ''}>${st.icon} ${TripManager.esc(name)}</option>`;
-            }).join('');
-
-            this.openModal(
-                isEdit ? '✏️ Editar actividad' : '➕ Nueva actividad en planificación',
-                TripManager.cap(TripManager.longDate(dayIso)),
-                `<form id="tm-act-form">
-                    <div class="tm-form-grid">
-                        <div class="tm-field"><label>Categoría *</label>
-                            <select class="tm-input" id="ac-cat">${catOpts}</select></div>
-                        <div class="tm-field"><label>Horario (opcional)</label>
-                            <input class="tm-input" id="ac-time"
-                                   value="${existing && existing.time !== '—' ? TripManager.esc(existing.time || '') : ''}"
-                                   placeholder="Ej. 10:00"></div>
-                        <div class="tm-field full"><label>Descripción / Actividad *</label>
-                            <input class="tm-input" id="ac-title" required
-                                   value="${existing ? TripManager.esc(existing.title) : ''}"
-                                   placeholder="Ej. Vuelo Madrid - Roma, Visita Coliseo, Cena Trastevere..."></div>
-                        <div class="tm-field full"><label>Notas o texto adicional</label>
-                            <textarea class="tm-input" id="ac-notes" rows="2" placeholder="Detalles, código de reserva, consejos...">${existing ? TripManager.esc(existing.notes || '') : ''}</textarea></div>
-                        <div class="tm-field full" style="background:rgba(37,99,235,.06);border:1px solid rgba(37,99,235,.2);padding:10px 12px;border-radius:8px;">
-                            <label for="ac-cost" style="color:var(--tm-primary);">💶 Coste estimado para Presupuesto Diario (€) (opcional)</label>
-                            <input class="tm-input" id="ac-cost" type="number" min="0" step="0.01"
-                                   value="${existing ? (existing.cost || 0) : 0}">
-                            <small style="display:block;margin-top:4px;color:var(--tm-text-secondary);font-size:11.5px;">
-                                Este importe se enviará directamente al <strong>Presupuesto Diario</strong> y no se mostrará en Planificación Diaria.
-                            </small>
-                        </div>
-                    </div>
-                    <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:14px;">
-                        ${isEdit ? '<button type="button" class="tm-btn tm-btn-ghost" id="ac-del" style="margin-right:auto;color:var(--tm-danger)">🗑️ Eliminar</button>' : ''}
-                        <button type="button" class="tm-btn tm-btn-ghost" data-action="close-modal">Cancelar</button>
-                        <button type="submit" class="tm-btn tm-btn-primary">💾 Guardar</button>
-                    </div>
-                </form>`
-            );
-
-            const form = this.mount.querySelector('#tm-act-form');
-            const delBtn = form.querySelector('#ac-del');
-            if (delBtn) {
-                delBtn.addEventListener('click', () => {
-                    trip.activities = (trip.activities || []).filter(a => a.id !== activityId);
-                    this._removeActivityFromDailyBudget(trip, activityId);
-                    this._syncTripToBridge(trip);
-                    this._schedulePersist();
-                    this.closeModal();
-                    this._render_detail();
-                    this._toast('Actividad eliminada de planificación y presupuesto');
-                });
-            }
-
-            form.addEventListener('submit', (e) => {
-                e.preventDefault();
-                const title = form.querySelector('#ac-title').value.trim();
-                if (!title) { this._toast('La descripción es obligatoria', 'error'); return; }
-
-                const payload = {
-                    day: dayIso,
-                    category: form.querySelector('#ac-cat').value,
-                    title,
-                    time: form.querySelector('#ac-time').value.trim() || '—',
-                    location: existing ? (existing.location || '') : '',
-                    cost: Math.max(parseFloat(form.querySelector('#ac-cost').value) || 0, 0),
-                    payer: existing ? existing.payer : (this._getProfiles()[0] || 'Nena'),
-                    notes: form.querySelector('#ac-notes').value.trim(),
-                    paid: existing ? !!existing.paid : false
-                };
-
-                if (!trip.activities) trip.activities = [];
-                let savedAct;
-                if (isEdit) {
-                    Object.assign(existing, payload);
-                    savedAct = existing;
-                } else {
-                    savedAct = { id: TripManager.uid('act'), ...payload };
-                    trip.activities.push(savedAct);
-                }
-
-                // Sincronizar automáticamente con Presupuesto Diario
-                this._syncActivityToDailyBudget(trip, savedAct);
-                this._syncTripToBridge(trip);
-                this._schedulePersist();
-                this.closeModal();
-                this._render_detail();
-                this._toast(isEdit ? 'Actividad actualizada' : 'Actividad añadida');
-            });
-        }
-
-        openActivityModal(tripId, actId) {
-            const trip = this.trips.find(t => t.id === tripId);
-            const act = trip && trip.activities.find(a => a.id === actId);
-            if (!act) return;
-            this._openActivityFormModal(trip, act.day, act.id);
         }
 
         findItem(tripId, itemId) {
@@ -2869,7 +3618,7 @@
             const trip = this.selectedTrip;
             if (!trip) return;
             this.openModal(
-                '✏️ Editar datos generales',
+                '✏️ Editar datos del viaje',
                 TripManager.esc(trip.name),
                 `
                 <form id="tm-edit-trip-form" autocomplete="off">
@@ -2889,7 +3638,7 @@
                         <div class="tm-field full"><label for="et-img">URL imagen (Unsplash)</label>
                             <input class="tm-input" id="et-img" type="url" value="${TripManager.esc(trip.image)}"></div>
                         <div class="tm-field full"><label for="et-notes">Notas generales</label>
-                            <textarea class="tm-input" id="et-notes" rows="3">${TripManager.esc(trip.notes || '')}</textarea></div>
+                            <textarea class="tm-input" id="et-notes" rows="2">${TripManager.esc(trip.notes || '')}</textarea></div>
                     </div>
                     <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:14px;">
                         <button type="button" class="tm-btn tm-btn-ghost" data-action="close-modal">Cancelar</button>
@@ -3020,8 +3769,10 @@
                 activities: [],
                 documents: [],
                 planningTips: [],
-                planningNotes: ''
+                planningNotes: '',
+                fundingSources: []
             };
+            this._ensureDays(newTrip);
 
             this.data.trips.push(newTrip);
             this._syncTripToBridge(newTrip);
@@ -3086,10 +3837,11 @@
            MANEJO DE EVENTOS
            ========================================================================= */
         _carMove(kind, dir) {
+            this._closeNumberDial();
             const track = this.mount.querySelector('#tm-track-' + kind);
             if (!track) return;
             const card = track.querySelector('.tm-day-card');
-            const step = card ? card.offsetWidth + 14 : 350;
+            const step = card ? card.offsetWidth + 14 : 375;
             track.scrollTo({
                 left: Math.max(0, Math.min(track.scrollLeft + dir * step, track.scrollWidth - track.clientWidth)),
                 behavior: 'smooth'
@@ -3097,6 +3849,22 @@
         }
 
         _onClick(e) {
+            // Cerrar mini-dial si se pincha fuera del input y fuera del dial
+            if (this._activeDial && !e.target.closest('.tm-num-dial') && !e.target.matches('.tm-input-xs')) {
+                this._closeNumberDial();
+            }
+
+            // Si se pincha en una casilla numérica de Presupuesto Diario, seleccionar texto y abrir el mini-dial rápido
+            if (e.target.matches('.tm-input-xs') && (e.target.dataset.action === 'day-budgeted' || e.target.dataset.action === 'day-real')) {
+                const trip = this.selectedTrip;
+                if (trip) {
+                    e.target.select();
+                    const field = e.target.dataset.action === 'day-budgeted' ? 'budgeted' : 'real';
+                    this._openNumberDial(e.target, trip, +e.target.dataset.day, +e.target.dataset.item, field);
+                }
+                return;
+            }
+
             const tabBtn = e.target.closest('.tm-tab');
             if (tabBtn) { this.switchTab(tabBtn.dataset.tab); return; }
 
@@ -3106,7 +3874,10 @@
 
             switch (action) {
                 case 'open-trip':
-                    this.openTripDetail(el.dataset.trip);
+                    this.openTripDetail(el.dataset.trip, 'config');
+                    break;
+                case 'open-trip-budget':
+                    this.openTripDetail(el.dataset.trip, 'diario');
                     break;
                 case 'back-btn':
                 case 'exit-trip':
@@ -3140,6 +3911,30 @@
                 case 'clear-daily-cat-filter': {
                     this.state.dailyCatFilter = '';
                     this._render_detail();
+                    break;
+                }
+                case 'cycle-daily-status': {
+                    const trip = this.selectedTrip;
+                    if (!trip) break;
+                    const day = trip.days[+el.dataset.day];
+                    const item = day && day.items[+el.dataset.item];
+                    if (!item) break;
+                    const order = ['no_reservado', 'reservado', 'pagado'];
+                    const nextIdx = (order.indexOf(item.status || 'no_reservado') + 1) % order.length;
+                    item.status = order[nextIdx];
+                    if (item.status === 'pagado' && (item.real || 0) === 0 && (item.budgeted || 0) > 0) {
+                        item.real = item.budgeted;
+                    }
+                    this._syncTripToBridge(trip);
+                    this._schedulePersist();
+                    this._render_detail();
+                    const stMeta = ITEM_STATUS_META[item.status];
+                    this._toast(`«${item.description || item.category}»: ${stMeta.label}`);
+                    break;
+                }
+                case 'edit-daily-item-modal': {
+                    const trip = this.selectedTrip;
+                    if (trip) this._openDailyItemModal(trip, +el.dataset.day, +el.dataset.item);
                     break;
                 }
                 case 'car-prev':
@@ -3187,7 +3982,8 @@
                 }
                 case 'detail-tab': {
                     const tab = el.dataset.tab || 'config';
-                    if (['config', 'diario', 'actividades', 'documentos', 'ahorro'].includes(tab)) {
+                    if (['config', 'actividades', 'diario', 'documentos', 'ahorro'].includes(tab)) {
+                        this._closeNumberDial();
                         this.state.detailTab = tab;
                         this._render_detail();
                     }
@@ -3217,14 +4013,59 @@
                 }
                 case 'add-activity': {
                     const trip = this.selectedTrip;
-                    if (!trip) break;
-                    this._openActivityFormModal(trip, el.dataset.day, null);
+                    if (trip) this._openActivityFormModal(trip, el.dataset.day, null);
                     break;
                 }
                 case 'edit-activity': {
                     const trip = this.selectedTrip;
                     const act = trip && (trip.activities || []).find(a => a.id === el.dataset.activity);
                     if (act) this._openActivityFormModal(trip, act.day, act.id);
+                    break;
+                }
+                case 'toggle-payer-card': {
+                    const sid = el.dataset.source;
+                    this.state.openPayers[sid] = !this.state.openPayers[sid];
+                    el.closest('.tm-payer-card').classList.toggle('open', this.state.openPayers[sid]);
+                    break;
+                }
+                case 'add-payer-source': {
+                    const trip = this.selectedTrip;
+                    if (trip) this._openPayerSourceModal(trip, null);
+                    break;
+                }
+                case 'edit-payer-source': {
+                    const trip = this.selectedTrip;
+                    if (trip) this._openPayerSourceModal(trip, el.dataset.source);
+                    break;
+                }
+                case 'add-payer-mov': {
+                    const trip = this.selectedTrip;
+                    if (trip) this._openPayerMovementModal(trip, el.dataset.source);
+                    break;
+                }
+                case 'toggle-payer-mov': {
+                    const trip = this.selectedTrip;
+                    if (!trip) break;
+                    const src = (trip.fundingSources || []).find(s => s.id === el.dataset.source);
+                    const mov = src && (src.movements || []).find(m => m.id === el.dataset.mov);
+                    if (mov) {
+                        mov.paid = !mov.paid;
+                        this._schedulePersist();
+                        this._render_detail();
+                        this._toast(mov.paid ? 'Marcado como pagado' : 'Marcado como previsto pendiente');
+                    }
+                    break;
+                }
+                case 'del-payer-mov': {
+                    const trip = this.selectedTrip;
+                    if (!trip) break;
+                    const src = (trip.fundingSources || []).find(s => s.id === el.dataset.source);
+                    if (src && Array.isArray(src.movements)) {
+                        src.movements = src.movements.filter(m => m.id !== el.dataset.mov);
+                        this._schedulePersist();
+                        this._render_detail();
+                        this._toast('Movimiento eliminado');
+                    }
                     break;
                 }
                 case 'contribution-modal':
@@ -3235,7 +4076,7 @@
                     const dayIdx = +el.dataset.day;
                     if (!trip || !trip.days[dayIdx]) break;
                     this._getOrCreateDefaultCategories(trip);
-                    this._openAddLineModal(trip, dayIdx);
+                    this._openDailyItemModal(trip, dayIdx, null);
                     break;
                 }
                 case 'del-expense': {
@@ -3244,7 +4085,6 @@
                         const day = trip.days[+el.dataset.day];
                         const removed = day && day.items.splice(+el.dataset.item, 1)[0];
                         if (removed && removed.activityId) {
-                            // Si estaba enlazado a una actividad, ponemos el coste de esa actividad a 0
                             const linkedAct = (trip.activities || []).find(a => a.id === removed.activityId);
                             if (linkedAct) linkedAct.cost = 0;
                         }
@@ -3285,7 +4125,7 @@
                 item.real = val;
             }
 
-            // Actualizar KPIs de la tarjeta del día sin perder el foco del input
+            // Actualizar KPIs de la tarjeta del día sin perder el foco
             const card = el.closest('.tm-day-card');
             if (card) {
                 const b = day.items.reduce((s, i) => s + (i.budgeted || 0), 0);

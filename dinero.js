@@ -988,6 +988,7 @@ const DineroApp = (function () {
         .dv2-st-done     { background: color-mix(in srgb, var(--success) 16%, transparent); color: var(--success); }
         .dv2-progress { height: 9px; border-radius: 999px; background: var(--border-light); overflow: hidden; margin: 10px 0 6px; }
         .dv2-progress-fill { height: 100%; border-radius: 999px; background: linear-gradient(90deg, var(--dv2-accent, var(--primary)), color-mix(in srgb, var(--dv2-accent, var(--primary)) 55%, #ffffff)); transition: width .4s ease; }
+        .dv2-progress-meta { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 11px; color: var(--text-muted); font-variant-numeric: tabular-nums; }
         .dv2-forecast-box { background: var(--bg); border: 1px solid var(--border); border-radius: 12px; padding: 12px; }
         .dv2-forecast-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 10px; border-radius: 9px; background: var(--bg-card); border: 1px solid var(--border-light); margin-bottom: 6px; transition: border-color .15s; }
         .dv2-forecast-row:last-child { margin-bottom: 0; }
