@@ -1,8 +1,8 @@
 /* =============================================================================
-   DINERO.JS · v4.4 — Módulo de gestión de dinero personal
+   DINERO.JS · v4.5 — Módulo de gestión de dinero personal
    - Debts como cuentas abiertas con saldo con signo (tabla 5 cols + desglose)
    - Conexión Recurring ↔ Wallets (fijos/variables/bimestrales, 3 tramos y reparto)
-   - Reglas de liquidez sin duplicidad y compatibilidad con Presupuesto Común
+   - Reglas de liquidez sin duplicidad (deudas a favor y mini-wallets con fecha)
    - Historial unificado 100 % trazable y modal enriquecido de movimientos
    ============================================================================= */
 const DineroApp = (function () {
@@ -622,25 +622,25 @@ const DineroApp = (function () {
                 source: 'commitment'
             });
         });
-
-        /* 2. Debts: saldo neto negativo (< 0 €) con cuenta bancaria asociada */
+        /* 2. Debts: saldo neto con signo (< 0 € salida a pagar, > 0 € entrada a cobrar) */
         data.debts.forEach(d => {
             ensureDebtEntries(d);
-            if (d.netBalance >= -0.005) return;
+            if (Math.abs(d.netBalance) < 0.005) return;
             const acc = resolveAccount(d, accIndex);
-            if (!acc) return;
-            const absOwed = Math.abs(d.netBalance);
+            const accId = acc ? acc.id : (d.accountId || null);
+            const absAmt = Math.abs(d.netBalance);
             const hasSplits = Array.isArray(d.plannedSplits) && d.plannedSplits.length > 0;
             const effectiveAmt = hasSplits
-                ? Math.min(absOwed, Math.max(0, round2(getEffectiveAmount(d, mk))))
-                : absOwed;
+                ? Math.min(absAmt, Math.max(0, round2(getEffectiveAmount(d, mk))))
+                : absAmt;
             if (effectiveAmt <= 0) return;
+            const isReceivable = d.netBalance > 0.005;
             list.push({
                 id: d.id,
                 name: d.name,
-                amount: effectiveAmt,
+                amount: isReceivable ? -effectiveAmt : effectiveAmt,
                 dueDate: d.dueDate || '2099-12-31',
-                accountId: acc.id,
+                accountId: accId,
                 source: 'debt'
             });
         });
@@ -766,12 +766,91 @@ const DineroApp = (function () {
         });
     }
 
+    /* Resuelve la fecha efectiva (YYYY-MM-DD) de una Mini-Wallet con fecha de referencia */
+    function resolveSubcatDueDate(sub) {
+        if (!sub || !sub.baseDate || !/^\d{4}-\d{2}-\d{2}$/.test(sub.baseDate)) return null;
+        const mk = currentMonthKey();
+        const subMk = sub.baseDate.slice(0, 7);
+        if (subMk >= mk) return sub.baseDate;
+        const dayNum = Number(sub.baseDate.split('-')[2]) || 1;
+        const [cy, cm] = mk.split('-').map(Number);
+        const maxDay = new Date(cy, cm, 0).getDate();
+        const clampedDay = Math.min(dayNum, maxDay);
+        return `${mk}-${String(clampedDay).padStart(2, '0')}`;
+    }
+
+    /* Saldo total reservado/apartado en Wallets y Mini-Wallets:
+       - mode === 'now': reserva mini-wallets sin fecha + mini-wallets con fecha dentro del horizonte
+       - mode === 'global': reserva todos los wallets/mini-wallets + presupuesto pendiente de mini-wallets con fecha */
+    function walletsReservedBalance(accountId, accIndex, mode) {
+        const idx = accIndex || buildAccountIndex();
+        const isAll = !accountId || accountId === 'all';
+        const evalMode = mode === 'now' ? 'now' : 'global';
+        const horizonLimit = Number(data.settings.horizonDays) || 0;
+        const mk = currentMonthKey();
+        let reserved = 0;
+
+        const matchesAccount = (acc) => isAll || !!(acc && acc.id === accountId);
+
+        (data.wallets || []).forEach(w => {
+            const subs = w.subcategories || [];
+            if (subs.length > 0) {
+                subs.forEach(sub => {
+                    const subAcc = resolveSubAccount(w, sub, idx);
+                    if (!matchesAccount(subAcc)) return;
+
+                    const sBal = subWalletBalance(w, sub);
+                    const dueDate = resolveSubcatDueDate(sub);
+
+                    if (dueDate) {
+                        const subBud = subWalletBudget(sub, mk);
+                        const subSpent = subWalletSpent(w, sub, mk);
+                        const remBud = Math.max(0, round2(subBud - subSpent));
+                        const needed = round2(Math.max(0, sBal, remBud));
+                        if (needed <= 0) return;
+
+                        if (evalMode === 'now') {
+                            if (daysFromToday(dueDate) <= horizonLimit) {
+                                reserved = round2(reserved + needed);
+                            }
+                        } else {
+                            reserved = round2(reserved + needed);
+                        }
+                    } else if (sBal > 0) {
+                        reserved = round2(reserved + sBal);
+                    }
+                });
+
+                const uncategorized = round2((w.movements || [])
+                    .filter(m => !subs.some(sub => movementMatchesSubcat(m, sub)))
+                    .reduce((s, m) => s + (m.type === 'out' ? -Number(m.amount || 0) : Number(m.amount || 0)), 0));
+                if (uncategorized > 0) {
+                    const parentAcc = resolveAccount(w, idx);
+                    if (matchesAccount(parentAcc)) {
+                        reserved = round2(reserved + uncategorized);
+                    }
+                }
+            } else {
+                const bal = walletBalance(w);
+                if (bal <= 0) return;
+                const parentAcc = resolveAccount(w, idx);
+                if (matchesAccount(parentAcc)) {
+                    reserved = round2(reserved + bal);
+                }
+            }
+        });
+
+        return round2(reserved);
+    }
+
     function availableNow(accountId) {
         let commitments = commitmentsWithin(data.settings.horizonDays);
         if (accountId && accountId !== 'all') {
             commitments = commitments.filter(c => c.accountId === accountId);
         }
-        return round2(realBalance(accountId) - commitments.reduce((s, c) => s + (Number(c.amount) || 0), 0));
+        const commitmentsSum = commitments.reduce((s, c) => s + (Number(c.amount) || 0), 0);
+        const walletsSum = walletsReservedBalance(accountId, null, 'now');
+        return round2(realBalance(accountId) - commitmentsSum - walletsSum);
     }
 
     function availableGlobal(accountId) {
@@ -779,7 +858,9 @@ const DineroApp = (function () {
         if (accountId && accountId !== 'all') {
             commitments = commitments.filter(c => c.accountId === accountId);
         }
-        return round2(realBalance(accountId) - commitments.reduce((s, c) => s + (Number(c.amount) || 0), 0));
+        const commitmentsSum = commitments.reduce((s, c) => s + (Number(c.amount) || 0), 0);
+        const walletsSum = walletsReservedBalance(accountId, null, 'global');
+        return round2(realBalance(accountId) - commitmentsSum - walletsSum);
     }
 
     function walletBalance(w) {
@@ -1540,6 +1621,8 @@ const DineroApp = (function () {
         const real = realBalance(viewFilters.accountId);
         const now = availableNow(viewFilters.accountId);
         const glob = availableGlobal(viewFilters.accountId);
+        const walletsReservedNow = walletsReservedBalance(viewFilters.accountId, accIndex, 'now');
+        const walletsReservedGlobal = walletsReservedBalance(viewFilters.accountId, accIndex, 'global');
         const h = data.settings.horizonDays;
         const horizonOptions = HORIZON_OPTIONS.map(o =>
             `<option value="${o.v}" ${Number(o.v) === Number(h) ? 'selected' : ''}>${o.l}</option>`
@@ -1563,6 +1646,7 @@ const DineroApp = (function () {
                     <div class="dv2-kpi3" style="--dv2-accent:#f59e0b">
                         <div class="dv2-kpi3-label"><span class="dv2-kpi-dot" style="background:#f59e0b"></span> Disponible Ahora</div>
                         <div class="dv2-kpi3-value ${now < 0 ? 'negative' : ''}">${fmtMoney(now)}</div>
+                        ${walletsReservedNow > 0 ? `<div class="dv2-kpi-meta">Apartado en wallets: −${fmtMoney(walletsReservedNow)}</div>` : ''}
                         <div class="dv2-kpi-accounts" data-kpi="now">${renderKpiAccounts('now', accIndex)}</div>
                         <div class="dv2-kpi-control">
                             <span style="font-size:11px;font-weight:800;text-transform:uppercase;letter-spacing:.5px;color:var(--text-muted)">Horizonte:</span>
@@ -1572,6 +1656,7 @@ const DineroApp = (function () {
                     <div class="dv2-kpi3" style="--dv2-accent:#8b5cf6">
                         <div class="dv2-kpi3-label"><span class="dv2-kpi-dot" style="background:#8b5cf6"></span> Disponible Global</div>
                         <div class="dv2-kpi3-value ${glob < 0 ? 'negative' : ''}">${fmtMoney(glob)}</div>
+                        ${walletsReservedGlobal > 0 ? `<div class="dv2-kpi-meta">Apartado en wallets: −${fmtMoney(walletsReservedGlobal)}</div>` : ''}
                         <div class="dv2-kpi-accounts" data-kpi="global">${renderKpiAccounts('global', accIndex)}</div>
                     </div>
                 </div>
