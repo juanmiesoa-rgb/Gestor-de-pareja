@@ -1,19 +1,19 @@
 /* =============================================================================
-   INGRESOS-PERSONALES.JS · v14 — Vigencia Mensual, Fecha Pago Nómina y Firestore
+   INGRESOS-PERSONALES.JS · v15 — Edición/Reversión Cobros, Cálculo Neto y UI
    -----------------------------------------------------------------------------
-   Cambios clave respecto a v13:
-     · Vigencia por meses en Base de Nómina: permite editar la nómina en el mes
-       actual o definir un mes concreto a partir del cual se aplica la nueva base
-       completa de nómina (propagándose a los meses siguientes).
-     · Fecha de pago propia del salario ordinario dentro de la tarjeta principal
-       de nómina, con cálculo de días hábiles (penúltimo/último día hábil del mes
-       anterior asignado al presupuesto del mes siguiente, 1º/2º día hábil, etc.).
-     · Gráfica de Pagas Extras estabilizada: seleccionar una barra actualiza el
-       panel de detalle sin desplazar ni mover el gráfico.
-     · Porcentajes de Ahorro y Viajes en Pagas Extras guardados por mes y
-       propagados automáticamente hacia los meses siguientes.
-     · Sin memoria local (localStorage eliminado); persistencia directa en Cloud
-       Firestore vía DataService y corte limpio desde noviembre de 2026 (2026-11).
+   Cambios clave respecto a v14:
+     · Permite echar marcha atrás (desconfirmar / restablecer) y modificar en
+       cualquier momento tanto el cobro mensual (tick ✔ y Real) como las pagas
+       extraordinarias.
+     · Corrige el cálculo de "Neto en N pagas (normalizado a la pareja)" para
+       respetar el prorrateo de Seguridad Social en 12 pagas, igualando el neto
+       mensual cuando la persona ya cobra en el número de pagas de referencia.
+     · Destaca el bloque e importe de "Gastos Compartidos" de cada persona con
+       un recuadro suave amarillo-verdoso de alta legibilidad.
+     · Muestra los iconos reales configurados en cada cuenta común en los
+       repartos por cuentas comunes.
+     · Mejora el diseño y la edición del importe real en "Confirmación de Cobros"
+       dentro de la pestaña Pagas Extras.
    ============================================================================= */
 const IngresosModulo = (function () {
     'use strict';
@@ -295,6 +295,118 @@ const IngresosModulo = (function () {
             .ip-pay-preview-row:last-child {
                 border-bottom: none;
             }
+
+            /* Recuadro amarillo-verdoso suave para Gastos Compartidos por persona */
+            .ip-dist-block.ip-dist-shared-highlight {
+                background: linear-gradient(135deg, rgba(163, 230, 53, 0.14), rgba(250, 204, 21, 0.14));
+                border: 1.5px solid rgba(132, 204, 22, 0.45);
+                border-radius: 12px;
+                padding: 10px 12px;
+                box-shadow: 0 2px 8px rgba(132, 204, 22, 0.08);
+            }
+            .ip-dist-shared-highlight .ip-dist-name {
+                font-weight: 700;
+                color: var(--text);
+            }
+            .ip-dist-shared-highlight .ip-dist-amt {
+                font-size: 15px;
+                font-weight: 800;
+                padding: 2px 9px;
+                border-radius: 8px;
+                background: rgba(132, 204, 22, 0.18);
+                border: 1px solid rgba(132, 204, 22, 0.4);
+                color: var(--text);
+            }
+
+            /* Estilo limpio y alineado para Confirmación de Cobros en Pagas Extras */
+            .ip-extra-confirm-card {
+                display: grid;
+                grid-template-columns: 1.25fr 1fr;
+                gap: 14px;
+                align-items: center;
+                padding: 12px 14px;
+            }
+            @media (max-width: 780px) {
+                .ip-extra-confirm-card {
+                    grid-template-columns: 1fr;
+                }
+            }
+            .ip-extra-confirm-list {
+                display: flex;
+                flex-direction: column;
+                gap: 8px;
+            }
+            .ip-extra-confirm-row {
+                display: grid;
+                grid-template-columns: 1fr auto auto;
+                align-items: center;
+                gap: 10px;
+                padding: 8px 10px;
+                border-radius: 10px;
+                background: var(--bg);
+                border: 1px solid var(--border);
+            }
+            .ip-extra-confirm-info {
+                display: flex;
+                flex-direction: column;
+                gap: 2px;
+                min-width: 0;
+            }
+            .ip-extra-confirm-title {
+                font-size: 12.5px;
+                font-weight: 700;
+                color: var(--text);
+                white-space: nowrap;
+                overflow: hidden;
+                text-overflow: ellipsis;
+            }
+            .ip-extra-confirm-theo {
+                font-size: 11px;
+                color: var(--text-muted);
+                font-weight: 600;
+            }
+            .ip-extra-real-box {
+                display: flex;
+                flex-direction: column;
+                align-items: flex-end;
+                justify-content: center;
+                min-width: 88px;
+                padding: 5px 10px;
+                border-radius: 9px;
+                background: var(--bg-card);
+                border: 1.5px solid var(--border);
+                cursor: pointer;
+                transition: border-color 0.15s ease, background 0.15s ease;
+            }
+            .ip-extra-real-box:hover {
+                border-color: var(--primary, #2563eb);
+            }
+            .ip-extra-real-box.has-val {
+                border-color: rgba(16, 185, 129, 0.45);
+                background: rgba(16, 185, 129, 0.06);
+            }
+            .ip-extra-real-lbl {
+                font-size: 9.5px;
+                font-weight: 800;
+                letter-spacing: 0.04em;
+                text-transform: uppercase;
+                color: var(--text-muted);
+                line-height: 1.1;
+            }
+            .ip-extra-real-val {
+                font-size: 12.5px;
+                font-weight: 700;
+                color: var(--text);
+                line-height: 1.25;
+                margin-top: 1px;
+            }
+            .ip-acc-icon {
+                display: inline-flex;
+                align-items: center;
+                justify-content: center;
+                margin-right: 4px;
+                font-size: 11.5px;
+            }
         `;
         if (window.App && typeof App.injectStylesheet === 'function') {
             App.injectStylesheet(styleId, css);
@@ -320,6 +432,33 @@ const IngresosModulo = (function () {
         return (window.App && typeof App.getAccounts === 'function')
             ? App.getAccounts()
             : ((window.App && App.data && App.data.accounts) || []);
+    }
+    function findCommonAccount(accountId, accountName) {
+        const accounts = getCommonAccounts();
+        if (accountId) {
+            const byId = accounts.find(a => a.id === accountId);
+            if (byId) return byId;
+        }
+        if (accountName) {
+            const norm = String(accountName).trim().toLowerCase();
+            const byName = accounts.find(a => String(a.name || '').trim().toLowerCase() === norm);
+            if (byName) return byName;
+        }
+        return null;
+    }
+    function renderAccountIcon(accountId, accountName) {
+        const acc = findCommonAccount(accountId, accountName);
+        const icon = acc && acc.icon ? String(acc.icon).trim() : '';
+        const color = acc && acc.color ? String(acc.color).trim() : '';
+        if (!icon) {
+            return `<span class="ip-acc-icon">🏦</span>`;
+        }
+        if (/^fa[srlbd]?\s+fa-|^fa-/i.test(icon)) {
+            const cls = /^fa-/i.test(icon) ? `fas ${icon}` : icon;
+            const style = color ? ` style="color:${esc(color)}"` : '';
+            return `<span class="ip-acc-icon"><i class="${esc(cls)}"${style}></i></span>`;
+        }
+        return `<span class="ip-acc-icon">${esc(icon)}</span>`;
     }
     function getSavingsAccountId() {
         const accounts = getCommonAccounts();
@@ -667,9 +806,13 @@ const IngresosModulo = (function () {
         const compPerPay = round2(div0(compAnnual, pays));
         const monthlyNet = round2(grossPerPay - ssPerPay - irpfPerPay - dedPerPay + compPerPay);
 
+        /* Neto mensual equivalente en refPays pagas (manteniendo la Seguridad Social prorrateada en 12 meses) */
         const refPays = getMaxPays(mk);
-        const normalizedMonthly = round2(div0(netAnnual, refPays));
-        const proratedExtra = pays < refPays ? round2(Math.max(0, netPerPay - normalizedMonthly)) : 0;
+        const netBaseForPays = grossAnnual - irpfAnnual - dedAnnual + compAnnual;
+        const normalizedMonthly = pays === refPays
+            ? monthlyNet
+            : Math.max(0, round2(div0(netBaseForPays, refPays) - ssPerPay));
+        const proratedExtra = pays < refPays ? round2(Math.max(0, monthlyNet - normalizedMonthly)) : 0;
 
         const numExtras = Math.max(0, pays - 12);
         const grossPerExtra = numExtras > 0 ? round2(grossAnnual / pays) : 0;
@@ -1328,6 +1471,7 @@ const IngresosModulo = (function () {
 
     /* ========================== TAB 2 · DISTRIBUCIÓN ========================== */
     function renderDist() {
+        ensurePickerStyles();
         ui.month = clampMinMonth(ui.month);
         const eq = getEquity(ui.month);
         const rules = getSharedContributionRules(ui.month);
@@ -1335,10 +1479,10 @@ const IngresosModulo = (function () {
         const aportePct = eq.totalRemaining > 0 ? round2((rules.total / eq.totalRemaining) * 100) : 0;
         const isAtMin = ui.month <= MIN_MONTH;
 
-        /* Desglose exacto por cuentas comunes para el mes ui.month */
+        /* Desglose exacto por cuentas comunes para el mes ui.month con sus iconos reales */
         const byAccountList = pc && pc.byAccount ? Object.values(pc.byAccount).filter(g => g.total > 0) : [];
         const desgloseTexto = byAccountList.length > 0
-            ? byAccountList.map(g => `${esc(g.accountName)}: ${fmtEur(g.total)}`).join(' · ')
+            ? byAccountList.map(g => `${renderAccountIcon(g.accountId, g.accountName)}${esc(g.accountName)}: ${fmtEur(g.total)}`).join(' · ')
             : 'Sin asignación por cuentas en este mes';
 
         return `
@@ -1381,7 +1525,7 @@ const IngresosModulo = (function () {
         return `<div class="ip-control-card">
             <div class="ip-ded-head">
                 <strong>Control del Mes · ${monthLabel(ui.month)}</strong>
-                <span style="font-size:11px;color:var(--text-muted);font-weight:500;">Pulsa ✔ al cobrar para traspasar a cuentas comunes y wallets</span>
+                <span style="font-size:11px;color:var(--text-muted);font-weight:500;">Pulsa ✔ al cobrar para traspasar (o vuelve a pulsar para desconfirmar y editar)</span>
             </div>
             <div class="ip-control-grid-2">
                 ${ids.map(pid => {
@@ -1393,7 +1537,7 @@ const IngresosModulo = (function () {
                     const confirmed = !!(ctrl.confirmed && ctrl.confirmed[pid]);
                     const transferred = ctrl.transferred && ctrl.transferred[pid];
                     const tickTitle = confirmed
-                        ? `Cobro confirmado (${transferred ? 'Traspasado: ' + fmtEur(transferred.amount) : 'Traspasado'})`
+                        ? `Cobro confirmado (${transferred ? 'Traspasado: ' + fmtEur(transferred.amount) : 'Confirmado'}) · Clic para desconfirmar / echar marcha atrás`
                         : `Confirmar cobro (${payInfo.display}) y traspasar aporte común a cuentas y wallets`;
                     return `<div class="ip-control-row" style="--pc:${person.color}">
                         <div class="ip-control-name">
@@ -1408,7 +1552,7 @@ const IngresosModulo = (function () {
                             <strong>${fmtEur(theo)}</strong>
                         </div>
                         <button class="ip-tick-btn ${confirmed ? 'done' : ''}" data-action="tick-month" data-person="${pid}" title="${esc(tickTitle)}">✔</button>
-                        <div class="ip-control-real" data-action="edit-number" data-field="monthlyReal" data-person="${pid}" data-label="Cobro Real (${esc(person.name)})" data-value="${realVal != null ? realVal : theo}">
+                        <div class="ip-control-real" data-action="edit-number" data-field="monthlyReal" data-person="${pid}" data-label="Cobro Real (${esc(person.name)})" data-value="${realVal != null ? realVal : theo}" data-can-reset="${(confirmed || realVal != null) ? '1' : '0'}" title="Clic para introducir o modificar el cobro real">
                             <div class="ip-kpi-label">Real</div>
                             <span class="ip-numeric-value">${realVal != null ? fmtEur(realVal) : '—'}</span>
                         </div>
@@ -1434,8 +1578,8 @@ const IngresosModulo = (function () {
             </div>`).join('');
 
         const splitsHtml = a.accountSplits.length > 0
-            ? `<div style="margin-top:6px;font-size:11px;color:var(--text-muted);display:flex;flex-wrap:wrap;gap:6px;">
-                ${a.accountSplits.map(s => `<span style="background:var(--bg);border:1px solid var(--border);padding:2px 7px;border-radius:999px;">🏦 ${esc(s.accountName)}: <b style="color:var(--text)">${fmtEur(s.amount)}</b></span>`).join('')}
+            ? `<div style="margin-top:8px;font-size:11px;color:var(--text-muted);display:flex;flex-wrap:wrap;gap:6px;">
+                ${a.accountSplits.map(s => `<span style="background:var(--bg-card);border:1px solid var(--border);padding:2px 8px;border-radius:999px;display:inline-flex;align-items:center;">${renderAccountIcon(s.accountId, s.accountName)}${esc(s.accountName)}: <b style="color:var(--text);margin-left:3px;">${fmtEur(s.amount)}</b></span>`).join('')}
                </div>`
             : '';
 
@@ -1457,7 +1601,7 @@ const IngresosModulo = (function () {
                     </div>
                 </div>
                 <div class="ip-dist-blocks">
-                    <div class="ip-dist-block">
+                    <div class="ip-dist-block ip-dist-shared-highlight">
                         <div class="ip-dist-top">
                             <span class="ip-dist-pct">${fmtPct(a.sharedPct)}</span>
                             <span class="ip-dist-name">Gastos Compartidos</span>
@@ -1496,6 +1640,7 @@ const IngresosModulo = (function () {
 
     /* ========================== TAB 3 · EXTRAS ========================== */
     function renderExtras() {
+        ensurePickerStyles();
         ui.month = clampMinMonth(ui.month);
         const ex = getExtraDistribution(ui.month);
         const ids = people();
@@ -1525,7 +1670,10 @@ const IngresosModulo = (function () {
 
         ${hasAnyExtraThisMonth ? `
         <div class="ip-card">
-            <div class="ip-ded-head"><strong>Confirmación de Cobros</strong></div>
+            <div class="ip-ded-head">
+                <strong>Confirmación de Cobros</strong>
+                <span style="font-size:11px;color:var(--text-muted);font-weight:500;">Pulsa ✔ para confirmar teórica o haz clic en Real para editar</span>
+            </div>
             <div class="ip-control-grid-2">
                 ${monthExtras.map(({ pid, items }) => {
                     const person = getPerson(pid);
@@ -1540,25 +1688,34 @@ const IngresosModulo = (function () {
 
                     const rows = items.filter(e => e.type !== 'equiparacion').map(e => {
                         const ov = realItems[e.id];
-                        return `<div class="ip-confirm-row">
-                            <div class="ip-confirm-label">${esc(e.label)}</div>
-                            <div class="ip-confirm-theo">${fmtEur(e.amount)}</div>
-                            <button class="ip-tick-btn sm ${ov != null ? 'done' : ''}" data-action="tick-extra-item" data-person="${pid}" data-item="${e.id}" data-theo="${e.amount}" title="Confirmar cobro y abonar parte común (Ahorro y Viajes)">✔</button>
-                            <div class="ip-confirm-real" data-action="edit-extra-item-real" data-person="${pid}" data-item="${e.id}" data-real="${ov != null ? ov : ''}">
-                                ${ov != null ? fmtEur(ov) : '—'}
+                        const isDone = ov != null;
+                        const tickTitle = isDone
+                            ? 'Cobro confirmado · Clic para desconfirmar / restablecer'
+                            : 'Confirmar cobro teórico y abonar parte común (Ahorro y Viajes)';
+                        return `<div class="ip-extra-confirm-row">
+                            <div class="ip-extra-confirm-info">
+                                <span class="ip-extra-confirm-title">${esc(e.label)}</span>
+                                <span class="ip-extra-confirm-theo">Teórica: ${fmtEur(e.amount)}</span>
+                            </div>
+                            <button class="ip-tick-btn sm ${isDone ? 'done' : ''}" data-action="tick-extra-item" data-person="${pid}" data-item="${e.id}" data-theo="${e.amount}" title="${esc(tickTitle)}">✔</button>
+                            <div class="ip-extra-real-box ${isDone ? 'has-val' : ''}" data-action="edit-extra-item-real" data-person="${pid}" data-item="${e.id}" data-label="${esc(e.label)}" data-theo="${e.amount}" data-real="${isDone ? ov : ''}" title="Clic para introducir o modificar el importe real">
+                                <span class="ip-extra-real-lbl">Real ✏️</span>
+                                <span class="ip-extra-real-val">${isDone ? fmtEur(ov) : '—'}</span>
                             </div>
                         </div>`;
-                    }).join('') || '<div style="font-size:11px;color:var(--text-muted)">Sin cobros extra</div>';
+                    }).join('') || '<div style="font-size:11.5px;color:var(--text-muted);padding:6px 0;">Solo equiparación mensual automática</div>';
 
-                    return `<div class="ip-control-row" style="--pc:${person.color}; grid-template-columns: 1fr 1fr; gap: 12px; align-items: start;">
+                    return `<div class="ip-control-row ip-extra-confirm-card" style="--pc:${person.color};">
                         <div>
-                            <div class="ip-control-name" style="margin-bottom:8px">
+                            <div class="ip-control-name" style="margin-bottom:10px">
                                 <span class="ip-avatar sm" style="background:${person.color}">${esc(person.initial || '?')}</span>
-                                ${esc(person.name)}
+                                <strong>${esc(person.name)}</strong>
                             </div>
-                            ${rows}
+                            <div class="ip-extra-confirm-list">
+                                ${rows}
+                            </div>
                         </div>
-                        <div style="text-align:right; border-left:1px dashed var(--border); padding-left:12px">
+                        <div style="text-align:right; border-left:1px dashed var(--border); padding-left:14px">
                             <div class="ip-mini-bars">
                                 <div class="ip-mini-bar"><span>Ahorro</span><div style="width:${ex.savings}%;background:var(--success)"></div><b>${fmtEur(s)}</b></div>
                                 <div class="ip-mini-bar"><span>Viajes</span><div style="width:${ex.trips}%;background:var(--info)"></div><b>${fmtEur(t)}</b></div>
@@ -2032,6 +2189,11 @@ const IngresosModulo = (function () {
             if (input && opts.onSave) opts.onSave(num(input.value, 0));
             closeModal();
         };
+        const doReset = () => {
+            if (done) return; done = true;
+            if (opts.onReset) opts.onReset();
+            closeModal();
+        };
         modalRoot = document.createElement('div');
         modalRoot.className = 'ip-modal-overlay active';
         modalRoot.innerHTML = `<div class="ip-modal">
@@ -2044,6 +2206,7 @@ const IngresosModulo = (function () {
                 ${opts.hint ? `<div style="font-size:11.5px;color:var(--text-muted);margin-top:6px;">${esc(opts.hint)}</div>` : ''}
             </div>
             <div class="ip-modal-footer">
+                ${opts.onReset ? `<button class="btn btn-secondary" style="margin-right:auto;color:var(--danger)" data-action="reset-number">${esc(opts.resetLabel || '↩ Restablecer')}</button>` : ''}
                 <button class="btn btn-secondary" data-action="close-modal">Cancelar</button>
                 <button class="btn btn-primary" data-action="confirm-number">Confirmar</button>
             </div>
@@ -2055,6 +2218,7 @@ const IngresosModulo = (function () {
         modalRoot.addEventListener('click', e => {
             if (e.target === modalRoot) return closeModal();
             if (e.target.closest('[data-action="close-modal"]')) return closeModal();
+            if (e.target.closest('[data-action="reset-number"]')) return doReset();
             if (e.target.closest('[data-action="confirm-number"]')) return commit();
         });
     }
@@ -2579,7 +2743,20 @@ const IngresosModulo = (function () {
         });
     }
 
-    /* ========================== CONFIRMACIÓN DE COBROS ========================== */
+    /* ========================== CONFIRMACIÓN Y REVERSIÓN DE COBROS ========================== */
+    function resetMonthlySalaryConfirmation(pid, mk) {
+        ensureState();
+        mk = clampMinMonth(mk || ui.month);
+        const ctrl = state.monthlyControl[mk];
+        if (!ctrl) return false;
+        if (ctrl.confirmed) delete ctrl.confirmed[pid];
+        if (ctrl.real) delete ctrl.real[pid];
+        if (ctrl.theoretical) delete ctrl.theoretical[pid];
+        if (ctrl.transferred) delete ctrl.transferred[pid];
+        toast(`Cobro de ${getPerson(pid).name} restablecido; ya puedes modificarlo`, 'info');
+        return true;
+    }
+
     function confirmMonthlySalaryAndTransfer(pid, mk, realAmount) {
         ensureState();
         mk = clampMinMonth(mk || ui.month);
@@ -2591,19 +2768,46 @@ const IngresosModulo = (function () {
             state.monthlyControl[mk].real[pid] != null ? state.monthlyControl[mk].real[pid] : theo
         );
 
+        const prevTransferred = state.monthlyControl[mk].transferred[pid];
         state.monthlyControl[mk].theoretical[pid] = theo;
         state.monthlyControl[mk].real[pid] = val;
         state.monthlyControl[mk].confirmed[pid] = true;
 
         const res = executeSharedContributionTransfer(pid, mk);
         if (res.alreadyTransferred) {
-            toast(`El aporte común de ${getPerson(pid).name} ya estaba traspasado este mes`, 'info');
+            const newDist = getDistributionAmounts(pid, mk);
+            if (prevTransferred) {
+                prevTransferred.amount = newDist.shared;
+                prevTransferred.share = newDist.share;
+            }
+            toast(`Cobro real actualizado a ${fmtEur(val)} (equidad recalculada: ${fmtPct(newDist.share)})`, 'success');
         } else if (res.totalTransferred > 0) {
             toast(`Traspasado ${fmtEur(res.totalTransferred)} a ${res.accountsCount} cuenta(s) común(es) y ${res.walletsCount} wallet(s)`, 'success');
         } else {
             toast(`Cobro confirmado para ${getPerson(pid).name}`, 'success');
         }
         return res;
+    }
+
+    function resetCommonExtraConfirmation(pid, mk, itemId) {
+        ensurePersonState(pid);
+        mk = clampMinMonth(mk || ui.month);
+        const entry = state.extraPayments[mk]?.[pid];
+        if (!entry) return false;
+        if (entry.realItems) delete entry.realItems[itemId];
+        if (entry.transferredItems) delete entry.transferredItems[itemId];
+
+        const items = getMonthExtras(pid, mk);
+        const remainingReals = items.filter(it => entry.realItems && entry.realItems[it.id] != null);
+        if (remainingReals.length > 0) {
+            entry.realTotal = round2(
+                items.reduce((sumAcc, it) => sumAcc + (entry.realItems[it.id] != null ? num(entry.realItems[it.id], 0) : it.amount), 0)
+            );
+        } else {
+            delete entry.realTotal;
+        }
+        toast(`Confirmación restablecida para ${getPerson(pid).name}`, 'info');
+        return true;
     }
 
     function distributeCommonExtra(pid, mk, itemId, amount) {
@@ -2622,8 +2826,14 @@ const IngresosModulo = (function () {
             items.reduce((sumAcc, it) => sumAcc + (state.extraPayments[mk][pid].realItems[it.id] != null ? num(state.extraPayments[mk][pid].realItems[it.id], 0) : it.amount), 0)
         );
 
+        const ex = getExtraDistribution(mk);
+        const savingsAmt = round2(val * ex.savings / 100);
+        const tripsAmt = round2(val * ex.trips / 100);
+
         if (state.extraPayments[mk][pid].transferredItems[itemId]) {
-            toast('Importe actualizado para esta paga extra', 'info');
+            state.extraPayments[mk][pid].transferredItems[itemId].savingsAmt = savingsAmt;
+            state.extraPayments[mk][pid].transferredItems[itemId].tripsAmt = tripsAmt;
+            toast(`Importe real actualizado a ${fmtEur(val)}`, 'success');
             return;
         }
 
@@ -2635,10 +2845,6 @@ const IngresosModulo = (function () {
         const linkId = `extra-${pid}-${mk}-${itemId}`;
 
         if (item && val > 0) {
-            const ex = getExtraDistribution(mk);
-            const savingsAmt = round2(val * ex.savings / 100);
-            const tripsAmt = round2(val * ex.trips / 100);
-
             /* 1 · Ahorro común (directo a la cuenta de inversión/ahorro común) */
             const savingsAccId = getSavingsAccountId();
             if (savingsAmt > 0 && savingsAccId && window.App && typeof App.registerIncomeMovement === 'function') {
@@ -2766,18 +2972,27 @@ const IngresosModulo = (function () {
                 e.stopPropagation();
                 openSalaryPayDateModal(pid);
                 break;
-            case 'edit-number':
+            case 'edit-number': {
                 e.stopPropagation();
+                const isMonthlyReal = target.dataset.field === 'monthlyReal';
+                const canReset = isMonthlyReal && target.dataset.canReset === '1';
                 openNumberModal({
                     label: target.dataset.label,
                     value: target.dataset.value,
                     suffix: target.dataset.suffix || '',
-                    hint: target.dataset.field === 'monthlyReal'
-                        ? 'Al guardar el cobro real se recalcula la equidad y, si aún no estaba confirmado, se traspasa el aporte común a las cuentas y wallets.'
+                    hint: isMonthlyReal
+                        ? 'Puedes modificar el cobro real tantas veces como necesites o restablecerlo para volver a la nómina teórica.'
                         : '',
+                    onReset: canReset ? () => {
+                        resetMonthlySalaryConfirmation(pid, ui.month);
+                        notify({ reason: 'month-reset', pid, month: ui.month });
+                        render();
+                    } : null,
+                    resetLabel: '↩ Restablecer',
                     onSave: val => applyNumericField(target.dataset.field, pid, val)
                 });
                 break;
+            }
             case 'add-ded':
                 openDeductionModal(pid);
                 break;
@@ -2794,32 +3009,62 @@ const IngresosModulo = (function () {
                 updateChartSelectionInPlace(target.dataset.month);
                 break;
 
-            /* Confirmar cobro mensual → traspaso automático a cuentas comunes y wallets */
+            /* Confirmar cobro mensual o echar marcha atrás si ya estaba confirmado */
             case 'tick-month': {
-                confirmMonthlySalaryAndTransfer(pid, ui.month);
-                notify({ reason: 'month-tick' });
-                render();
+                const ctrl = state.monthlyControl[ui.month];
+                const isConfirmed = !!(ctrl && ctrl.confirmed && ctrl.confirmed[pid]);
+                if (isConfirmed) {
+                    openConfirmModal(`¿Desconfirmar el cobro de ${getPerson(pid).name} en ${monthLabel(ui.month)} y restablecer su importe real para poder modificarlo?`, () => {
+                        resetMonthlySalaryConfirmation(pid, ui.month);
+                        notify({ reason: 'month-untick', pid, month: ui.month });
+                        render();
+                    });
+                } else {
+                    confirmMonthlySalaryAndTransfer(pid, ui.month);
+                    notify({ reason: 'month-tick', pid, month: ui.month });
+                    render();
+                }
                 break;
             }
 
-            /* Confirmar extra/bonus → distribución directa a Ahorro común y Viajes */
+            /* Confirmar extra/bonus o echar marcha atrás si ya estaba confirmado */
             case 'tick-extra-item': {
                 const itemId = target.dataset.item;
                 const theo = num(target.dataset.theo);
-                distributeCommonExtra(pid, ui.month, itemId, theo);
-                notify({ reason: 'extra-item-tick' });
-                render();
+                const ov = (state.extraPayments[ui.month]?.[pid]?.realItems || {})[itemId];
+                if (ov != null) {
+                    openConfirmModal(`¿Desconfirmar esta paga extra de ${getPerson(pid).name} y restablecer su importe real?`, () => {
+                        resetCommonExtraConfirmation(pid, ui.month, itemId);
+                        notify({ reason: 'extra-item-untick', pid, month: ui.month, itemId });
+                        render();
+                    });
+                } else {
+                    distributeCommonExtra(pid, ui.month, itemId, theo);
+                    notify({ reason: 'extra-item-tick', pid, month: ui.month, itemId });
+                    render();
+                }
                 break;
             }
 
             case 'edit-extra-item-real': {
+                e.stopPropagation();
                 const itemId = target.dataset.item;
+                const theo = num(target.dataset.theo, 0);
+                const hasExistingReal = target.dataset.real !== '' && target.dataset.real != null;
+                const initialVal = hasExistingReal ? num(target.dataset.real, theo) : theo;
                 openNumberModal({
-                    label: `Real ${getPerson(pid).name}`,
-                    value: target.dataset.real || 0,
+                    label: `Real ${target.dataset.label || 'Paga Extra'} (${getPerson(pid).name})`,
+                    value: initialVal,
+                    hint: 'Introduce el importe neto real cobrado. Si te equivocas, puedes volver a editarlo o restablecerlo.',
+                    onReset: hasExistingReal ? () => {
+                        resetCommonExtraConfirmation(pid, ui.month, itemId);
+                        notify({ reason: 'extra-item-reset', pid, month: ui.month, itemId });
+                        render();
+                    } : null,
+                    resetLabel: '↩ Restablecer',
                     onSave: val => {
                         distributeCommonExtra(pid, ui.month, itemId, val);
-                        notify({ reason: 'extra-item-real' });
+                        notify({ reason: 'extra-item-real', pid, month: ui.month, itemId });
                         render();
                     }
                 });
