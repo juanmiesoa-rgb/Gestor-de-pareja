@@ -1,10 +1,9 @@
 /* =============================================================================
-   DINERO.JS · v4.3.1 — Módulo de gestión de dinero personal
-   - Sincronización reactiva entre módulos y limpieza de datos semilla
-   - Wallets con subcategorías como Mini-Wallets autónomas y agregación auto
-   - Historial unificado 100 % trazable con filtros avanzados
-   - Préstamos con cuota, próximo pago y cálculo bidireccional
-   - Modal enriquecido de movimientos bancarios (ajuste, ingreso, gasto, traspaso)
+   DINERO.JS · v4.4 — Módulo de gestión de dinero personal
+   - Debts como cuentas abiertas con saldo con signo (tabla 5 cols + desglose)
+   - Conexión Recurring ↔ Wallets (fijos/variables/bimestrales, 3 tramos y reparto)
+   - Reglas de liquidez sin duplicidad y compatibilidad con Presupuesto Común
+   - Historial unificado 100 % trazable y modal enriquecido de movimientos
    ============================================================================= */
 const DineroApp = (function () {
     'use strict';
@@ -167,9 +166,19 @@ const DineroApp = (function () {
             });
         });
 
-        /* Normalizar y migrar apuntes consolidados (entries) en Debts */
+        /* Normalizar y migrar apuntes con signo (entries) en Debts */
         (parsed.debts || []).forEach(d => {
             ensureDebtEntries(d);
+        });
+
+        /* Normalizar campos de vinculación Recurring ↔ Wallets */
+        (parsed.recurring || []).forEach(r => {
+            if (typeof r.walletId !== 'string') r.walletId = r.walletId || '';
+            if (r.amountType !== 'variable') r.amountType = 'fixed';
+            if (!r.billStates || typeof r.billStates !== 'object') r.billStates = {};
+            if (!r.debtSplit || typeof r.debtSplit !== 'object') {
+                r.debtSplit = { enabled: false, debtId: '', mode: 'percent', value: 50 };
+            }
         });
 
         /* Fase 1: Purgar ítem semilla legado 'g-savings' / 'Savings' aunque tenga saldo o presupuesto previo */
@@ -486,16 +495,26 @@ const DineroApp = (function () {
     function pendingCommitments() {
         const list = [];
         const today = todayISO();
+        const mk = currentMonthKey();
         const accIndex = buildAccountIndex();
 
         data.commitments.filter(c => !c.executed).forEach(c => {
             list.push({ ...c, accountId: c.accountId || null, source: 'commitment' });
         });
 
-        data.debts.filter(d => d.kind === 'pay' && d.returned < d.total && d.includeInBudget !== false).forEach(d => {
+        /* Solo las filas de Debts con saldo neto negativo (< 0 €) restan liquidez disponible */
+        data.debts.forEach(d => {
+            ensureDebtEntries(d);
+            if (d.netBalance >= -0.005) return;
+            const absOwed = Math.abs(d.netBalance);
+            const hasSplits = Array.isArray(d.plannedSplits) && d.plannedSplits.length > 0;
+            const effectiveAmt = hasSplits
+                ? Math.min(absOwed, Math.max(0, round2(getEffectiveAmount(d, mk))))
+                : absOwed;
+            if (effectiveAmt <= 0) return;
             const acc = resolveAccount(d, accIndex);
             list.push({
-                id: d.id, name: d.name, amount: round2(d.total - d.returned),
+                id: d.id, name: d.name, amount: effectiveAmt,
                 dueDate: d.dueDate || '2099-12-31',
                 accountId: acc ? acc.id : (d.accountId || null),
                 source: 'debt'
@@ -512,7 +531,8 @@ const DineroApp = (function () {
             });
         });
 
-        data.recurring.filter(r => r.active).forEach(r => {
+        /* Los gastos de Recurring vinculados a un Wallet no restan liquidez por duplicado */
+        data.recurring.filter(r => r.active && !isRecurringLinkedToWallet(r)).forEach(r => {
             const acc = resolveAccount(r, accIndex);
             list.push({
                 id: r.id, name: r.name, amount: r.amount,
@@ -579,9 +599,16 @@ const DineroApp = (function () {
         return round2((w.movements || []).reduce((s, m) => s + (m.type === 'out' ? -m.amount : m.amount), 0));
     }
 
+    function fmtSignedMoney(n) {
+        const val = round2(Number(n) || 0);
+        if (Math.abs(val) < 0.005) return fmtMoney(0);
+        return (val < 0 ? '−' : '+') + fmtMoney(Math.abs(val));
+    }
+
     function debtStatus(d) {
-        if (d.total > 0 && d.returned >= d.total) return 'done';
-        if (d.returned > 0) return 'partial';
+        ensureDebtEntries(d);
+        if (Math.abs(d.netBalance) < 0.005) return 'done';
+        if (d.totalAgainst > 0 && d.totalFavor > 0) return 'partial';
         return 'pending';
     }
 
@@ -589,11 +616,12 @@ const DineroApp = (function () {
         if (!d) return;
         if (!Array.isArray(d.entries)) {
             const migrated = [];
+            const isReceive = d.kind === 'receive';
             const initTotal = round2(Number(d.total || 0));
             if (initTotal > 0) {
                 migrated.push({
                     id: uid('de'),
-                    entryType: 'charge',
+                    entryType: isReceive ? 'favor' : 'against',
                     date: d.dueDate || todayISO(),
                     concept: d.note || d.name || 'Concepto inicial',
                     amount: initTotal,
@@ -608,7 +636,7 @@ const DineroApp = (function () {
                     if (hAmt > 0) {
                         migrated.push({
                             id: h.id || uid('de'),
-                            entryType: 'payment',
+                            entryType: isReceive ? 'against' : 'favor',
                             date: h.date || todayISO(),
                             concept: h.note || 'Abono registrado',
                             amount: hAmt,
@@ -623,7 +651,7 @@ const DineroApp = (function () {
                 if (initRet > 0) {
                     migrated.push({
                         id: uid('de'),
-                        entryType: 'payment',
+                        entryType: isReceive ? 'against' : 'favor',
                         date: todayISO(),
                         concept: 'Abono previo',
                         amount: initRet,
@@ -634,6 +662,13 @@ const DineroApp = (function () {
                 }
             }
             d.entries = migrated;
+        } else {
+            /* Migrar etiquetas antiguas charge/payment a against/favor si existieran */
+            const isReceive = d.kind === 'receive';
+            d.entries.forEach(e => {
+                if (e.entryType === 'charge') e.entryType = isReceive ? 'favor' : 'against';
+                else if (e.entryType === 'payment') e.entryType = isReceive ? 'against' : 'favor';
+            });
         }
         recalcDebtTotals(d);
     }
@@ -641,14 +676,22 @@ const DineroApp = (function () {
     function recalcDebtTotals(d) {
         if (!d) return;
         const entries = Array.isArray(d.entries) ? d.entries : [];
-        d.total = round2(entries
-            .filter(e => e.entryType === 'charge')
+        const totalAgainst = round2(entries
+            .filter(e => e.entryType === 'against')
             .reduce((s, e) => s + (Number(e.amount) || 0), 0));
-        d.returned = round2(entries
-            .filter(e => e.entryType === 'payment')
+        const totalFavor = round2(entries
+            .filter(e => e.entryType === 'favor')
             .reduce((s, e) => s + (Number(e.amount) || 0), 0));
+        const netBalance = round2(totalFavor - totalAgainst);
+
+        d.totalAgainst = totalAgainst;
+        d.totalFavor = totalFavor;
+        d.netBalance = netBalance;
+        d.kind = netBalance > 0.005 ? 'receive' : 'pay';
+        d.total = netBalance > 0.005 ? totalFavor : totalAgainst;
+        d.returned = netBalance > 0.005 ? totalAgainst : totalFavor;
         d.history = entries
-            .filter(e => e.entryType === 'payment')
+            .filter(e => e.entryType === 'favor')
             .map(e => ({
                 id: e.id,
                 date: e.date,
@@ -657,16 +700,61 @@ const DineroApp = (function () {
             }));
     }
 
+    /* Calcula el avance del ciclo activo (desde la última vez que la ficha estuvo a 0,00 €) */
+    function getDebtActiveCycle(d) {
+        ensureDebtEntries(d);
+        const chrono = (d.entries || [])
+            .map((e, idx) => ({ e, idx, ts: parseDateTs(e.date) }))
+            .sort((a, b) => (a.ts - b.ts) || (a.idx - b.idx))
+            .map(x => x.e);
+
+        let running = 0;
+        let cycleStart = 0;
+        chrono.forEach((e, i) => {
+            const amt = round2(Number(e.amount) || 0);
+            running = round2(running + (e.entryType === 'favor' ? amt : -amt));
+            if (Math.abs(running) < 0.005) {
+                cycleStart = i + 1;
+            }
+        });
+
+        const cycleEntries = chrono.slice(cycleStart);
+        const cycleAgainst = round2(cycleEntries
+            .filter(e => e.entryType === 'against')
+            .reduce((s, e) => s + (Number(e.amount) || 0), 0));
+        const cycleFavor = round2(cycleEntries
+            .filter(e => e.entryType === 'favor')
+            .reduce((s, e) => s + (Number(e.amount) || 0), 0));
+        const net = d.netBalance;
+
+        if (Math.abs(net) < 0.005) {
+            const base = Math.max(d.totalAgainst, d.totalFavor);
+            return { covered: base, principal: base, pct: 100 };
+        }
+        if (net < 0) {
+            const principal = cycleAgainst > 0 ? cycleAgainst : Math.abs(net);
+            const covered = Math.min(principal, cycleFavor);
+            const pct = principal > 0 ? Math.min(100, Math.round((covered / principal) * 100)) : 0;
+            return { covered, principal, pct };
+        }
+        const principal = cycleFavor > 0 ? cycleFavor : net;
+        const covered = Math.min(principal, cycleAgainst);
+        const pct = principal > 0 ? Math.min(100, Math.round((covered / principal) * 100)) : 0;
+        return { covered, principal, pct };
+    }
+
     function getDebtMonthBudget(d, mk) {
         const targetMk = mk || currentMonthKey();
-        if (!d || !d.includeInBudget) return 0;
+        ensureDebtEntries(d);
+        if (!d || !d.includeInBudget || d.netBalance >= -0.005) return 0;
+        const absOwed = Math.abs(d.netBalance);
         const hasSplits = Array.isArray(d.plannedSplits) && d.plannedSplits.length > 0;
         if (hasSplits) {
-            return round2(getEffectiveAmount(d, targetMk));
+            return Math.min(absOwed, Math.max(0, round2(getEffectiveAmount(d, targetMk))));
         }
         const customAmt = round2(getEffectiveAmount(d, targetMk));
-        if (customAmt > 0) return customAmt;
-        return Math.max(0, round2(Number(d.total || 0) - Number(d.returned || 0)));
+        if (customAmt > 0) return Math.min(absOwed, customAmt);
+        return absOwed;
     }
 
     function loanPending(l) {
@@ -689,8 +777,108 @@ const DineroApp = (function () {
     function periodLabel(p) {
         return {
             weekly: 'Semanal', biweekly: 'Quincenal', monthly: 'Mensual',
-            quarterly: 'Trimestral', semiannual: 'Semestral', annual: 'Anual'
+            bimonthly: 'Bimestral', quarterly: 'Trimestral', semiannual: 'Semestral', annual: 'Anual'
         }[p] || p;
+    }
+
+    function advanceRecurringDate(iso, period) {
+        const base = iso || todayISO();
+        if (period === 'weekly') return addDays(base, 7);
+        if (period === 'biweekly') return addDays(base, 14);
+        if (period === 'bimonthly') return addMonths(base, 2);
+        if (period === 'quarterly') return addMonths(base, 3);
+        if (period === 'semiannual') return addMonths(base, 6);
+        if (period === 'annual') return addMonths(base, 12);
+        return addMonths(base, 1);
+    }
+
+    function isRecurringLinkedToWallet(r) {
+        if (!r || !r.walletId) return false;
+        return data.wallets.some(w => w.id === r.walletId);
+    }
+
+    /* Determina si un recibo periódico toca cobro en el mes mk (p. ej. bimestrales) */
+    function isRecurringDueInMonth(r, mk) {
+        const targetMk = mk || currentMonthKey();
+        const [ty, tm] = targetMk.split('-').map(Number);
+        if (!ty || !tm) return true;
+
+        if (!r.nextDate) return true;
+        const [ay, am] = String(r.nextDate).split('-').map(Number);
+        if (!ay || !am) return true;
+
+        const diffMonths = (ty - ay) * 12 + (tm - am);
+        if (r.period === 'bimonthly') return diffMonths % 2 === 0;
+        if (r.period === 'quarterly') return diffMonths % 3 === 0;
+        if (r.period === 'semiannual') return diffMonths % 6 === 0;
+        if (r.period === 'annual') return diffMonths % 12 === 0;
+        return true;
+    }
+
+    function getRecurringAverageAmount(r, count) {
+        const n = Math.max(1, parseInt(count || '3', 10));
+        const settledList = [...(r.history || [])]
+            .filter(h => Number(h.amount) > 0)
+            .sort((a, b) => parseDateTs(b.date) - parseDateTs(a.date))
+            .slice(0, n);
+        if (!settledList.length) return round2(Number(r.amount || 0));
+        const sum = settledList.reduce((s, h) => s + Number(h.amount || 0), 0);
+        return round2(sum / settledList.length);
+    }
+
+    function getRecurringMonthStatus(r, w, mk) {
+        const targetMk = mk || currentMonthKey();
+        const states = r.billStates || {};
+        const stObj = states[targetMk] || null;
+
+        /* 1. Verificar si ya fue liquidado en este mes */
+        const settledMov = (w && Array.isArray(w.movements))
+            ? w.movements.find(m => m.type === 'out' && m.recurringId === r.id && String(m.date || '').startsWith(targetMk))
+            : null;
+        if (settledMov || (stObj && stObj.state === 'settled')) {
+            const amt = round2(settledMov ? Number(settledMov.amount) : Number(stObj.amount || r.amount || 0));
+            return { state: 'settled', amount: amt, dueDate: (settledMov && settledMov.date) || (stObj && stObj.date) || r.nextDate || '' };
+        }
+
+        if (!r.active) {
+            return { state: 'paused', amount: 0, dueDate: r.nextDate || '' };
+        }
+
+        /* 2. Verificar si tiene importe confirmado previo al cargo bancario */
+        if (stObj && stObj.state === 'confirmed') {
+            return { state: 'confirmed', amount: round2(Number(stObj.amount || 0)), dueDate: r.nextDate || '' };
+        }
+
+        /* 3. Verificar si corresponde cargo en este mes (ej. bimestrales) */
+        if (!isRecurringDueInMonth(r, targetMk)) {
+            return { state: 'offmonth', amount: 0, dueDate: r.nextDate || '' };
+        }
+
+        /* 4. Estimado (~) o Previsto */
+        return {
+            state: 'estimated',
+            amount: round2(Number(r.amount || 0)),
+            dueDate: r.nextDate || ''
+        };
+    }
+
+    function getWalletMonthlyForecast(w, mk) {
+        const targetMk = mk || currentMonthKey();
+        const spent = walletSpentThisMonth(w, targetMk);
+        const budget = walletBudgetAmount(w, targetMk);
+        const linked = data.recurring.filter(r => r.walletId === w.id);
+
+        const bills = linked.map(r => {
+            const st = getRecurringMonthStatus(r, w, targetMk);
+            return { recurring: r, ...st };
+        });
+
+        const reserved = round2(bills
+            .filter(b => b.state === 'estimated' || b.state === 'confirmed')
+            .reduce((s, b) => s + Number(b.amount || 0), 0));
+
+        const freeMargin = round2(budget - spent - reserved);
+        return { budget, spent, reserved, freeMargin, bills };
     }
 
     function walletSpentThisMonth(w, mk) {
@@ -802,7 +990,22 @@ const DineroApp = (function () {
         .dv2-st-done     { background: color-mix(in srgb, var(--success) 16%, transparent); color: var(--success); }
         .dv2-progress { height: 9px; border-radius: 999px; background: var(--border-light); overflow: hidden; margin: 10px 0 6px; }
         .dv2-progress-fill { height: 100%; border-radius: 999px; background: linear-gradient(90deg, var(--dv2-accent, var(--primary)), color-mix(in srgb, var(--dv2-accent, var(--primary)) 55%, #ffffff)); transition: width .4s ease; }
-        .dv2-progress-meta { display: flex; justify-content: space-between; font-size: 11px; color: var(--text-muted); }
+        .dv2-progress-multi { height: 9px; border-radius: 999px; background: var(--border-light); overflow: hidden; margin: 10px 0 6px; display: flex; }
+        .dv2-progress-solid { height: 100%; background: var(--dv2-accent, #f59e0b); transition: width .35s ease; }
+        .dv2-progress-reserved { height: 100%; background: repeating-linear-gradient(45deg, color-mix(in srgb, var(--dv2-accent, #f59e0b) 55%, transparent), color-mix(in srgb, var(--dv2-accent, #f59e0b) 55%, transparent) 5px, color-mix(in srgb, var(--dv2-accent, #f59e0b) 20%, transparent) 5px, color-mix(in srgb, var(--dv2-accent, #f59e0b) 20%, transparent) 10px); transition: width .35s ease; }
+        .dv2-progress-meta { display: flex; justify-content: space-between; font-size: 11px; color: var(--text-muted); gap: 6px; }
+        .dv2-rec-wallet-pill { display: inline-flex; align-items: center; gap: 5px; font-size: 10.5px; font-weight: 800; padding: 2px 8px; border-radius: 999px; background: color-mix(in srgb, #f59e0b 14%, var(--bg)); border: 1px solid color-mix(in srgb, #f59e0b 35%, transparent); color: #d97706; margin-top: 6px; }
+        .dv2-forecast-box { background: var(--bg); border: 1px solid var(--border); border-radius: 12px; padding: 12px; }
+        .dv2-forecast-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 10px; border-radius: 9px; background: var(--bg-card); border: 1px solid var(--border-light); margin-bottom: 6px; transition: border-color .15s; }
+        .dv2-forecast-row:last-child { margin-bottom: 0; }
+        .dv2-forecast-row.interactive { cursor: pointer; }
+        .dv2-forecast-row.interactive:hover { border-color: #f59e0b; }
+        .dv2-forecast-row.inactive { opacity: .62; background: var(--bg); }
+        .dv2-forecast-badge { font-size: 10px; font-weight: 800; padding: 2px 7px; border-radius: 999px; text-transform: uppercase; letter-spacing: .3px; white-space: nowrap; }
+        .dv2-forecast-badge.estimated { background: color-mix(in srgb, #f59e0b 16%, transparent); color: #d97706; }
+        .dv2-forecast-badge.confirmed { background: color-mix(in srgb, #2563eb 16%, transparent); color: #2563eb; }
+        .dv2-forecast-badge.settled { background: color-mix(in srgb, var(--success) 16%, transparent); color: var(--success); }
+        .dv2-forecast-badge.offmonth { background: var(--border-light); color: var(--text-muted); }
         .dv2-expand-arrow { background: none; border: 1px solid var(--border); color: var(--text-secondary); width: 24px; height: 24px; border-radius: 6px; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; transition: all .2s; flex-shrink: 0; font-size: 10px; }
         .dv2-expand-arrow:hover { border-color: var(--dv2-accent, var(--primary)); color: var(--dv2-accent, var(--primary)); }
         .dv2-expand-arrow.open i { transform: rotate(90deg); }
@@ -938,15 +1141,15 @@ const DineroApp = (function () {
         .dv2-debt-entry-bar { background: var(--bg); border: 1px solid var(--border); border-radius: 12px; padding: 12px; display: flex; flex-direction: column; gap: 10px; }
         .dv2-debt-entry-modes { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
         .dv2-debt-emode-btn { border: 1.5px solid var(--border); background: var(--bg-card); color: var(--text-secondary); border-radius: 9px; padding: 8px 10px; font-size: 12px; font-weight: 700; cursor: pointer; font-family: inherit; display: flex; align-items: center; justify-content: center; gap: 6px; transition: all .15s; }
-        .dv2-debt-emode-btn.sel.charge { border-color: #f59e0b; background: color-mix(in srgb, #f59e0b 14%, var(--bg-card)); color: #d97706; }
-        .dv2-debt-emode-btn.sel.payment { border-color: var(--success); background: color-mix(in srgb, var(--success) 14%, var(--bg-card)); color: var(--success); }
+        .dv2-debt-emode-btn.sel.against { border-color: #ef4444; background: color-mix(in srgb, #ef4444 14%, var(--bg-card)); color: #ef4444; }
+        .dv2-debt-emode-btn.sel.favor { border-color: #0ea5e9; background: color-mix(in srgb, #0ea5e9 14%, var(--bg-card)); color: #0ea5e9; }
         .dv2-debt-timeline-row { display: flex; align-items: center; gap: 10px; padding: 9px 11px; border-radius: 9px; border: 1px solid var(--border-light); margin-bottom: 6px; cursor: pointer; transition: transform .12s, box-shadow .12s; }
         .dv2-debt-timeline-row:hover { transform: translateY(-1px); box-shadow: var(--shadow-sm); }
-        .dv2-debt-timeline-row.charge { background: color-mix(in srgb, #f59e0b 6%, var(--bg-card)); border-color: color-mix(in srgb, #f59e0b 26%, var(--border-light)); }
-        .dv2-debt-timeline-row.payment { background: color-mix(in srgb, var(--success) 6%, var(--bg-card)); border-color: color-mix(in srgb, var(--success) 26%, var(--border-light)); }
+        .dv2-debt-timeline-row.against { background: color-mix(in srgb, #ef4444 5%, var(--bg-card)); border-color: color-mix(in srgb, #ef4444 25%, var(--border-light)); }
+        .dv2-debt-timeline-row.favor { background: color-mix(in srgb, #0ea5e9 5%, var(--bg-card)); border-color: color-mix(in srgb, #0ea5e9 25%, var(--border-light)); }
         .dv2-debt-tbadge { font-size: 10px; font-weight: 800; padding: 2px 7px; border-radius: 6px; text-transform: uppercase; letter-spacing: .3px; flex-shrink: 0; }
-        .dv2-debt-tbadge.charge { background: color-mix(in srgb, #f59e0b 18%, transparent); color: #d97706; }
-        .dv2-debt-tbadge.payment { background: color-mix(in srgb, var(--success) 18%, transparent); color: var(--success); }
+        .dv2-debt-tbadge.against { background: color-mix(in srgb, #ef4444 16%, transparent); color: #ef4444; }
+        .dv2-debt-tbadge.favor { background: color-mix(in srgb, #0ea5e9 16%, transparent); color: #0ea5e9; }
         @keyframes dv2Fade { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
     `; }
 
@@ -1103,10 +1306,10 @@ const DineroApp = (function () {
         left.innerHTML = `
             ${renderSummary(idx)}
             ${renderWallets(idx)}
-            ${renderRecurring(idx)}
             ${renderLoans(idx)}
-            ${renderDebts(idx)}
             ${renderGoals(idx)}
+            ${renderDebts(idx)}
+            ${renderRecurring(idx)}
         `;
     }
 
@@ -1234,16 +1437,23 @@ const DineroApp = (function () {
         const mk = currentMonthKey();
         const cards = data.wallets.filter(w => passesAllFilters(w, accIndex)).map(w => {
             const bal = walletBalance(w);
-            const bud = walletBudgetAmount(w, mk);
-            const spent = walletSpentThisMonth(w, mk);
-            const pct = bud > 0 ? Math.min(100, Math.round((spent / bud) * 100)) : 0;
+            const forecast = getWalletMonthlyForecast(w, mk);
+            const bud = forecast.budget;
+            const spent = forecast.spent;
+            const reserved = forecast.reserved;
+            const freeMargin = forecast.freeMargin;
+            const denom = bud > 0 ? bud : (spent + reserved);
+            const solidPct = denom > 0 ? Math.min(100, Math.round((spent / denom) * 100)) : 0;
+            const reservedPct = denom > 0 ? Math.min(Math.max(0, 100 - solidPct), Math.round((reserved / denom) * 100)) : 0;
+
             const accName = escapeHtml(getAccountName(w, accIndex));
             const isOpen = viewFilters.expandedSubcats.has(w.id);
             const hasSubcats = (w.subcategories || []).length > 0;
             const movCount = (w.movements || []).length;
+            const linkedCount = forecast.bills.length;
 
             return `
-            <div class="dv2-card dv2-wallet" style="--dv2-accent:#f59e0b" data-wallet="${w.id}" title="Clic para gestionar movimientos y editar">
+            <div class="dv2-card dv2-wallet" style="--dv2-accent:#f59e0b" data-wallet="${w.id}" title="Clic para gestionar movimientos, facturas y editar">
                 <div class="dv2-wallet-top">
                     ${hasSubcats ? `<button type="button" class="dv2-expand-arrow ${isOpen ? 'open' : ''}" data-expand-subcats="${w.id}" title="Ver Mini-Wallets"><i class="fas fa-caret-right"></i></button>` : ''}
                     <span class="dv2-emoji">${renderIcon(w.emoji || '👛', 19)}</span>
@@ -1257,12 +1467,18 @@ const DineroApp = (function () {
                     <div class="dv2-wallet-amt" style="color:${bal < 0 ? 'var(--danger)' : 'var(--text)'}">${fmtMoney(bal)}</div>
                     ${w.includeInBudget ? `<span class="dv2-budget-badge">Presupuesto</span>` : ''}
                 </div>
-                ${bud > 0 ? `
-                <div class="dv2-progress" style="--dv2-accent:#f59e0b"><div class="dv2-progress-fill" style="width:${pct}%"></div></div>
-                <div class="dv2-progress-meta"><span>Gastado mes: ${fmtMoney(spent)}</span><span>Límite: ${fmtMoney(bud)}</span></div>` : ''}
+                ${denom > 0 ? `
+                <div class="dv2-progress-multi" style="--dv2-accent:${freeMargin < 0 ? 'var(--danger)' : '#f59e0b'}" title="Cobrado: ${fmtMoney(spent)} · Reservado: ${fmtMoney(reserved)} · Libre: ${fmtMoney(freeMargin)}">
+                    <div class="dv2-progress-solid" style="width:${solidPct}%"></div>
+                    ${reservedPct > 0 ? `<div class="dv2-progress-reserved" style="width:${reservedPct}%"></div>` : ''}
+                </div>
+                <div class="dv2-progress-meta">
+                    <span>Cobrado: ${fmtMoney(spent)}${reserved > 0 ? ` · Res.: ${fmtMoney(reserved)}` : ''}</span>
+                    <span>${bud > 0 ? `Libre: ${fmtMoney(freeMargin)}` : `Límite: 0,00 €`}</span>
+                </div>` : ''}
                 <div class="dv2-wallet-foot">
-                    <span>${hasSubcats ? `${w.subcategories.length} Mini-Wallets` : `${movCount} ${movCount === 1 ? 'movimiento' : 'movimientos'}`}</span>
-                    <span>${bud > 0 ? `${pct}% usado` : 'Sin límite mensual'}</span>
+                    <span>${linkedCount > 0 ? `${linkedCount} ${linkedCount === 1 ? 'recibo' : 'recibos'} · ` : ''}${hasSubcats ? `${w.subcategories.length} Mini-Wallets` : `${movCount} mov.`}</span>
+                    <span>${bud > 0 ? `Tope: ${fmtMoney(bud)}` : 'Sin límite mensual'}</span>
                 </div>
                 ${renderSubcatsHTML(w, true)}
             </div>`;
@@ -1275,32 +1491,49 @@ const DineroApp = (function () {
         </section>`;
     }
 
-    /* --------------------- DEBTS (Tabla compacta consolidada) --------------------- */
+    /* --------------------- DEBTS (Tabla de 5 columnas con saldo con signo) --------------------- */
     function debtMatchesFilter(d, accIndex) {
         if (!passesAllFilters(d, accIndex)) return false;
-        const st = debtStatus(d);
-        if (viewFilters.debtStatus === 'pending') return st !== 'done';
-        if (viewFilters.debtStatus === 'done') return st === 'done';
+        ensureDebtEntries(d);
+        const isSettled = Math.abs(d.netBalance) < 0.005;
+        if (viewFilters.debtStatus === 'pending') return !isSettled;
+        if (viewFilters.debtStatus === 'done') return isSettled;
         return true;
     }
 
     function renderDebts(accIndex) {
         const mk = currentMonthKey();
-        const baseFiltered = data.debts.filter(d => passesAllFilters(d, accIndex));
-
-        const totalToPay = round2(baseFiltered
-            .filter(d => d.kind === 'pay' && d.returned < d.total)
-            .reduce((s, d) => s + Math.max(0, round2(d.total - d.returned)), 0));
-        const totalToReceive = round2(baseFiltered
-            .filter(d => d.kind === 'receive' && d.returned < d.total)
-            .reduce((s, d) => s + Math.max(0, round2(d.total - d.returned)), 0));
-
-        const visibleDebts = baseFiltered.filter(d => {
-            const st = debtStatus(d);
-            if (viewFilters.debtStatus === 'pending') return st !== 'done';
-            if (viewFilters.debtStatus === 'done') return st === 'done';
-            return true;
+        const baseFiltered = data.debts.filter(d => {
+            ensureDebtEntries(d);
+            return passesAllFilters(d, accIndex);
         });
+
+        /* Resumen neto superior: Por devolver (suma de saldos negativos) y Por cobrar (suma de saldos positivos) */
+        const totalToPay = round2(baseFiltered
+            .filter(d => d.netBalance < -0.005)
+            .reduce((s, d) => s + Math.abs(d.netBalance), 0));
+        const totalToReceive = round2(baseFiltered
+            .filter(d => d.netBalance > 0.005)
+            .reduce((s, d) => s + d.netBalance, 0));
+
+        const visibleDebts = baseFiltered
+            .filter(d => {
+                const isSettled = Math.abs(d.netBalance) < 0.005;
+                if (viewFilters.debtStatus === 'pending') return !isSettled;
+                if (viewFilters.debtStatus === 'done') return isSettled;
+                return true;
+            })
+            .sort((a, b) => {
+                const absA = Math.abs(a.netBalance);
+                const absB = Math.abs(b.netBalance);
+                const settledA = absA < 0.005 ? 1 : 0;
+                const settledB = absB < 0.005 ? 1 : 0;
+                if (settledA !== settledB) return settledA - settledB;
+                if (Math.abs(absB - absA) >= 0.005) return absB - absA;
+                const dateA = a.dueDate ? parseDateTs(a.dueDate) : Number.MAX_SAFE_INTEGER;
+                const dateB = b.dueDate ? parseDateTs(b.dueDate) : Number.MAX_SAFE_INTEGER;
+                return dateA - dateB;
+            });
 
         const filterOpts = [
             { v: 'pending', l: 'Pendientes' },
@@ -1310,34 +1543,30 @@ const DineroApp = (function () {
 
         const rowsHtml = visibleDebts.map(d => {
             ensureDebtEntries(d);
-            const isPay = d.kind === 'pay';
-            const col = isPay ? '#ef4444' : '#0ea5e9';
-            const remaining = Math.max(0, round2(d.total - d.returned));
-            const pct = d.total > 0 ? Math.min(100, Math.round((d.returned / d.total) * 100)) : 0;
-            const isDone = d.total > 0 && d.returned >= d.total;
-            const chargeCount = (d.entries || []).filter(e => e.entryType === 'charge').length;
+            const net = d.netBalance;
+            const isOwed = net < -0.005;
+            const isReceivable = net > 0.005;
+            const isDone = !isOwed && !isReceivable;
+            const netColor = isOwed ? '#ef4444' : isReceivable ? '#0ea5e9' : 'var(--success)';
+            const cycle = getDebtActiveCycle(d);
+            const entryCount = (d.entries || []).length;
             const accName = escapeHtml(getAccountName(d, accIndex));
             const monthBudget = getDebtMonthBudget(d, mk);
             const isOverdue = !isDone && d.dueDate && daysFromToday(d.dueDate) < 0;
 
             return `
-            <tr data-debt="${d.id}" title="Clic para abrir el desglose completo">
+            <tr data-debt="${d.id}" title="Clic para abrir el extracto y desglose">
                 <td>
                     <div class="dv2-debt-concept-cell">
                         <span class="dv2-debt-row-icon">${renderIcon(d.emoji || '🔄', 18)}</span>
                         <div style="min-width:0;">
                             <div class="dv2-debt-row-title">${escapeHtml(d.name)}</div>
                             <div class="dv2-debt-row-meta">
-                                <span>${chargeCount} ${chargeCount === 1 ? 'concepto' : 'conceptos'}</span>
-                                ${d.includeInBudget && !isDone ? `<span class="dv2-debt-budget-pill"><i class="fas fa-check-circle"></i> Presupuesto · ${fmtMoney(monthBudget)}</span>` : ''}
+                                <span>${entryCount} ${entryCount === 1 ? 'apunte' : 'apuntes'}</span>
+                                ${d.includeInBudget && isOwed && monthBudget > 0 ? `<span class="dv2-debt-budget-pill"><i class="fas fa-check-circle"></i> Presupuesto · ${fmtMoney(monthBudget)}</span>` : ''}
                             </div>
                         </div>
                     </div>
-                </td>
-                <td>
-                    <span class="dv2-debt-type-pill ${isPay ? 'pay' : 'receive'}">
-                        ${isPay ? '↑ Devolver' : '↓ Cobrar'}
-                    </span>
                 </td>
                 <td>
                     <div class="dv2-debt-acc-date">
@@ -1349,15 +1578,15 @@ const DineroApp = (function () {
                 </td>
                 <td class="dv2-debt-prog-cell">
                     <div class="dv2-debt-prog-bar">
-                        <div class="dv2-debt-prog-fill" style="width:${pct}%;background:${isDone ? 'var(--success)' : col};"></div>
+                        <div class="dv2-debt-prog-fill" style="width:${cycle.pct}%;background:${netColor};"></div>
                     </div>
-                    <div class="dv2-debt-prog-txt">${fmtMoney(d.returned)} / ${fmtMoney(d.total)}</div>
+                    <div class="dv2-debt-prog-txt">${fmtMoney(cycle.covered)} / ${fmtMoney(cycle.principal)} (${cycle.pct}%)</div>
                 </td>
-                <td class="dv2-debt-pending-cell" style="color:${isDone ? 'var(--success)' : col};">
-                    ${isDone ? '✅ 0,00 €' : fmtMoney(remaining)}
+                <td class="dv2-debt-pending-cell" style="color:${netColor};">
+                    ${fmtSignedMoney(net)}
                 </td>
                 <td style="text-align:right;">
-                    <button type="button" class="dv2-debt-quick-btn" data-debt-quickadd="${d.id}" title="Añadir concepto o pago rápido">
+                    <button type="button" class="dv2-debt-quick-btn" data-debt-quickadd="${d.id}" title="Registrar nuevo apunte">
                         <i class="fas fa-plus"></i> Apunte
                     </button>
                 </td>
@@ -1366,7 +1595,7 @@ const DineroApp = (function () {
 
         return `
         <section class="dv2-section" style="--dv2-accent:${SECTION_COLORS.debts}">
-            ${sectionHead('debts', 'DEBTS', 'Dinero temporalmente fuera de su sitio', '+ Nueva deuda', 'dv2AddDebt')}
+            ${sectionHead('debts', 'DEBTS', 'Cuentas abiertas con saldo con signo', '+ Nueva deuda', 'dv2AddDebt')}
             <div class="dv2-debts-filter-bar">
                 <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
                     <span style="font-size:11px;font-weight:800;text-transform:uppercase;letter-spacing:.5px;color:var(--text-muted)">Mostrar:</span>
@@ -1374,8 +1603,8 @@ const DineroApp = (function () {
                         `<button class="dv2-fchip ${viewFilters.debtStatus === o.v ? 'sel' : ''}" data-debtstatus="${o.v}">${o.l}</button>`).join('')}</span>
                 </div>
                 <div class="dv2-debts-summary-pills">
-                    <span class="dv2-debt-sum-pill pay"><i class="fas fa-arrow-up"></i> Total por pagar: <strong>${fmtMoney(totalToPay)}</strong></span>
-                    <span class="dv2-debt-sum-pill receive"><i class="fas fa-arrow-down"></i> Total por cobrar: <strong>${fmtMoney(totalToReceive)}</strong></span>
+                    <span class="dv2-debt-sum-pill pay"><i class="fas fa-arrow-up"></i> Por devolver: <strong>${fmtMoney(totalToPay)}</strong></span>
+                    <span class="dv2-debt-sum-pill receive"><i class="fas fa-arrow-down"></i> Por cobrar: <strong>${fmtMoney(totalToReceive)}</strong></span>
                 </div>
             </div>
             ${visibleDebts.length ? `
@@ -1384,10 +1613,9 @@ const DineroApp = (function () {
                     <thead>
                         <tr>
                             <th>Concepto</th>
-                            <th>Tipo</th>
                             <th>Cuenta y Fecha</th>
                             <th>Progreso</th>
-                            <th style="text-align:right;">Pendiente</th>
+                            <th style="text-align:right;">Saldo Neto</th>
                             <th style="text-align:right;">Acción</th>
                         </tr>
                     </thead>
@@ -1504,6 +1732,8 @@ const DineroApp = (function () {
             const accName = escapeHtml(getAccountName(r, accIndex));
             const isOpen = viewFilters.expandedSubcats.has(r.id);
             const hasSubcats = (r.subcategories || []).length > 0;
+            const linkedWallet = r.walletId ? data.wallets.find(w => w.id === r.walletId) : null;
+            const isVar = r.amountType === 'variable';
 
             return `
             <div class="dv2-card" style="--dv2-accent:#0ea5e9;cursor:pointer" data-recurring="${r.id}" title="Clic para ver historial y editar">
@@ -1512,13 +1742,14 @@ const DineroApp = (function () {
                     <span class="dv2-emoji">${renderIcon(r.emoji || '🔁', 19)}</span>
                     <div style="flex:1;min-width:0">
                         <div class="dv2-wallet-name">${escapeHtml(r.name)}</div>
-                        <div style="font-size:10px;color:var(--text-muted)"><i class="fas fa-link"></i> ${accName}</div>
+                        <div style="font-size:10px;color:var(--text-muted)"><i class="fas fa-link"></i> ${accName} · ${periodLabel(r.period)}</div>
                     </div>
                 </div>
                 <div style="display:flex;justify-content:space-between;align-items:center">
-                    <div class="dv2-wallet-amt">${fmtMoney(r.amount)}</div>
+                    <div class="dv2-wallet-amt">${isVar ? '~' : ''}${fmtMoney(r.amount)}</div>
                     <span class="dv2-debt-status ${r.active ? 'dv2-st-done' : 'dv2-st-pending'}" style="${r.active ? '' : 'background:var(--border-light);color:var(--text-muted)'}">${r.active ? 'Activo' : 'Pausado'}</span>
                 </div>
+                ${linkedWallet ? `<div><span class="dv2-rec-wallet-pill">${renderIcon(linkedWallet.emoji || '👛', 12)} ${escapeHtml(linkedWallet.name)}</span></div>` : ''}
                 <div class="dv2-wallet-foot" style="margin-top:8px">
                     <span>${r.active && r.nextDate ? `<i class="fas fa-calendar-check" style="font-size:10px"></i> Próximo: ${fmtDate(r.nextDate)}` : r.active ? 'Sin fecha próxima' : '⏸ En pausa'}</span>
                 </div>
@@ -1528,7 +1759,7 @@ const DineroApp = (function () {
 
         return `
         <section class="dv2-section" style="--dv2-accent:${SECTION_COLORS.recurring}">
-            ${sectionHead('recurring', 'RECURRING & SUBSCRIPTIONS', 'Compromisos periódicos', '+ Nuevo pago', 'dv2AddRecurring')}
+            ${sectionHead('recurring', 'RECURRING & SUBSCRIPTIONS', 'Compromisos periódicos y suministros', '+ Nuevo pago', 'dv2AddRecurring')}
             ${filterRowHtml('recurringStatus', [{ v: 'active', l: '🟢 Activo' }, { v: 'paused', l: '⏸ Pausados' }, { v: 'all', l: 'Todos' }])}
             <div class="dv2-grid">${cards || '<div class="dv2-empty">' + (viewFilters.recurringStatus === 'active' ? 'Sin pagos activos con este filtro' : 'Nada con este filtro') + '</div>'}</div>
         </section>`;
@@ -2557,16 +2788,96 @@ const DineroApp = (function () {
         let selectedSubcat = initialSubcat || '';
         const subs = w.subcategories || [];
 
+        /* Confirma el importe exacto de una factura prevista antes del cobro bancario */
+        function openConfirmBillSubmodal(rec) {
+            const mk = currentMonthKey();
+            const st = getRecurringMonthStatus(rec, w, mk);
+            const subBody = openSubModal(
+                `<span class="dv2-badge" style="background:#2563eb">${renderIcon(rec.emoji || '📄', 15)}</span> Confirmar importe · ${escapeHtml(rec.name)}`,
+                `
+                <div style="font-size:12px;color:var(--text-secondary);">
+                    Introduce el importe exacto del aviso recibido. El monedero reservará exactamente esta cantidad hasta que el recibo se liquide en banco.
+                </div>
+                ${f('fcbAmt', 'Importe exacto de la factura (€)', inp('dv2FCBAmt', { type: 'number', step: '0.01', min: '0.01', value: st.amount || rec.amount || '' }))}
+                `,
+                `<button type="button" class="btn btn-secondary" id="dv2FCBCancel">Cancelar</button>
+                 <button type="button" class="btn btn-primary" id="dv2FCBConfirm"><i class="fas fa-check"></i> Confirmar aviso</button>`
+            );
+            subBody.parentElement.querySelector('#dv2FCBCancel').onclick = closeSubModal;
+            subBody.parentElement.querySelector('#dv2FCBConfirm').onclick = () => {
+                const exactAmt = round2(parseFloat(subBody.querySelector('#dv2FCBAmt').value));
+                if (isNaN(exactAmt) || exactAmt <= 0) {
+                    toast('Introduce un importe válido', 'error');
+                    return;
+                }
+                rec.billStates = rec.billStates || {};
+                rec.billStates[mk] = { state: 'confirmed', amount: exactAmt };
+                saveData('recurring-bill-confirmed');
+                closeSubModal();
+                renderAll();
+                refreshWalletDetail();
+                toast(`Importe confirmado (${fmtMoney(exactAmt)})`);
+            };
+        }
+
+        /* Liquida el recibo en banco, lo pasa a movimientos reales del wallet y aplica reparto en Debts */
+        function openSettleBillSubmodal(rec) {
+            const mk = currentMonthKey();
+            const st = getRecurringMonthStatus(rec, w, mk);
+            const acc = resolveAccount(rec) || resolveAccount(w);
+            const targetDebt = (rec.debtSplit && rec.debtSplit.enabled && rec.debtSplit.debtId)
+                ? data.debts.find(d => d.id === rec.debtSplit.debtId)
+                : null;
+
+            const subBody = openSubModal(
+                `<span class="dv2-badge" style="background:#10b981"><i class="fas fa-check"></i></span> Liquidar recibo · ${escapeHtml(rec.name)}`,
+                `
+                <div style="font-size:12px;color:var(--text-secondary);">
+                    Se registrará el gasto real en <strong>${escapeHtml(w.name)}</strong>${acc ? ` y se descontará de <strong>${escapeHtml(acc.name)}</strong>` : ''}. Cualquier diferencia frente a la estimación ajustará el margen libre.
+                </div>
+                <div class="dv2-row2">
+                    ${f('fsbAmt', 'Importe liquidado (€)', inp('dv2FSBAmt', { type: 'number', step: '0.01', min: '0.01', value: st.amount || rec.amount || '' }))}
+                    ${f('fsbDate', 'Fecha de cargo', inp('dv2FSBDate', { type: 'date', value: todayISO() }))}
+                </div>
+                ${targetDebt ? `<div class="dv2-info-box" style="border-color:color-mix(in srgb, #0ea5e9 40%, var(--border));">
+                    <span><i class="fas fa-share-nodes" style="color:#0ea5e9;"></i> Reparto automático a <strong>${escapeHtml(targetDebt.name)}</strong>:</span>
+                    <strong style="color:#0ea5e9;">${rec.debtSplit.mode === 'percent' ? `${rec.debtSplit.value}%` : fmtMoney(rec.debtSplit.value)}</strong>
+                </div>` : ''}
+                `,
+                `<button type="button" class="btn btn-secondary" id="dv2FSBCancel">Cancelar</button>
+                 <button type="button" class="btn btn-primary" id="dv2FSBSave"><i class="fas fa-check-double"></i> Liquidar ahora</button>`
+            );
+            subBody.parentElement.querySelector('#dv2FSBCancel').onclick = closeSubModal;
+            subBody.parentElement.querySelector('#dv2FSBSave').onclick = () => {
+                const finalAmt = round2(parseFloat(subBody.querySelector('#dv2FSBAmt').value));
+                const settleDate = subBody.querySelector('#dv2FSBDate').value || todayISO();
+                if (isNaN(finalAmt) || finalAmt <= 0) {
+                    toast('Introduce un importe válido', 'error');
+                    return;
+                }
+                settleRecurringBill(rec, w, mk, finalAmt, settleDate);
+                closeSubModal();
+                renderAll();
+                refreshWalletDetail();
+                toast(`${rec.name} liquidado (${fmtMoney(finalAmt)})`);
+            };
+        }
+
         function buildWalletDetailHTML() {
             const mk = currentMonthKey();
             const activeSubObj = selectedSubcat
                 ? subs.find(s => String(s.name || '').toLowerCase() === selectedSubcat.toLowerCase())
                 : null;
 
+            const forecast = getWalletMonthlyForecast(w, mk);
             const curBal = activeSubObj ? subWalletBalance(w, activeSubObj) : walletBalance(w);
-            const curBud = activeSubObj ? subWalletBudget(activeSubObj, mk) : walletBudgetAmount(w, mk);
-            const curSpent = activeSubObj ? subWalletSpent(w, activeSubObj, mk) : walletSpentThisMonth(w, mk);
-            const pct = curBud > 0 ? Math.min(100, Math.round((curSpent / curBud) * 100)) : 0;
+            const curBud = activeSubObj ? subWalletBudget(activeSubObj, mk) : forecast.budget;
+            const curSpent = activeSubObj ? subWalletSpent(w, activeSubObj, mk) : forecast.spent;
+            const curReserved = activeSubObj ? 0 : forecast.reserved;
+            const curFree = round2(curBud - curSpent - curReserved);
+            const denom = curBud > 0 ? curBud : (curSpent + curReserved);
+            const solidPct = denom > 0 ? Math.min(100, Math.round((curSpent / denom) * 100)) : 0;
+            const reservedPct = denom > 0 ? Math.min(Math.max(0, 100 - solidPct), Math.round((curReserved / denom) * 100)) : 0;
 
             const subPillsHtml = subs.length > 0 ? `
                 <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:4px;">
@@ -2577,6 +2888,67 @@ const DineroApp = (function () {
                         <button type="button" class="dv2-miniwallet-pill ${selectedSubcat.toLowerCase() === String(s.name || '').toLowerCase() ? 'sel' : ''}" data-wsub-filter="${escapeHtml(s.name)}">
                             ${renderIcon(s.icon || '·', 13)} ${escapeHtml(s.name)} (${fmtMoney(subWalletBalance(w, s))})
                         </button>`).join('')}
+                </div>` : '';
+
+            const forecastHtml = (!activeSubObj && forecast.bills.length > 0) ? `
+                <div class="dv2-forecast-box">
+                    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+                        <span style="font-size:11px;font-weight:800;text-transform:uppercase;letter-spacing:.4px;color:var(--text-muted);">Facturas previstas este mes (${fmtMonth(mk)})</span>
+                        <span style="font-size:11px;font-weight:700;color:#d97706;">Reservado: ${fmtMoney(forecast.reserved)}</span>
+                    </div>
+                    <div class="dv2-forecast-list">
+                        ${forecast.bills.map(b => {
+                            const r = b.recurring;
+                            const isVar = r.amountType === 'variable';
+                            if (b.state === 'offmonth' || b.state === 'paused') {
+                                return `
+                                <div class="dv2-forecast-row inactive">
+                                    <div style="display:flex;align-items:center;gap:8px;min-width:0;">
+                                        <span>${renderIcon(r.emoji || '🔁', 15)}</span>
+                                        <div style="min-width:0;">
+                                            <div style="font-weight:700;font-size:12.5px;">${escapeHtml(r.name)}</div>
+                                            <div style="font-size:10.5px;color:var(--text-muted);">${periodLabel(r.period)} · Próximo cargo: ${r.nextDate ? fmtDate(r.nextDate) : 'Sin fecha'}</div>
+                                        </div>
+                                    </div>
+                                    <span class="dv2-forecast-badge offmonth">${b.state === 'paused' ? 'Pausado' : 'Próximo cargo'}</span>
+                                </div>`;
+                            }
+                            if (b.state === 'settled') {
+                                return `
+                                <div class="dv2-forecast-row">
+                                    <div style="display:flex;align-items:center;gap:8px;min-width:0;">
+                                        <span>${renderIcon(r.emoji || '🔁', 15)}</span>
+                                        <div style="min-width:0;">
+                                            <div style="font-weight:700;font-size:12.5px;">${escapeHtml(r.name)}</div>
+                                            <div style="font-size:10.5px;color:var(--text-muted);">Cobrado el ${fmtDate(b.dueDate)}</div>
+                                        </div>
+                                    </div>
+                                    <div style="display:flex;align-items:center;gap:8px;">
+                                        <span style="font-weight:800;font-size:12.5px;">${fmtMoney(b.amount)}</span>
+                                        <span class="dv2-forecast-badge settled">✓ Cobrado</span>
+                                    </div>
+                                </div>`;
+                            }
+                            const isConfirmed = b.state === 'confirmed';
+                            return `
+                            <div class="dv2-forecast-row interactive" data-bill-confirm="${r.id}" title="Clic para confirmar el importe exacto del aviso">
+                                <div style="display:flex;align-items:center;gap:8px;min-width:0;">
+                                    <span>${renderIcon(r.emoji || '🔁', 15)}</span>
+                                    <div style="min-width:0;">
+                                        <div style="font-weight:700;font-size:12.5px;">${escapeHtml(r.name)}</div>
+                                        <div style="font-size:10.5px;color:var(--text-muted);">${b.dueDate ? 'Vence: ' + fmtDate(b.dueDate) : periodLabel(r.period)} · Pulsa para confirmar</div>
+                                    </div>
+                                </div>
+                                <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+                                    <span style="font-weight:800;font-size:12.5px;">${!isConfirmed && isVar ? '~' : ''}${fmtMoney(b.amount)}</span>
+                                    <span class="dv2-forecast-badge ${isConfirmed ? 'confirmed' : 'estimated'}">${isConfirmed ? 'Confirmado' : (isVar ? 'Estimado (~)' : 'Previsto')}</span>
+                                    <button type="button" class="dv2-mini-btn" data-bill-settle="${r.id}" style="padding:4px 8px;font-size:11px;color:var(--success);border-color:color-mix(in srgb, var(--success) 45%, var(--border));" title="Liquidar cargo en banco">
+                                        <i class="fas fa-check"></i> Liquidar
+                                    </button>
+                                </div>
+                            </div>`;
+                        }).join('')}
+                    </div>
                 </div>` : '';
 
             const subSelectHtml = subs.length > 0
@@ -2599,16 +2971,23 @@ const DineroApp = (function () {
                 <button type="button" class="dv2-history-btn" id="dv2WDVersionsBtn" title="Historial de versiones"><i class="fas fa-clock-rotate-left"></i></button>
             </div>
 
-            ${curBud > 0 ? `
+            ${denom > 0 ? `
             <div>
-                <div class="dv2-progress" style="margin:4px 0;--dv2-accent:#f59e0b"><div class="dv2-progress-fill" style="width:${pct}%"></div></div>
-                <div class="dv2-progress-meta"><span>Gastado este mes: ${fmtMoney(curSpent)}</span><span>Presupuesto: ${fmtMoney(curBud)} (${pct}%)</span></div>
+                <div class="dv2-progress-multi" style="margin:4px 0;--dv2-accent:${curFree < 0 ? 'var(--danger)' : '#f59e0b'}">
+                    <div class="dv2-progress-solid" style="width:${solidPct}%"></div>
+                    ${reservedPct > 0 ? `<div class="dv2-progress-reserved" style="width:${reservedPct}%"></div>` : ''}
+                </div>
+                <div class="dv2-progress-meta">
+                    <span>Cobrado: <strong>${fmtMoney(curSpent)}</strong> · Reservado: <strong>${fmtMoney(curReserved)}</strong></span>
+                    <span>${curBud > 0 ? `Margen libre: <strong style="color:${curFree < 0 ? 'var(--danger)' : 'var(--success)'}">${fmtMoney(curFree)}</strong> / ${fmtMoney(curBud)}` : ''}</span>
+                </div>
             </div>` : ''}
 
             ${subPillsHtml}
+            ${forecastHtml}
 
             <div class="dv2-debt-entry-bar">
-                <div style="font-size:11px;font-weight:800;text-transform:uppercase;letter-spacing:.4px;color:var(--text-muted);">Registrar movimiento en monedero</div>
+                <div style="font-size:11px;font-weight:800;text-transform:uppercase;letter-spacing:.4px;color:var(--text-muted);">Registrar movimiento manual en monedero</div>
                 <div class="${subs.length > 0 ? 'dv2-row3' : 'dv2-row2'}">
                     <select class="dv2-select" id="dv2WMType">
                         <option value="out">💸 Gasto (Salida)</option>
@@ -2633,9 +3012,9 @@ const DineroApp = (function () {
 
             <div>
                 <div style="font-size:11px;font-weight:800;text-transform:uppercase;letter-spacing:.4px;color:var(--text-muted);margin-bottom:6px;">
-                    Movimientos (${filteredMovs.length})
+                    Movimientos reales (${filteredMovs.length})
                 </div>
-                <div style="max-height:240px;overflow-y:auto;">
+                <div style="max-height:220px;overflow-y:auto;">
                     ${filteredMovs.slice(0, 30).map(m => `
                         <div class="dv2-mov-line" style="align-items:center;">
                             <span class="dv2-mov-date">${fmtDate(m.date)}</span>
@@ -2656,6 +3035,8 @@ const DineroApp = (function () {
             `<button class="btn btn-secondary" id="dv2WDClose">Cerrar</button>
              <button class="btn btn-secondary" id="dv2WDEdit"><i class="fas fa-pen"></i> Editar</button>`
         );
+        const modalCard = body.closest('.dv2-modal');
+        if (modalCard) modalCard.classList.add('wide');
 
         function refreshWalletDetail() {
             body.innerHTML = buildWalletDetailHTML();
@@ -2669,6 +3050,22 @@ const DineroApp = (function () {
                 btn.onclick = () => {
                     selectedSubcat = btn.dataset.wsubFilter || '';
                     refreshWalletDetail();
+                };
+            });
+
+            body.querySelectorAll('[data-bill-settle]').forEach(btn => {
+                btn.onclick = (e) => {
+                    e.stopPropagation();
+                    const rec = data.recurring.find(r => r.id === btn.dataset.billSettle);
+                    if (rec) openSettleBillSubmodal(rec);
+                };
+            });
+
+            body.querySelectorAll('[data-bill-confirm]').forEach(row => {
+                row.onclick = (e) => {
+                    if (e.target.closest('[data-bill-settle]')) return;
+                    const rec = data.recurring.find(r => r.id === row.dataset.billConfirm);
+                    if (rec) openConfirmBillSubmodal(rec);
                 };
             });
 
@@ -2742,36 +3139,122 @@ const DineroApp = (function () {
         body.parentElement.querySelector('#dv2WDEdit').onclick = () => { closeModal(); openWalletModal(w.id); };
     }
 
-    /* --- DEBT MODAL (Creación rápida de ficha consolidada + Presupuesto/Troceo) --- */
+    /* Liquida un recibo de Recurring (vinculado a Wallet o directo) con reparto opcional en Debts */
+    function settleRecurringBill(rec, walletObj, mk, finalAmt, settleDate) {
+        const targetMk = mk || currentMonthKey();
+        const amt = round2(Math.abs(Number(finalAmt) || Number(rec.amount) || 0));
+        const date = settleDate || todayISO();
+        if (!amt) return;
+
+        /* 1. Registrar gasto real en el Wallet vinculado */
+        if (walletObj) {
+            walletObj.movements = walletObj.movements || [];
+            walletObj.movements.push({
+                id: uid('wm'),
+                date,
+                concept: rec.name,
+                amount: amt,
+                type: 'out',
+                subcategory: '',
+                recurringId: rec.id
+            });
+        }
+
+        /* 2. Registrar en historial del recibo y avanzar próxima fecha */
+        rec.history = rec.history || [];
+        rec.history.push({
+            id: uid('rh'),
+            date,
+            amount: amt,
+            note: walletObj ? `Liquidado en ${walletObj.name}` : 'Recibo liquidado'
+        });
+        rec.billStates = rec.billStates || {};
+        rec.billStates[targetMk] = { state: 'settled', amount: amt, date };
+
+        if (rec.nextDate) {
+            let nd = rec.nextDate;
+            while (nd <= date) nd = advanceRecurringDate(nd, rec.period);
+            rec.nextDate = nd;
+        }
+
+        /* 3. Si es variable con auto-media configurada (2 o 3 recibos), actualizar estimación futura */
+        if (rec.amountType === 'variable' && rec.autoAverageCount) {
+            rec.amount = getRecurringAverageAmount(rec, rec.autoAverageCount);
+        }
+
+        /* 4. Descontar de cuenta bancaria y registrar en historial unificado */
+        const acc = resolveAccount(rec) || (walletObj ? resolveAccount(walletObj) : null);
+        if (acc) {
+            registerMovement({
+                date,
+                concept: `${rec.name}${walletObj ? ' (' + walletObj.name + ')' : ''}`,
+                amount: -amt,
+                type: 'out',
+                accountId: acc.id,
+                module: walletObj ? 'Wallets' : 'Recurrentes',
+                category: walletObj ? walletObj.name : rec.name,
+                link: { kind: 'recurring', id: rec.id, dedupeKey: `rec:${rec.id}:${targetMk}` }
+            });
+        }
+
+        /* 5. Reparto opcional en Debts: genera apunte positivo (+ Le pago / Presto) sin alterar banco */
+        if (rec.debtSplit && rec.debtSplit.enabled && rec.debtSplit.debtId) {
+            const targetDebt = data.debts.find(d => d.id === rec.debtSplit.debtId);
+            if (targetDebt) {
+                ensureDebtEntries(targetDebt);
+                const splitVal = Number(rec.debtSplit.value) || 0;
+                const splitAmt = rec.debtSplit.mode === 'percent'
+                    ? round2(amt * splitVal / 100)
+                    : round2(splitVal);
+                if (splitAmt > 0) {
+                    targetDebt.entries.push({
+                        id: uid('de'),
+                        entryType: 'favor',
+                        date,
+                        concept: `Reparto ${rec.name}${rec.debtSplit.mode === 'percent' ? ` (${splitVal}%)` : ''}`,
+                        amount: splitAmt,
+                        accountId: '',
+                        affectsAccount: false,
+                        movementId: null
+                    });
+                    recalcDebtTotals(targetDebt);
+                }
+            }
+        }
+
+        saveData('recurring-bill-settled');
+    }
+
+    /* --- DEBT MODAL (Creación de cuenta abierta con saldo con signo) --- */
     function openDebtModal(editId) {
         if (editId) {
-            openDebtDetailModal(editId, { initialTab: 'settings' });
+            openDebtDetailModal(editId);
             return;
         }
-        let kind = 'pay';
+        let initialSign = 'against'; // 'against' (− Le debo / Me presta) | 'favor' (+ Me debe / Le presto)
         const accOpts = getAccounts().map(a => ({ v: a.id, l: a.name }));
         const plannedSplits = [];
 
         const body = openModal(
-            `<span class="dv2-badge" style="background:#ef4444">🔄</span> Nueva ficha de deuda`,
+            `<span class="dv2-badge" style="background:#ef4444">🔄</span> Nueva ficha en Debts`,
             '#ef4444',
             `
-            <div class="dv2-field"><label>Tipo de operación</label>
-                <div class="dv2-seg" id="dv2DKind" style="--dv2-accent:#ef4444">
-                    <button type="button" data-kind="pay" class="sel">↑ Devolver (por pagar)</button>
-                    <button type="button" data-kind="receive">↓ Cobrar (por recuperar)</button>
-                </div>
-            </div>
             ${f('fd1', 'Icono', emojiPicker('dv2DEmoji', '🔄'))}
             <div class="dv2-row2">
-                ${f('fd2', 'Nombre / Persona / Bloque', inp('dv2DName', { placeholder: 'Ej. Suegra, Cena grupo...' }))}
+                ${f('fd2', 'Persona / Entidad', inp('dv2DName', { placeholder: 'Ej. Suegra, Compañero piso...' }))}
                 ${f('fdAcc', 'Cuenta vinculada', sel('dv2DAcc', [{ v: '', l: '— Sin cuenta —' }].concat(accOpts), ''))}
             </div>
-            <div class="dv2-row2">
-                ${f('fd3', 'Importe inicial (€) (opcional)', inp('dv2DAmt', { type: 'number', step: '0.01', min: '0', placeholder: '0.00 (puedes añadir dentro)' }))}
-                ${f('fd4', 'Fecha límite / prevista', inp('dv2DDue', { type: 'date', value: '' }))}
+            <div class="dv2-field"><label>Sentido del saldo inicial (opcional)</label>
+                <div class="dv2-debt-entry-modes" id="dv2DSignSeg">
+                    <button type="button" class="dv2-debt-emode-btn against sel" data-dsign="against">− Me presta / Le debo</button>
+                    <button type="button" class="dv2-debt-emode-btn favor" data-dsign="favor">+ Le pago / Presto</button>
+                </div>
             </div>
-            ${f('fd7', 'Concepto inicial / Nota (opcional)', inp('dv2DNote', { placeholder: 'Ej. Compra supermercado' }))}
+            <div class="dv2-row2">
+                ${f('fd3', 'Importe inicial (€) (opcional)', inp('dv2DAmt', { type: 'number', step: '0.01', min: '0', placeholder: '0.00' }))}
+                ${f('fd4', 'Fecha prevista / límite', inp('dv2DDue', { type: 'date', value: '' }))}
+            </div>
+            ${f('fd7', 'Concepto inicial (opcional)', inp('dv2DNote', { placeholder: 'Ej. Compra supermercado' }))}
 
             <div class="dv2-budget-block">
                 <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
@@ -2784,8 +3267,8 @@ const DineroApp = (function () {
                     </label>
                 </div>
                 <div class="dv2-budget-amount-wrap" id="dv2DBudgetAmtWrap" style="display:none;">
-                    <label class="dv2-budget-amount-label">Cantidad mensual personalizada (vacío = total pendiente)</label>
-                    <input class="dv2-input" type="number" step="0.01" min="0" id="dv2DBudgetAmt" placeholder="Vacío = importe pendiente" style="width:100%">
+                    <label class="dv2-budget-amount-label">Cuota mensual personalizada (vacío = saldo negativo total)</label>
+                    <input class="dv2-input" type="number" step="0.01" min="0" id="dv2DBudgetAmt" placeholder="Vacío = saldo pendiente" style="width:100%">
                     
                     <div style="margin-top:12px; border-top:1px dashed var(--border); padding-top:12px;">
                         <div style="font-size:11.5px; font-weight:700; color:var(--text-muted); margin-bottom:6px;">TROCEO DEL PAGO (Opcional)</div>
@@ -2802,11 +3285,11 @@ const DineroApp = (function () {
         );
         bindEmojiPicker(body, 'dv2DEmoji');
 
-        const seg = body.querySelector('#dv2DKind');
+        const seg = body.querySelector('#dv2DSignSeg');
         seg.addEventListener('click', (e) => {
-            const b = e.target.closest('[data-kind]');
+            const b = e.target.closest('[data-dsign]');
             if (!b) return;
-            kind = b.dataset.kind;
+            initialSign = b.dataset.dsign;
             seg.querySelectorAll('button').forEach(x => x.classList.toggle('sel', x === b));
         });
 
@@ -2819,7 +3302,7 @@ const DineroApp = (function () {
             splitsListEl.innerHTML = plannedSplits.map((s, i) => `
                 <div style="display:flex; gap:6px; align-items:center;" data-split-idx="${i}">
                     <input type="month" class="dv2-input" style="flex:1;" data-split-field="month" value="${escapeHtml(s.month)}">
-                    <input type="number" step="0.01" class="dv2-input" style="width:100px;" data-split-field="amount" value="${Number(s.amount || 0)}">
+                    <input type="number" step="0.01" min="0" class="dv2-input" style="width:100px;" data-split-field="amount" value="${Number(s.amount || 0)}">
                     <button type="button" class="dv2-mini-btn" style="color:var(--danger)" data-split-del="${i}"><i class="fas fa-times"></i></button>
                 </div>
             `).join('');
@@ -2830,7 +3313,7 @@ const DineroApp = (function () {
             const i = Number(row.dataset.splitIdx);
             const field = e.target.dataset.splitField;
             if (plannedSplits[i] && field) {
-                plannedSplits[i][field] = field === 'amount' ? round2(parseFloat(e.target.value) || 0) : e.target.value;
+                plannedSplits[i][field] = field === 'amount' ? Math.max(0, round2(parseFloat(e.target.value) || 0)) : e.target.value;
             }
         });
         splitsListEl.addEventListener('click', (e) => {
@@ -2867,15 +3350,16 @@ const DineroApp = (function () {
             const mk = currentMonthKey();
 
             const customBudget = incl && amtRaw && parseFloat(amtRaw) > 0 ? round2(parseFloat(amtRaw)) : 0;
-            const validSplits = plannedSplits.filter(s => s.month && Number(s.amount) > 0);
+            /* Conservar meses con 0,00 € explícito en el troceo */
+            const validSplits = plannedSplits.filter(s => s.month && Number(s.amount) >= 0);
             const versions = {};
 
             if (validSplits.length > 0) {
                 validSplits.forEach(s => {
-                    versions[s.month] = { budgetAmount: round2(Number(s.amount)) };
+                    versions[s.month] = { budgetAmount: round2(Number(s.amount || 0)) };
                 });
                 const currentSplit = validSplits.find(s => s.month === mk);
-                versions[mk] = { budgetAmount: currentSplit ? round2(Number(currentSplit.amount)) : 0 };
+                versions[mk] = { budgetAmount: currentSplit ? round2(Number(currentSplit.amount || 0)) : 0 };
             } else {
                 versions[mk] = { budgetAmount: customBudget };
             }
@@ -2884,7 +3368,7 @@ const DineroApp = (function () {
             if (initAmt > 0) {
                 entries.push({
                     id: uid('de'),
-                    entryType: 'charge',
+                    entryType: initialSign,
                     date: todayISO(),
                     concept: note || name,
                     amount: initAmt,
@@ -2896,10 +3380,10 @@ const DineroApp = (function () {
 
             const obj = {
                 id: uid('d'),
-                kind,
+                kind: initialSign === 'favor' ? 'receive' : 'pay',
                 emoji: pickedEmoji(body, 'dv2DEmoji'),
                 name,
-                total: initAmt,
+                total: 0,
                 returned: 0,
                 dueDate: body.querySelector('#dv2DDue').value || '',
                 accountId: body.querySelector('#dv2DAcc').value || null,
@@ -2913,6 +3397,7 @@ const DineroApp = (function () {
                 entries,
                 history: []
             };
+            recalcDebtTotals(obj);
             data.debts.push(obj);
             saveData('debt-created');
             closeModal();
@@ -2924,18 +3409,17 @@ const DineroApp = (function () {
         };
     }
 
-    /* --- MODAL DE DESGLOSE DE DEUDA (Marcador + Registro rápido + Cronología + Ajustes/Presupuesto) --- */
+    /* --- MODAL DE DESGLOSE DE DEUDA (Saldo con signo + Extracto editable + Presupuesto/Troceo) --- */
     function openDebtDetailModal(id, opts) {
         const d = data.debts.find(x => x.id === id);
         if (!d) return;
         ensureDebtEntries(d);
 
-        let activeTab = (opts && opts.initialTab) || 'ledger';
-        let quickEntryType = 'charge'; // 'charge' (+ Cargo) | 'payment' (✓ Abono)
+        let quickEntryType = 'against'; // 'against' (− Me presta / Le debo) | 'favor' (+ Le pago / Presto)
+        let quickReflectBank = false;
         const accounts = getAccounts();
         const accOpts = accounts.map(a => ({ v: a.id, l: a.name }));
         const plannedSplits = Array.isArray(d.plannedSplits) ? clone(d.plannedSplits) : [];
-        let editKind = d.kind || 'pay';
 
         function applyAccountMovementForDebtEntry(debtObj, entry, accId) {
             if (!accId) return null;
@@ -2944,36 +3428,15 @@ const DineroApp = (function () {
             const amt = round2(Math.abs(Number(entry.amount) || 0));
             if (!amt) return null;
 
-            let signedAmt = 0;
-            let mvType = 'out';
-            let prefix = '';
-
-            if (entry.entryType === 'payment') {
-                if (debtObj.kind === 'pay') {
-                    signedAmt = -amt;
-                    mvType = 'out';
-                    prefix = 'Pago deuda';
-                } else {
-                    signedAmt = amt;
-                    mvType = 'in';
-                    prefix = 'Cobro deuda';
-                }
-            } else {
-                // Cargo con afectación bancaria explícita
-                if (debtObj.kind === 'pay') {
-                    signedAmt = amt;
-                    mvType = 'in';
-                    prefix = 'Cargo deuda';
-                } else {
-                    signedAmt = -amt;
-                    mvType = 'out';
-                    prefix = 'Préstamo / Cargo';
-                }
-            }
+            /* + Le pago / Presto => sale dinero de tu cuenta (-amt); − Me presta / Le debo => entra dinero en tu cuenta (+amt) */
+            const isFavor = entry.entryType === 'favor';
+            const signedAmt = isFavor ? -amt : amt;
+            const mvType = isFavor ? 'out' : 'in';
+            const prefix = isFavor ? 'Pago / Préstamo a' : 'Recibido de';
 
             const mv = registerMovement({
                 date: entry.date || todayISO(),
-                concept: `${prefix}: ${debtObj.name}${entry.concept ? ' · ' + entry.concept : ''}`,
+                concept: `${prefix} ${debtObj.name}${entry.concept ? ' · ' + entry.concept : ''}`,
                 amount: signedAmt,
                 type: mvType,
                 accountId: acc.id,
@@ -2999,25 +3462,53 @@ const DineroApp = (function () {
         function openEntryEditSubmodal(entryId) {
             const entry = (d.entries || []).find(e => e.id === entryId);
             if (!entry) return;
-            const isCharge = entry.entryType === 'charge';
-            const badgeText = isCharge ? '+ Cargo (Concepto)' : '✓ Abono (Pago / Cobro)';
-            const accent = isCharge ? '#f59e0b' : '#10b981';
+            let editType = entry.entryType === 'favor' ? 'favor' : 'against';
+            let editReflect = !!entry.affectsAccount && !!entry.accountId;
 
             const subBody = openSubModal(
-                `<span class="dv2-badge" style="background:${accent}">${isCharge ? '+' : '✓'}</span> Editar apunte`,
+                `<span class="dv2-badge" style="background:${editType === 'favor' ? '#0ea5e9' : '#ef4444'}">✏️</span> Editar apunte`,
                 `
-                <div style="font-size:11.5px;font-weight:800;color:${accent};text-transform:uppercase;letter-spacing:.4px;">${badgeText}</div>
+                <div class="dv2-debt-entry-modes" id="dv2DEditTypeSeg">
+                    <button type="button" class="dv2-debt-emode-btn against ${editType === 'against' ? 'sel' : ''}" data-det="against">− Me presta / Le debo</button>
+                    <button type="button" class="dv2-debt-emode-btn favor ${editType === 'favor' ? 'sel' : ''}" data-det="favor">+ Le pago / Presto</button>
+                </div>
                 ${f('desConcept', 'Concepto', inp('dv2DEConcept', { value: entry.concept || '' }))}
                 <div class="dv2-row2">
                     ${f('desAmt', 'Importe (€)', inp('dv2DEAmt', { type: 'number', step: '0.01', min: '0.01', value: entry.amount }))}
                     ${f('desDate', 'Fecha', inp('dv2DEDate', { type: 'date', value: entry.date || todayISO() }))}
                 </div>
-                ${f('desAcc', isCharge ? 'Cuenta afectada (opcional)' : 'Cuenta bancaria', sel('dv2DEAcc', [{ v: '', l: '— Sin movimiento bancario —' }].concat(accOpts), entry.accountId || ''))}
+                <div class="dv2-budget-block" style="margin-top:2px;">
+                    <label class="dv2-budget-switch-row">
+                        <span class="dv2-switch">
+                            <input type="checkbox" id="dv2DEReflect" ${editReflect ? 'checked' : ''}>
+                            <span class="dv2-switch-slider"></span>
+                        </span>
+                        <span class="dv2-budget-switch-label">Reflejar en cuenta bancaria</span>
+                    </label>
+                    <div id="dv2DEAccWrap" style="display:${editReflect ? 'block' : 'none'};margin-top:8px;">
+                        ${sel('dv2DEAcc', accOpts, entry.accountId || d.accountId || (accOpts[0] || {}).v || '')}
+                    </div>
+                </div>
                 `,
                 `<button class="dv2-danger-link" id="dv2DEDel">Eliminar apunte</button>
                  <button class="btn btn-secondary" id="dv2DECancel">Cancelar</button>
                  <button class="btn btn-primary" id="dv2DESave"><i class="fas fa-save"></i> Guardar</button>`
             );
+
+            const typeSeg = subBody.querySelector('#dv2DEditTypeSeg');
+            typeSeg.addEventListener('click', (e) => {
+                const b = e.target.closest('[data-det]');
+                if (!b) return;
+                editType = b.dataset.det;
+                typeSeg.querySelectorAll('button').forEach(x => x.classList.toggle('sel', x === b));
+            });
+
+            const reflectChk = subBody.querySelector('#dv2DEReflect');
+            const accWrap = subBody.querySelector('#dv2DEAccWrap');
+            reflectChk.onchange = () => {
+                editReflect = reflectChk.checked;
+                accWrap.style.display = editReflect ? 'block' : 'none';
+            };
 
             subBody.parentElement.querySelector('#dv2DECancel').onclick = closeSubModal;
             subBody.parentElement.querySelector('#dv2DEDel').onclick = () => {
@@ -3032,15 +3523,16 @@ const DineroApp = (function () {
             };
 
             subBody.parentElement.querySelector('#dv2DESave').onclick = () => {
-                const newConcept = subBody.querySelector('#dv2DEConcept').value.trim() || (isCharge ? 'Concepto' : 'Abono');
+                const newConcept = subBody.querySelector('#dv2DEConcept').value.trim() || (editType === 'against' ? 'Cargo' : 'Abono');
                 const newAmt = round2(parseFloat(subBody.querySelector('#dv2DEAmt').value));
                 const newDate = subBody.querySelector('#dv2DEDate').value || todayISO();
-                const newAccId = subBody.querySelector('#dv2DEAcc').value || '';
+                const newAccId = editReflect ? (subBody.querySelector('#dv2DEAcc')?.value || '') : '';
                 if (isNaN(newAmt) || newAmt <= 0) {
                     toast('Introduce un importe válido', 'error');
                     return;
                 }
                 revertAccountMovementForDebtEntry(entry);
+                entry.entryType = editType;
                 entry.concept = newConcept;
                 entry.amount = newAmt;
                 entry.date = newDate;
@@ -3060,183 +3552,156 @@ const DineroApp = (function () {
 
         function buildModalHTML() {
             recalcDebtTotals(d);
-            const isPay = d.kind === 'pay';
-            const col = isPay ? '#ef4444' : '#0ea5e9';
-            const remaining = Math.max(0, round2(d.total - d.returned));
-            const pct = d.total > 0 ? Math.min(100, Math.round((d.returned / d.total) * 100)) : 0;
-            const isDone = d.total > 0 && d.returned >= d.total;
+            const net = d.netBalance;
+            const isOwed = net < -0.005;
+            const isReceivable = net > 0.005;
+            const netColor = isOwed ? '#ef4444' : isReceivable ? '#0ea5e9' : 'var(--success)';
+            const cycle = getDebtActiveCycle(d);
 
             const sortedEntries = [...(d.entries || [])].sort((a, b) =>
                 (parseDateTs(b.date) - parseDateTs(a.date)) || String(b.id).localeCompare(String(a.id))
             );
 
             const timelineHtml = sortedEntries.length ? sortedEntries.map(e => {
-                const isCharge = e.entryType === 'charge';
+                const isAgainst = e.entryType === 'against';
                 const eAcc = e.accountId ? getAccounts().find(a => a.id === e.accountId) : null;
                 return `
-                <div class="dv2-debt-timeline-row ${isCharge ? 'charge' : 'payment'}" data-debt-entry="${e.id}" title="Clic para editar o borrar este apunte">
-                    <span class="dv2-debt-tbadge ${isCharge ? 'charge' : 'payment'}">${isCharge ? '+ Cargo' : '✓ Abono'}</span>
+                <div class="dv2-debt-timeline-row ${isAgainst ? 'against' : 'favor'}" data-debt-entry="${e.id}" title="Clic para editar o borrar este apunte">
+                    <span class="dv2-debt-tbadge ${isAgainst ? 'against' : 'favor'}">${isAgainst ? '− En contra' : '+ A favor'}</span>
                     <div style="flex:1;min-width:0;">
                         <div style="font-weight:700;font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(e.concept || '—')}</div>
                         <div style="font-size:10.5px;color:var(--text-muted);">
-                            ${fmtDate(e.date)}${eAcc ? ` · 🏦 ${escapeHtml(eAcc.name)}` : ' · Solo anotación'}
+                            ${fmtDate(e.date)}${eAcc ? ` · 🏦 ${escapeHtml(eAcc.name)}` : ' · Sin impacto bancario'}
                         </div>
                     </div>
-                    <span style="font-weight:800;font-size:13px;font-variant-numeric:tabular-nums;color:${isCharge ? '#d97706' : 'var(--success)'};">
-                        ${isCharge ? '+' : '−'}${fmtMoney(e.amount)}
+                    <span style="font-weight:800;font-size:13px;font-variant-numeric:tabular-nums;color:${isAgainst ? '#ef4444' : '#0ea5e9'};">
+                        ${isAgainst ? '−' : '+'}${fmtMoney(e.amount)}
                     </span>
                 </div>`;
-            }).join('') : '<div class="dv2-empty">Aún no hay conceptos ni abonos en esta ficha</div>';
-
-            const ledgerTabHtml = `
-                <!-- B. Barra de nuevo registro -->
-                <div class="dv2-debt-entry-bar">
-                    <div class="dv2-debt-entry-modes" id="dv2DEModes">
-                        <button type="button" class="dv2-debt-emode-btn charge ${quickEntryType === 'charge' ? 'sel' : ''}" data-detype="charge">
-                            <i class="fas fa-plus-circle"></i> Añadir concepto (+ Cargo)
-                        </button>
-                        <button type="button" class="dv2-debt-emode-btn payment ${quickEntryType === 'payment' ? 'sel' : ''}" data-detype="payment">
-                            <i class="fas fa-check-circle"></i> ${isPay ? 'Registrar pago (✓ Abono)' : 'Registrar cobro (✓ Abono)'}
-                        </button>
-                    </div>
-                    <div class="dv2-row3">
-                        <input class="dv2-input" id="dv2QConcept" placeholder="${quickEntryType === 'charge' ? 'Ej. Compra supermercado' : 'Ej. Bizum parcial'}">
-                        <input class="dv2-input" id="dv2QAmt" type="number" step="0.01" min="0.01" placeholder="Importe (€)">
-                        <input class="dv2-input" id="dv2QDate" type="date" value="${todayISO()}">
-                    </div>
-                    <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
-                        <div id="dv2QChargeAccWrap" style="display:${quickEntryType === 'charge' ? 'flex' : 'none'};align-items:center;gap:8px;flex-wrap:wrap;">
-                            <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--text-secondary);cursor:pointer;">
-                                <input type="checkbox" id="dv2QChargeAffectsAcc"> ¿Ya afectó a una cuenta?
-                            </label>
-                            <select class="dv2-select" id="dv2QChargeAcc" style="display:none;padding:5px 8px;font-size:12px;">
-                                ${accOpts.map(o => `<option value="${escapeHtml(o.v)}" ${o.v === (d.accountId || '') ? 'selected' : ''}>${escapeHtml(o.l)}</option>`).join('')}
-                            </select>
-                        </div>
-                        <div id="dv2QPayAccWrap" style="display:${quickEntryType === 'payment' ? 'flex' : 'none'};align-items:center;gap:8px;flex-wrap:wrap;">
-                            <span style="font-size:11.5px;font-weight:700;color:var(--text-muted);">Cuenta:</span>
-                            <select class="dv2-select" id="dv2QPayAcc" style="padding:5px 8px;font-size:12px;">
-                                <option value="">— Solo anotar (sin cuenta) —</option>
-                                ${accOpts.map(o => `<option value="${escapeHtml(o.v)}" ${o.v === (d.accountId || '') ? 'selected' : ''}>${escapeHtml(o.l)}</option>`).join('')}
-                            </select>
-                        </div>
-                        <button type="button" class="btn btn-primary" id="dv2QSubmit" style="margin-left:auto;padding:7px 14px;font-size:12.5px;">
-                            <i class="fas fa-plus"></i> ${quickEntryType === 'charge' ? 'Sumar concepto' : (isPay ? 'Registrar pago' : 'Registrar cobro')}
-                        </button>
-                    </div>
-                </div>
-
-                <!-- C1. Cronología unificada -->
-                <div>
-                    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
-                        <span style="font-size:11px;font-weight:800;text-transform:uppercase;letter-spacing:.4px;color:var(--text-muted);">Cronología unificada (${sortedEntries.length})</span>
-                        <span style="font-size:11px;color:var(--text-muted);">Pulsa cualquier línea para editar o borrar</span>
-                    </div>
-                    <div style="max-height:270px;overflow-y:auto;padding-right:2px;">
-                        ${timelineHtml}
-                    </div>
-                </div>`;
+            }).join('') : '<div class="dv2-empty">Aún no hay apuntes registrados en esta ficha</div>';
 
             const customBudgetVal = (() => {
                 const v = getEffectiveVersion(d, currentMonthKey());
                 return v && Number(v.budgetAmount) > 0 ? Number(v.budgetAmount) : '';
             })();
 
-            const settingsTabHtml = `
-                <div class="dv2-field"><label>Tipo de ficha</label>
-                    <div class="dv2-seg" id="dv2DEditKind" style="--dv2-accent:${col}">
-                        <button type="button" data-kind="pay" class="${editKind === 'pay' ? 'sel' : ''}">↑ Devolver</button>
-                        <button type="button" data-kind="receive" class="${editKind === 'receive' ? 'sel' : ''}">↓ Cobrar</button>
-                    </div>
-                </div>
-                ${f('fde1', 'Icono', emojiPicker('dv2DEditEmoji', d.emoji || '🔄'))}
-                <div class="dv2-row2">
-                    ${f('fde2', 'Nombre', inp('dv2DEditName', { value: d.name || '' }))}
-                    ${f('fdeAcc', 'Cuenta por defecto', sel('dv2DEditAcc', [{ v: '', l: '— Sin cuenta —' }].concat(accOpts), d.accountId || ''))}
-                </div>
-                <div class="dv2-row2">
-                    ${f('fdeDue', 'Fecha prevista / límite', inp('dv2DEditDue', { type: 'date', value: d.dueDate || '' }))}
-                    ${f('fdeNote', 'Nota general', inp('dv2DEditNote', { value: d.note || '' }))}
-                </div>
-
-                <div class="dv2-budget-block">
-                    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
-                        <label class="dv2-budget-switch-row">
-                            <span class="dv2-switch">
-                                <input type="checkbox" id="dv2DEditInclBudget" ${d.includeInBudget ? 'checked' : ''}>
-                                <span class="dv2-switch-slider"></span>
-                            </span>
-                            <span class="dv2-budget-switch-label">Añadir al Presupuesto</span>
-                        </label>
-                        <button type="button" class="dv2-mini-btn" id="dv2DEditVersionsBtn"><i class="fas fa-clock-rotate-left"></i> Versiones</button>
-                    </div>
-                    <div class="dv2-budget-amount-wrap" id="dv2DEditBudgetWrap" style="display:${d.includeInBudget ? 'block' : 'none'};">
-                        <label class="dv2-budget-amount-label">Cantidad mensual personalizada (vacío = total pendiente)</label>
-                        <input class="dv2-input" type="number" step="0.01" min="0" id="dv2DEditBudgetAmt" value="${customBudgetVal}" placeholder="Vacío = pendiente neto (${fmtMoney(remaining)})" style="width:100%">
-
-                        <div style="margin-top:12px; border-top:1px dashed var(--border); padding-top:12px;">
-                            <div style="font-size:11.5px; font-weight:700; color:var(--text-muted); margin-bottom:6px;">TROCEO DEL PAGO (Repartir en varios meses)</div>
-                            <div id="dv2DEditSplitsList" style="display:flex; flex-direction:column; gap:6px; margin-bottom:8px;"></div>
-                            <div style="display:flex; gap:8px;">
-                                <button type="button" class="dv2-mini-btn" id="dv2DEditAddSplit"><i class="fas fa-plus"></i> Añadir Mes</button>
-                                <button type="button" class="dv2-mini-btn" id="dv2DEditSplitEven" style="color:var(--primary)">Equidistar pendiente</button>
-                            </div>
-                        </div>
-                    </div>
-                </div>
-                <div style="display:flex;justify-content:flex-end;margin-top:4px;">
-                    <button type="button" class="btn btn-primary" id="dv2DEditSaveBtn"><i class="fas fa-save"></i> Guardar ajustes</button>
-                </div>`;
-
             return `
-            <!-- A. Marcador superior (Resumen automático) -->
+            <!-- 1. Marcador superior -->
             <div class="dv2-debt-scoreboard">
                 <div class="dv2-debt-kpi-box">
-                    <div class="dv2-debt-kpi-lbl">Total acumulado</div>
-                    <div class="dv2-debt-kpi-num" style="color:var(--text);">${fmtMoney(d.total)}</div>
+                    <div class="dv2-debt-kpi-lbl">Total acumulado en contra</div>
+                    <div class="dv2-debt-kpi-num" style="color:#ef4444;">${fmtMoney(d.totalAgainst)}</div>
                 </div>
                 <div class="dv2-debt-kpi-box">
-                    <div class="dv2-debt-kpi-lbl">${isPay ? 'Ya pagado' : 'Ya cobrado'}</div>
-                    <div class="dv2-debt-kpi-num" style="color:var(--success);">${fmtMoney(d.returned)}</div>
+                    <div class="dv2-debt-kpi-lbl">Total pagado / a favor</div>
+                    <div class="dv2-debt-kpi-num" style="color:#0ea5e9;">${fmtMoney(d.totalFavor)}</div>
                 </div>
-                <div class="dv2-debt-kpi-box" style="border-color:color-mix(in srgb, ${isDone ? 'var(--success)' : col} 40%, var(--border));">
+                <div class="dv2-debt-kpi-box" style="border-color:color-mix(in srgb, ${netColor} 45%, var(--border));">
                     <div style="display:flex;justify-content:space-between;align-items:center;">
-                        <div class="dv2-debt-kpi-lbl">Pendiente neto</div>
-                        <button type="button" class="dv2-history-btn" id="dv2DDVersionsBtn" title="Historial de versiones mensuales" style="width:22px;height:22px;font-size:10px;"><i class="fas fa-clock-rotate-left"></i></button>
+                        <div class="dv2-debt-kpi-lbl">Saldo Neto actual</div>
+                        <button type="button" class="dv2-history-btn" id="dv2DDVersionsBtn" title="Historial de versiones" style="width:22px;height:22px;font-size:10px;"><i class="fas fa-clock-rotate-left"></i></button>
                     </div>
-                    <div class="dv2-debt-kpi-num" style="color:${isDone ? 'var(--success)' : col};">${isDone ? '✅ Saldado' : fmtMoney(remaining)}</div>
+                    <div class="dv2-debt-kpi-num" style="color:${netColor};">${fmtSignedMoney(net)}</div>
                 </div>
             </div>
 
             <div>
-                <div class="dv2-progress" style="margin:0 0 4px;--dv2-accent:${isDone ? 'var(--success)' : col};">
-                    <div class="dv2-progress-fill" style="width:${pct}%;"></div>
+                <div class="dv2-progress" style="margin:0 0 4px;--dv2-accent:${netColor};">
+                    <div class="dv2-progress-fill" style="width:${cycle.pct}%;"></div>
                 </div>
                 <div class="dv2-progress-meta">
-                    <span>Progreso: ${pct}% (${fmtMoney(d.returned)} de ${fmtMoney(d.total)})</span>
-                    <span>${d.dueDate ? 'Fecha: ' + fmtDate(d.dueDate) : ''}</span>
+                    <span>Ciclo activo: ${fmtMoney(cycle.covered)} / ${fmtMoney(cycle.principal)} (${cycle.pct}%)</span>
+                    <span>${d.dueDate ? 'Fecha prevista: ' + fmtDate(d.dueDate) : ''}</span>
                 </div>
             </div>
 
-            <!-- Pestañas del Modal -->
-            <div class="dv2-debt-tabs" id="dv2DebtTabs">
-                <button type="button" class="dv2-debt-tab ${activeTab === 'ledger' ? 'sel' : ''}" data-dtab="ledger">
-                    <i class="fas fa-list-ul"></i> Desglose y Movimientos
-                </button>
-                <button type="button" class="dv2-debt-tab ${activeTab === 'settings' ? 'sel' : ''}" data-dtab="settings">
-                    <i class="fas fa-sliders"></i> Ajustes y Presupuesto
-                </button>
+            <!-- 2. Formulario rápido de apuntes en lenguaje natural -->
+            <div class="dv2-debt-entry-bar">
+                <div class="dv2-debt-entry-modes" id="dv2DEModes">
+                    <button type="button" class="dv2-debt-emode-btn against ${quickEntryType === 'against' ? 'sel' : ''}" data-detype="against">
+                        − Me presta / Le debo
+                    </button>
+                    <button type="button" class="dv2-debt-emode-btn favor ${quickEntryType === 'favor' ? 'sel' : ''}" data-detype="favor">
+                        + Le pago / Presto
+                    </button>
+                </div>
+                <div class="dv2-row3">
+                    <input class="dv2-input" id="dv2QConcept" placeholder="${quickEntryType === 'against' ? 'Ej. Compra supermercado' : 'Ej. Bizum / Transferencia'}">
+                    <input class="dv2-input" id="dv2QAmt" type="number" step="0.01" min="0.01" placeholder="Importe (€)">
+                    <input class="dv2-input" id="dv2QDate" type="date" value="${todayISO()}">
+                </div>
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+                    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                        <label class="dv2-budget-switch-row">
+                            <span class="dv2-switch">
+                                <input type="checkbox" id="dv2QReflectBank" ${quickReflectBank ? 'checked' : ''}>
+                                <span class="dv2-switch-slider"></span>
+                            </span>
+                            <span style="font-size:12px;font-weight:700;color:var(--text-secondary);">Reflejar en cuenta bancaria</span>
+                        </label>
+                        <select class="dv2-select" id="dv2QBankAcc" style="display:${quickReflectBank ? 'inline-block' : 'none'};padding:5px 8px;font-size:12px;">
+                            ${accOpts.map(o => `<option value="${escapeHtml(o.v)}" ${o.v === (d.accountId || '') ? 'selected' : ''}>${escapeHtml(o.l)}</option>`).join('')}
+                        </select>
+                    </div>
+                    <button type="button" class="btn btn-primary" id="dv2QSubmit" style="margin-left:auto;padding:7px 14px;font-size:12.5px;">
+                        <i class="fas fa-plus"></i> Registrar apunte
+                    </button>
+                </div>
             </div>
 
-            <div id="dv2DebtTabContent">
-                ${activeTab === 'ledger' ? ledgerTabHtml : settingsTabHtml}
+            <!-- 3. Extracto editable cronológico -->
+            <div>
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+                    <span style="font-size:11px;font-weight:800;text-transform:uppercase;letter-spacing:.4px;color:var(--text-muted);">Extracto cronológico (${sortedEntries.length})</span>
+                    <span style="font-size:11px;color:var(--text-muted);">Pulsa una línea para editar o borrar</span>
+                </div>
+                <div style="max-height:220px;overflow-y:auto;padding-right:2px;">
+                    ${timelineHtml}
+                </div>
+            </div>
+
+            <!-- 4. Bloque inferior: Ajustes de ficha y Presupuesto / Troceo -->
+            <div class="dv2-budget-block">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;">
+                    <label class="dv2-budget-switch-row">
+                        <span class="dv2-switch">
+                            <input type="checkbox" id="dv2DEditInclBudget" ${d.includeInBudget ? 'checked' : ''}>
+                            <span class="dv2-switch-slider"></span>
+                        </span>
+                        <span class="dv2-budget-switch-label">Añadir al Presupuesto</span>
+                    </label>
+                    <button type="button" class="dv2-mini-btn" id="dv2DEditVersionsBtn"><i class="fas fa-clock-rotate-left"></i> Versiones</button>
+                </div>
+
+                <div class="dv2-row3" style="margin-bottom:8px;">
+                    ${f('fde2', 'Nombre ficha', inp('dv2DEditName', { value: d.name || '' }))}
+                    ${f('fdeAcc', 'Cuenta por defecto', sel('dv2DEditAcc', [{ v: '', l: '— Sin cuenta —' }].concat(accOpts), d.accountId || ''))}
+                    ${f('fdeDue', 'Fecha prevista', inp('dv2DEditDue', { type: 'date', value: d.dueDate || '' }))}
+                </div>
+
+                <div class="dv2-budget-amount-wrap" id="dv2DEditBudgetWrap" style="display:${d.includeInBudget ? 'block' : 'none'};">
+                    <label class="dv2-budget-amount-label">Cuota mensual personalizada (vacío = saldo negativo total)</label>
+                    <input class="dv2-input" type="number" step="0.01" min="0" id="dv2DEditBudgetAmt" value="${customBudgetVal}" placeholder="Vacío = saldo pendiente (${fmtMoney(Math.max(0, -net))})" style="width:100%">
+
+                    <div style="margin-top:12px; border-top:1px dashed var(--border); padding-top:10px;">
+                        <div style="font-size:11px; font-weight:700; color:var(--text-muted); margin-bottom:6px;">TROCEO DEL PAGO (Repartir en varios meses; 0,00 € se respeta)</div>
+                        <div id="dv2DEditSplitsList" style="display:flex; flex-direction:column; gap:6px; margin-bottom:8px;"></div>
+                        <div style="display:flex; gap:8px;">
+                            <button type="button" class="dv2-mini-btn" id="dv2DEditAddSplit"><i class="fas fa-plus"></i> Añadir Mes</button>
+                            <button type="button" class="dv2-mini-btn" id="dv2DEditSplitEven" style="color:var(--primary)">Equidistar pendiente</button>
+                        </div>
+                    </div>
+                </div>
+                <div style="display:flex;justify-content:flex-end;margin-top:10px;">
+                    <button type="button" class="btn btn-secondary" id="dv2DEditSaveBtn" style="font-size:12px;padding:6px 12px;"><i class="fas fa-save"></i> Guardar ajustes</button>
+                </div>
             </div>`;
         }
 
-        const isPayInit = d.kind === 'pay';
-        const colInit = isPayInit ? '#ef4444' : '#0ea5e9';
+        const netInit = d.netBalance;
+        const colInit = netInit < -0.005 ? '#ef4444' : netInit > 0.005 ? '#0ea5e9' : '#10b981';
         const body = openModal(
-            `<span class="dv2-badge" style="background:${colInit}">${renderIcon(d.emoji || '🔄', 16)}</span> ${escapeHtml(d.name)} · <span style="font-size:12px;color:${colInit};font-weight:700;">${isPayInit ? '↑ Devolver' : '↓ Cobrar'}</span>`,
+            `<span class="dv2-badge" style="background:${colInit}">${renderIcon(d.emoji || '🔄', 16)}</span> ${escapeHtml(d.name)} · <span style="font-size:12.5px;color:${colInit};font-weight:800;">${fmtSignedMoney(netInit)}</span>`,
             colInit,
             buildModalHTML(),
             `<button class="dv2-danger-link" id="dv2DDDel">Eliminar ficha</button>
@@ -3254,203 +3719,172 @@ const DineroApp = (function () {
             const verTopBtn = body.querySelector('#dv2DDVersionsBtn');
             if (verTopBtn) verTopBtn.onclick = () => openVersionsModal(d.id);
 
-            body.querySelectorAll('[data-dtab]').forEach(btn => {
+            const qConcept = body.querySelector('#dv2QConcept');
+            const qAmt = body.querySelector('#dv2QAmt');
+            const qDate = body.querySelector('#dv2QDate');
+            const qReflect = body.querySelector('#dv2QReflectBank');
+            const qBankAcc = body.querySelector('#dv2QBankAcc');
+            const qSubmit = body.querySelector('#dv2QSubmit');
+
+            body.querySelectorAll('[data-detype]').forEach(btn => {
                 btn.onclick = () => {
-                    activeTab = btn.dataset.dtab;
-                    refreshModalUI(false);
+                    quickEntryType = btn.dataset.detype;
+                    refreshModalUI(true);
                 };
             });
 
-            if (activeTab === 'ledger') {
-                const qConcept = body.querySelector('#dv2QConcept');
-                const qAmt = body.querySelector('#dv2QAmt');
-                const qDate = body.querySelector('#dv2QDate');
-                const qChargeAffects = body.querySelector('#dv2QChargeAffectsAcc');
-                const qChargeAcc = body.querySelector('#dv2QChargeAcc');
-                const qPayAcc = body.querySelector('#dv2QPayAcc');
-                const qSubmit = body.querySelector('#dv2QSubmit');
+            if (qReflect && qBankAcc) {
+                qReflect.onchange = () => {
+                    quickReflectBank = qReflect.checked;
+                    qBankAcc.style.display = quickReflectBank ? 'inline-block' : 'none';
+                };
+            }
 
-                body.querySelectorAll('[data-detype]').forEach(btn => {
-                    btn.onclick = () => {
-                        quickEntryType = btn.dataset.detype;
-                        refreshModalUI(true);
+            if (qSubmit) {
+                qSubmit.onclick = () => {
+                    const concept = (qConcept.value || '').trim() || (quickEntryType === 'against' ? 'Cargo' : 'Abono');
+                    const amount = round2(parseFloat(qAmt.value));
+                    const date = qDate.value || todayISO();
+                    if (isNaN(amount) || amount <= 0) {
+                        toast('Introduce un importe mayor que 0', 'error');
+                        qAmt.focus();
+                        return;
+                    }
+
+                    const chosenAccId = (qReflect && qReflect.checked && qBankAcc) ? qBankAcc.value : '';
+                    const newEntry = {
+                        id: uid('de'),
+                        entryType: quickEntryType,
+                        date,
+                        concept,
+                        amount,
+                        accountId: chosenAccId,
+                        affectsAccount: !!chosenAccId,
+                        movementId: null
                     };
+
+                    if (chosenAccId) {
+                        newEntry.movementId = applyAccountMovementForDebtEntry(d, newEntry, chosenAccId);
+                    }
+
+                    d.entries = d.entries || [];
+                    d.entries.push(newEntry);
+                    recalcDebtTotals(d);
+                    saveData('debt-entry-added');
+                    renderAll();
+                    refreshModalUI(true);
+                    toast('Apunte registrado');
+                };
+            }
+
+            body.querySelectorAll('[data-debt-entry]').forEach(row => {
+                row.onclick = () => openEntryEditSubmodal(row.dataset.debtEntry);
+            });
+
+            const inclTgl = body.querySelector('#dv2DEditInclBudget');
+            const budWrap = body.querySelector('#dv2DEditBudgetWrap');
+            if (inclTgl && budWrap) {
+                inclTgl.onchange = () => { budWrap.style.display = inclTgl.checked ? 'block' : 'none'; };
+            }
+
+            const versSettingsBtn = body.querySelector('#dv2DEditVersionsBtn');
+            if (versSettingsBtn) versSettingsBtn.onclick = () => openVersionsModal(d.id);
+
+            const splitsListEl = body.querySelector('#dv2DEditSplitsList');
+            function renderEditSplits() {
+                if (!splitsListEl) return;
+                splitsListEl.innerHTML = plannedSplits.map((s, i) => `
+                    <div style="display:flex; gap:6px; align-items:center;" data-split-idx="${i}">
+                        <input type="month" class="dv2-input" style="flex:1;" data-split-field="month" value="${escapeHtml(s.month)}">
+                        <input type="number" step="0.01" min="0" class="dv2-input" style="width:100px;" data-split-field="amount" value="${Number(s.amount || 0)}">
+                        <button type="button" class="dv2-mini-btn" style="color:var(--danger)" data-split-del="${i}"><i class="fas fa-times"></i></button>
+                    </div>
+                `).join('');
+            }
+            if (splitsListEl) {
+                splitsListEl.addEventListener('input', (e) => {
+                    const row = e.target.closest('[data-split-idx]');
+                    if (!row) return;
+                    const i = Number(row.dataset.splitIdx);
+                    const field = e.target.dataset.splitField;
+                    if (plannedSplits[i] && field) {
+                        plannedSplits[i][field] = field === 'amount' ? Math.max(0, round2(parseFloat(e.target.value) || 0)) : e.target.value;
+                    }
                 });
-
-                if (qChargeAffects && qChargeAcc) {
-                    qChargeAffects.onchange = () => {
-                        qChargeAcc.style.display = qChargeAffects.checked ? 'inline-block' : 'none';
-                    };
-                }
-
-                if (qSubmit) {
-                    qSubmit.onclick = () => {
-                        const concept = (qConcept.value || '').trim() || (quickEntryType === 'charge' ? 'Concepto' : 'Abono');
-                        const amount = round2(parseFloat(qAmt.value));
-                        const date = qDate.value || todayISO();
-                        if (isNaN(amount) || amount <= 0) {
-                            toast('Introduce un importe mayor que 0', 'error');
-                            qAmt.focus();
-                            return;
-                        }
-
-                        let chosenAccId = '';
-                        if (quickEntryType === 'charge') {
-                            chosenAccId = (qChargeAffects && qChargeAffects.checked && qChargeAcc) ? qChargeAcc.value : '';
-                        } else {
-                            chosenAccId = qPayAcc ? qPayAcc.value : '';
-                        }
-
-                        const newEntry = {
-                            id: uid('de'),
-                            entryType: quickEntryType,
-                            date,
-                            concept,
-                            amount,
-                            accountId: chosenAccId,
-                            affectsAccount: !!chosenAccId,
-                            movementId: null
-                        };
-
-                        if (chosenAccId) {
-                            newEntry.movementId = applyAccountMovementForDebtEntry(d, newEntry, chosenAccId);
-                        }
-
-                        d.entries = d.entries || [];
-                        d.entries.push(newEntry);
-                        recalcDebtTotals(d);
-                        saveData('debt-entry-added');
-                        renderAll();
-                        refreshModalUI(true);
-                        toast(quickEntryType === 'charge' ? 'Concepto añadido' : (d.kind === 'pay' ? 'Pago registrado' : 'Cobro registrado'));
-                    };
-                }
-
-                body.querySelectorAll('[data-debt-entry]').forEach(row => {
-                    row.onclick = () => openEntryEditSubmodal(row.dataset.debtEntry);
+                splitsListEl.addEventListener('click', (e) => {
+                    const delBtn = e.target.closest('[data-split-del]');
+                    if (delBtn) {
+                        plannedSplits.splice(Number(delBtn.dataset.splitDel), 1);
+                        renderEditSplits();
+                    }
                 });
+                renderEditSplits();
+            }
 
-                if (focusInput && qConcept) {
-                    setTimeout(() => qConcept.focus(), 30);
-                }
-            } else {
-                // Tab Ajustes y Presupuesto
-                bindEmojiPicker(body, 'dv2DEditEmoji');
-
-                const kindSeg = body.querySelector('#dv2DEditKind');
-                if (kindSeg) {
-                    kindSeg.addEventListener('click', (e) => {
-                        const b = e.target.closest('[data-kind]');
-                        if (!b) return;
-                        editKind = b.dataset.kind;
-                        kindSeg.querySelectorAll('button').forEach(x => x.classList.toggle('sel', x === b));
-                    });
-                }
-
-                const inclTgl = body.querySelector('#dv2DEditInclBudget');
-                const budWrap = body.querySelector('#dv2DEditBudgetWrap');
-                if (inclTgl && budWrap) {
-                    inclTgl.onchange = () => { budWrap.style.display = inclTgl.checked ? 'block' : 'none'; };
-                }
-
-                const versSettingsBtn = body.querySelector('#dv2DEditVersionsBtn');
-                if (versSettingsBtn) versSettingsBtn.onclick = () => openVersionsModal(d.id);
-
-                const splitsListEl = body.querySelector('#dv2DEditSplitsList');
-                function renderEditSplits() {
-                    if (!splitsListEl) return;
-                    splitsListEl.innerHTML = plannedSplits.map((s, i) => `
-                        <div style="display:flex; gap:6px; align-items:center;" data-split-idx="${i}">
-                            <input type="month" class="dv2-input" style="flex:1;" data-split-field="month" value="${escapeHtml(s.month)}">
-                            <input type="number" step="0.01" class="dv2-input" style="width:100px;" data-split-field="amount" value="${Number(s.amount || 0)}">
-                            <button type="button" class="dv2-mini-btn" style="color:var(--danger)" data-split-del="${i}"><i class="fas fa-times"></i></button>
-                        </div>
-                    `).join('');
-                }
-                if (splitsListEl) {
-                    splitsListEl.addEventListener('input', (e) => {
-                        const row = e.target.closest('[data-split-idx]');
-                        if (!row) return;
-                        const i = Number(row.dataset.splitIdx);
-                        const field = e.target.dataset.splitField;
-                        if (plannedSplits[i] && field) {
-                            plannedSplits[i][field] = field === 'amount' ? round2(parseFloat(e.target.value) || 0) : e.target.value;
-                        }
-                    });
-                    splitsListEl.addEventListener('click', (e) => {
-                        const delBtn = e.target.closest('[data-split-del]');
-                        if (delBtn) {
-                            plannedSplits.splice(Number(delBtn.dataset.splitDel), 1);
-                            renderEditSplits();
-                        }
-                    });
+            const addSplitBtn = body.querySelector('#dv2DEditAddSplit');
+            if (addSplitBtn) {
+                addSplitBtn.onclick = () => {
+                    plannedSplits.push({ month: currentMonthKey(), amount: 0 });
                     renderEditSplits();
-                }
+                };
+            }
+            const splitEvenBtn = body.querySelector('#dv2DEditSplitEven');
+            if (splitEvenBtn) {
+                splitEvenBtn.onclick = () => {
+                    const rem = Math.max(0, round2(-d.netBalance));
+                    if (plannedSplits.length === 0) {
+                        plannedSplits.push({ month: currentMonthKey(), amount: 0 }, { month: addMonths(todayISO(), 1).slice(0, 7), amount: 0 });
+                    }
+                    const per = round2(rem / plannedSplits.length);
+                    plannedSplits.forEach(s => { s.amount = per; });
+                    renderEditSplits();
+                };
+            }
 
-                const addSplitBtn = body.querySelector('#dv2DEditAddSplit');
-                if (addSplitBtn) {
-                    addSplitBtn.onclick = () => {
-                        plannedSplits.push({ month: currentMonthKey(), amount: 0 });
-                        renderEditSplits();
-                    };
-                }
-                const splitEvenBtn = body.querySelector('#dv2DEditSplitEven');
-                if (splitEvenBtn) {
-                    splitEvenBtn.onclick = () => {
-                        const rem = Math.max(0, round2(d.total - d.returned));
-                        if (plannedSplits.length === 0) {
-                            plannedSplits.push({ month: currentMonthKey(), amount: 0 }, { month: addMonths(todayISO(), 1).slice(0, 7), amount: 0 });
-                        }
-                        const per = round2(rem / plannedSplits.length);
-                        plannedSplits.forEach(s => { s.amount = per; });
-                        renderEditSplits();
-                    };
-                }
+            const saveSettingsBtn = body.querySelector('#dv2DEditSaveBtn');
+            if (saveSettingsBtn) {
+                saveSettingsBtn.onclick = () => {
+                    const newName = body.querySelector('#dv2DEditName').value.trim();
+                    if (!newName) { toast('El nombre es obligatorio', 'error'); return; }
+                    const incl = inclTgl.checked;
+                    const amtRaw = body.querySelector('#dv2DEditBudgetAmt').value;
+                    const mk = currentMonthKey();
+                    const customBudget = incl && amtRaw && parseFloat(amtRaw) > 0 ? round2(parseFloat(amtRaw)) : 0;
+                    /* Respetar cuotas explícitas de 0,00 € en el troceo */
+                    const validSplits = plannedSplits.filter(s => s.month && Number(s.amount) >= 0);
+                    const versions = { ...(d.versions || {}) };
 
-                const saveSettingsBtn = body.querySelector('#dv2DEditSaveBtn');
-                if (saveSettingsBtn) {
-                    saveSettingsBtn.onclick = () => {
-                        const newName = body.querySelector('#dv2DEditName').value.trim();
-                        if (!newName) { toast('El nombre es obligatorio', 'error'); return; }
-                        const incl = inclTgl.checked;
-                        const amtRaw = body.querySelector('#dv2DEditBudgetAmt').value;
-                        const mk = currentMonthKey();
-                        const customBudget = incl && amtRaw && parseFloat(amtRaw) > 0 ? round2(parseFloat(amtRaw)) : 0;
-                        const validSplits = plannedSplits.filter(s => s.month && Number(s.amount) > 0);
-                        const versions = { ...(d.versions || {}) };
+                    if (validSplits.length > 0) {
+                        validSplits.forEach(s => {
+                            versions[s.month] = { ...(versions[s.month] || {}), budgetAmount: round2(Number(s.amount || 0)) };
+                        });
+                        const currentSplit = validSplits.find(s => s.month === mk);
+                        if (!versions[mk]) versions[mk] = {};
+                        versions[mk].budgetAmount = currentSplit ? round2(Number(currentSplit.amount || 0)) : 0;
+                    } else {
+                        if (!versions[mk]) versions[mk] = {};
+                        versions[mk].budgetAmount = customBudget;
+                    }
 
-                        if (validSplits.length > 0) {
-                            validSplits.forEach(s => {
-                                versions[s.month] = { ...(versions[s.month] || {}), budgetAmount: round2(Number(s.amount)) };
-                            });
-                            const currentSplit = validSplits.find(s => s.month === mk);
-                            if (!versions[mk]) versions[mk] = {};
-                            versions[mk].budgetAmount = currentSplit ? round2(Number(currentSplit.amount)) : 0;
-                        } else {
-                            if (!versions[mk]) versions[mk] = {};
-                            versions[mk].budgetAmount = customBudget;
-                        }
+                    d.name = newName;
+                    d.accountId = body.querySelector('#dv2DEditAcc').value || null;
+                    d.dueDate = body.querySelector('#dv2DEditDue').value || '';
+                    d.includeInBudget = incl;
+                    d.plannedSplits = validSplits;
+                    d.versions = versions;
+                    d.budgetAmount = validSplits.length > 0
+                        ? Number((versions[mk] && versions[mk].budgetAmount) || 0)
+                        : customBudget;
 
-                        d.kind = editKind;
-                        d.emoji = pickedEmoji(body, 'dv2DEditEmoji');
-                        d.name = newName;
-                        d.accountId = body.querySelector('#dv2DEditAcc').value || null;
-                        d.dueDate = body.querySelector('#dv2DEditDue').value || '';
-                        d.note = body.querySelector('#dv2DEditNote').value.trim();
-                        d.includeInBudget = incl;
-                        d.plannedSplits = validSplits;
-                        d.versions = versions;
-                        d.budgetAmount = validSplits.length > 0
-                            ? Number((versions[mk] && versions[mk].budgetAmount) || 0)
-                            : customBudget;
+                    saveData('debt-settings-updated');
+                    renderAll();
+                    refreshModalUI(false);
+                    toast('Ajustes guardados');
+                };
+            }
 
-                        saveData('debt-settings-updated');
-                        renderAll();
-                        activeTab = 'ledger';
-                        refreshModalUI(false);
-                        toast('Ajustes de deuda guardados');
-                    };
-                }
+            if (focusInput && qConcept) {
+                setTimeout(() => qConcept.focus(), 30);
             }
         }
 
@@ -3838,23 +4272,24 @@ const DineroApp = (function () {
                 versions,
                 subcategories: subcats,
                 plannedSplits: validSplits,
-                contributions: g ? g.contributions : []
+                contributions: g ? (g.contributions || []) : [],
+                tripId: g ? g.tripId : undefined
             };
             if (g) Object.assign(g, obj);
             else data.goals.push(obj);
-            saveData();
+            saveData('goal-saved');
             closeModal();
             renderAll();
             toast(g ? 'Objetivo actualizado' : 'Objetivo creado');
         };
 
-        const delBtn = body.parentElement.querySelector('#dv2GDel');
-        if (g && delBtn) {
-            delBtn.onclick = () => confirmDelete(`¿Eliminar el objetivo «${g.name}»?`, () => {
+        if (g && !isTripFund) {
+            body.parentElement.querySelector('#dv2GDel').onclick = () => confirmDelete(`¿Eliminar el objetivo «${g.name}»?`, () => {
                 data.goals = data.goals.filter(x => x.id !== g.id);
-                saveData();
+                saveData('goal-deleted');
                 closeModal();
                 renderAll();
+                toast('Objetivo eliminado');
             });
         }
     }
@@ -3862,110 +4297,207 @@ const DineroApp = (function () {
     function openGoalDetailModal(id) {
         const g = data.goals.find(x => x.id === id);
         if (!g) return;
-        const pct = g.target ? Math.min(100, Math.round(g.saved / g.target * 100)) : null;
-        const movs = [...(g.contributions || [])].sort((a, b) => b.date.localeCompare(a.date));
+        const pct = g.target != null && g.target > 0 ? Math.min(100, Math.round((g.saved / g.target) * 100)) : null;
+        const rem = goalRemaining(g);
+        const movs = [...(g.contributions || [])].sort((a, b) =>
+            (parseDateTs(b.date) - parseDateTs(a.date)) || String(b.id).localeCompare(String(a.id))
+        );
+
         const body = openModal(
-            `<span class="dv2-badge" style="background:#10b981">${renderIcon(g.emoji, 16)}</span> ${escapeHtml(g.name)} · objetivo`,
+            `<span class="dv2-badge" style="background:#10b981">${renderIcon(g.emoji || '🎯', 16)}</span> ${escapeHtml(g.name)}`,
             '#10b981',
             `
             <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
-                <div class="dv2-wallet-amt" style="color:#10b981">${fmtMoney(g.saved)}</div>
+                <div>
+                    <div class="dv2-wallet-amt" style="color:#10b981">${fmtMoney(g.saved)} ${g.target != null && g.target > 0 ? `<span style="font-size:13px;color:var(--text-muted)">/ ${fmtMoney(g.target)}</span>` : ''}</div>
+                    <div style="font-size:11.5px;color:var(--text-muted);margin-top:2px;">
+                        ${g.frequency !== 'none' && g.nextDate ? `Próxima aportación: <strong>${fmtDate(g.nextDate)}</strong> · ${fmtMoney(g.contribution)}` : 'Sin aportación automática programada'}
+                    </div>
+                </div>
                 <button type="button" class="dv2-history-btn" id="dv2GDVersionsBtn" title="Historial de versiones"><i class="fas fa-clock-rotate-left"></i></button>
             </div>
-            ${g.target != null ? `
-                <div class="dv2-progress" style="--dv2-accent:#10b981"><div class="dv2-progress-fill" style="width:${pct}%"></div></div>
-                <div class="dv2-progress-meta"><span>Faltan: ${fmtMoney(goalRemaining(g))}</span><span>${pct}%</span></div>` : ''}
+            ${g.target != null && g.target > 0 ? `
+            <div class="dv2-progress" style="--dv2-accent:#10b981"><div class="dv2-progress-fill" style="width:${pct}%"></div></div>
+            <div class="dv2-progress-meta"><span>Faltan: ${fmtMoney(rem)} (${pct}%)</span><span>Fin est.: ${goalFinishDate(g) || '—'}</span></div>` : ''}
             <div style="font-size:11px;font-weight:800;text-transform:uppercase;letter-spacing:.4px;color:var(--text-muted);margin:12px 0 6px">Aportaciones (${movs.length})</div>
-            ${movs.slice(0, 20).map(c => `
-                <div class="dv2-mov-line">
-                    <span class="dv2-mov-date">${fmtDate(c.date)}</span>
-                    <span style="flex:1">Aportación</span>
-                    <span class="dv2-pos">+${fmtMoney(c.amount)}</span>
-                </div>`).join('') || '<div class="dv2-empty">Sin aportaciones</div>'}`,
-            `<button class="btn btn-secondary" id="dv2GClose">Cerrar</button>
-             <button class="btn btn-primary" id="dv2GContribAdd"><i class="fas fa-plus"></i> Aportar</button>
-             <button class="btn btn-secondary" id="dv2GEdit"><i class="fas fa-pen"></i> Editar</button>`
+            <div style="max-height:240px;overflow-y:auto;">
+                ${movs.slice(0, 30).map(c => `
+                    <div class="dv2-mov-line">
+                        <span class="dv2-mov-date">${fmtDate(c.date)}</span>
+                        <span style="flex:1">${escapeHtml(c.note || 'Aportación')}${c.payer ? ` · ${escapeHtml(c.payer)}` : ''}</span>
+                        <span class="dv2-pos">+${fmtMoney(Math.abs(c.amount))}</span>
+                    </div>`).join('') || '<div class="dv2-empty">Aún no hay aportaciones registradas</div>'}
+            </div>`,
+            `<button class="btn btn-primary" id="dv2GDContrib"><i class="fas fa-plus"></i> Aportar</button>
+             <button class="btn btn-secondary" id="dv2GDClose">Cerrar</button>
+             <button class="btn btn-secondary" id="dv2GDEdit"><i class="fas fa-pen"></i> Editar</button>`
         );
+
         body.querySelector('#dv2GDVersionsBtn').onclick = () => openVersionsModal(g.id);
-        body.parentElement.querySelector('#dv2GClose').onclick = closeModal;
-        body.parentElement.querySelector('#dv2GEdit').onclick = () => { closeModal(); openGoalModal(g.id); };
-        body.parentElement.querySelector('#dv2GContribAdd').onclick = () => { closeModal(); openContributionModal(g.id); };
+        body.parentElement.querySelector('#dv2GDClose').onclick = closeModal;
+        body.parentElement.querySelector('#dv2GDEdit').onclick = () => { closeModal(); openGoalModal(g.id); };
+        body.parentElement.querySelector('#dv2GDContrib').onclick = () => { closeModal(); openContributionModal(g.id); };
     }
 
     function openContributionModal(goalId) {
-        const gn = data.goals.find(x => x.id === goalId);
-        if (!gn) return;
+        const g = data.goals.find(x => x.id === goalId);
+        if (!g) return;
+        const accounts = getAccounts();
+        const accOpts = accounts.map(a => ({ v: a.id, l: a.name }));
+        const matchedAcc = resolveAccount(g);
+        const defaultAccId = matchedAcc ? matchedAcc.id : ((accOpts[0] || {}).v || '');
+
         const body = openModal(
-            `<span class="dv2-badge" style="background:#10b981">${renderIcon(gn.emoji, 16)}</span> Aportar a «${escapeHtml(gn.name)}»`,
+            `<span class="dv2-badge" style="background:#10b981">${renderIcon(g.emoji || '🎯', 16)}</span> Aportar a ${escapeHtml(g.name)}`,
             '#10b981',
             `
-            <div style="font-size:12.5px;color:var(--text-secondary)">${gn.target != null ? `Ahorrado: <strong>${fmtMoney(gn.saved)}</strong> de ${fmtMoney(gn.target)}` : `Ahorro libre: <strong>${fmtMoney(gn.saved)}</strong>`}</div>
             <div class="dv2-row2">
-                ${f('fc1', 'Importe (€)', inp('dv2GAmt', { type: 'number', step: '0.01', min: '0', value: gn.contribution || '' }))}
-                ${f('fc2', 'Fecha', inp('dv2GDate', { type: 'date', value: todayISO() }))}
+                ${f('fc1', 'Importe (€)', inp('dv2GCAmt', { type: 'number', step: '0.01', min: '0.01', value: g.contribution > 0 ? g.contribution : '' }))}
+                ${f('fc2', 'Fecha', inp('dv2GCDate', { type: 'date', value: todayISO() }))}
             </div>
-            ${f('fcAcc', 'Vincular a cuenta (descuenta el saldo real)', sel('dv2GAcc', [{ v: '', l: '— Sin efecto en saldo —' }].concat(getAccounts().map(a => ({ v: a.id, l: `${a.icon || '🏦'} ${a.name}` }))), gn.accountId || ''))}`,
-            `<button class="btn btn-secondary" id="dv2GACancel">Cancelar</button><button class="btn btn-primary" id="dv2GASave"><i class="fas fa-plus"></i> Registrar</button>`
+            ${f('fc3', 'Nota / Concepto', inp('dv2GCNote', { value: 'Aportación', placeholder: 'Ej. Ahorro mensual, Extra...' }))}
+            ${accOpts.length > 0 ? `
+            <div class="dv2-budget-block">
+                <label class="dv2-budget-switch-row">
+                    <span class="dv2-switch">
+                        <input type="checkbox" id="dv2GCBankTgl" ${matchedAcc ? 'checked' : ''}>
+                        <span class="dv2-switch-slider"></span>
+                    </span>
+                    <span class="dv2-budget-switch-label">Descontar de cuenta bancaria</span>
+                </label>
+                <div id="dv2GCAccWrap" style="display:${matchedAcc ? 'block' : 'none'};margin-top:8px;">
+                    ${sel('dv2GCAcc', accOpts, defaultAccId)}
+                </div>
+            </div>` : ''}`,
+            `<button class="btn btn-secondary" id="dv2GCCancel">Cancelar</button>
+             <button class="btn btn-primary" id="dv2GCSave"><i class="fas fa-check"></i> Registrar aportación</button>`
         );
-        body.parentElement.querySelector('#dv2GACancel').onclick = closeModal;
-        body.parentElement.querySelector('#dv2GASave').onclick = () => {
-            const amt = round2(parseFloat(body.querySelector('#dv2GAmt').value));
-            if (isNaN(amt) || amt <= 0) { toast('Importe no válido', 'error'); return; }
-            const date = body.querySelector('#dv2GDate').value || todayISO();
-            gn.saved = round2(gn.saved + amt);
-            gn.contributions = gn.contributions || [];
-            gn.contributions.push({ id: uid('gc'), date, amount: amt });
-            if (gn.nextDate && date >= gn.nextDate) {
-                const step = gn.frequency === 'weekly' ? 7 : gn.frequency === 'biweekly' ? 14 : 30;
-                let nd = gn.nextDate;
-                while (nd <= date) nd = addDays(nd, step);
-                gn.nextDate = nd;
+
+        const bankTgl = body.querySelector('#dv2GCBankTgl');
+        const accWrap = body.querySelector('#dv2GCAccWrap');
+        if (bankTgl && accWrap) {
+            bankTgl.onchange = () => { accWrap.style.display = bankTgl.checked ? 'block' : 'none'; };
+        }
+
+        body.parentElement.querySelector('#dv2GCCancel').onclick = closeModal;
+        body.parentElement.querySelector('#dv2GCSave').onclick = () => {
+            const amount = round2(parseFloat(body.querySelector('#dv2GCAmt').value));
+            const date = body.querySelector('#dv2GCDate').value || todayISO();
+            const note = body.querySelector('#dv2GCNote').value.trim() || 'Aportación';
+            if (isNaN(amount) || amount <= 0) {
+                toast('Introduce un importe válido mayor que 0', 'error');
+                return;
             }
-            const accId = body.querySelector('#dv2GAcc').value;
-            if (accId) {
+
+            g.contributions = g.contributions || [];
+            g.contributions.push({ id: uid('gc'), date, amount, note });
+            g.saved = round2(Number(g.saved || 0) + amount);
+
+            if (g.nextDate && g.frequency && g.frequency !== 'none') {
+                let nd = g.nextDate;
+                while (nd <= date) {
+                    if (g.frequency === 'weekly') nd = addDays(nd, 7);
+                    else if (g.frequency === 'biweekly') nd = addDays(nd, 14);
+                    else nd = addMonths(nd, 1);
+                }
+                g.nextDate = nd;
+            }
+
+            const chosenAccId = (bankTgl && bankTgl.checked) ? (body.querySelector('#dv2GCAcc')?.value || '') : '';
+            if (chosenAccId) {
                 registerMovement({
-                    date, concept: `Aportación · ${gn.name}`, amount: -amt, type: 'out',
-                    accountId: accId, module: 'Objetivos', category: gn.name,
-                    link: { kind: 'goal', id: gn.id }
+                    date,
+                    concept: `Objetivo: ${g.name}${note ? ' · ' + note : ''}`,
+                    amount: -amount,
+                    type: 'out',
+                    accountId: chosenAccId,
+                    module: 'Objetivos',
+                    category: g.name,
+                    link: { kind: 'goal', id: g.id }
                 });
             } else {
-                saveData();
+                saveData('goal-contribution');
                 renderAll();
             }
+
             closeModal();
-            toast('Aportación registrada');
+            toast(`Aportación de ${fmtMoney(amount)} registrada en ${g.name}`);
         };
     }
 
-    /* --- RECURRING MODAL --- */
+    /* --- RECURRING MODAL (Conexión con Wallets, Importe Fijo/Variable y Reparto en Debts) --- */
     function openRecurringModal(editId) {
         const r = editId ? data.recurring.find(x => x.id === editId) : null;
         const periods = [
-            ['weekly', 'Semanal'], ['monthly', 'Mensual'], ['quarterly', 'Trimestral'],
+            ['weekly', 'Semanal'], ['biweekly', 'Quincenal'], ['monthly', 'Mensual'],
+            ['bimonthly', 'Bimestral'], ['quarterly', 'Trimestral'],
             ['semiannual', 'Semestral'], ['annual', 'Anual']
         ].map(([v, l]) => ({ v, l }));
         const accNames = [{ v: '', l: '— Sin cuenta —' }].concat(getAccounts().map(a => ({ v: a.name, l: `${a.icon || '🏦'} ${a.name}` })));
+        const walletOpts = [{ v: '', l: 'Ninguno (cargo directo)' }].concat(data.wallets.map(w => ({ v: w.id, l: `${w.emoji || '👛'} ${w.name}` })));
+        const debtOpts = [{ v: '', l: '— Seleccionar ficha en Debts —' }].concat(data.debts.map(d => ({ v: d.id, l: `${d.emoji || '🔄'} ${d.name}` })));
+
         const matchedRecAcc = r ? resolveAccount(r) : null;
         const currentAccName = matchedRecAcc ? matchedRecAcc.name : (r && r.accountName ? r.accountName : '');
+        const initAmtType = (r && r.amountType === 'variable') ? 'variable' : 'fixed';
+        const initSplit = (r && r.debtSplit) || { enabled: false, debtId: '', mode: 'percent', value: 50 };
 
         const body = openModal(
             `<span class="dv2-badge" style="background:#0ea5e9">${r ? renderIcon(r.emoji, 16) : '🔁'}</span> ${r ? 'Editar pago recurrente' : 'Nuevo pago recurrente'}`,
             '#0ea5e9',
             `
             ${f('fr0', 'Icono', emojiPicker('dv2REmoji', r ? r.emoji : '📄'))}
-            ${f('fr1', 'Nombre', inp('dv2RName', { value: r ? r.name : '' }))}
             <div class="dv2-row2">
-                ${f('fr2', 'Importe (€)', inp('dv2RAmt', { type: 'number', step: '0.01', min: '0', value: r ? r.amount : '' }))}
+                ${f('fr1', 'Nombre', inp('dv2RName', { value: r ? r.name : '', placeholder: 'Ej. Fibra, Luz, Agua, Alquiler...' }))}
+                ${f('frWallet', 'Incluir en Wallet', sel('dv2RWallet', walletOpts, r ? (r.walletId || '') : ''))}
+            </div>
+
+            <div class="dv2-field"><label>Tipo de importe</label>
+                <div class="dv2-seg" id="dv2RAmtType" style="--dv2-accent:#0ea5e9">
+                    <button type="button" data-amttype="fixed" class="${initAmtType === 'fixed' ? 'sel' : ''}">Fijo (exacto)</button>
+                    <button type="button" data-amttype="variable" class="${initAmtType === 'variable' ? 'sel' : ''}">Variable / Estimado (~)</button>
+                </div>
+            </div>
+
+            <div class="dv2-row2">
+                ${f('fr2', initAmtType === 'variable' ? 'Importe estimado (~ €)' : 'Importe (€)', inp('dv2RAmt', { type: 'number', step: '0.01', min: '0', value: r ? r.amount : '' }))}
                 ${f('fr3', 'Periodicidad', sel('dv2RPeriod', periods, r ? r.period : 'monthly'))}
             </div>
+
+            <div id="dv2RVarTools" style="display:${initAmtType === 'variable' ? 'flex' : 'none'};align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;background:var(--bg);padding:8px 10px;border-radius:9px;border:1px solid var(--border);">
+                <span style="font-size:11.5px;color:var(--text-secondary);font-weight:600;">Media de recibos liquidados:</span>
+                <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                    <button type="button" class="dv2-mini-btn" id="dv2RAvg2">Media últimos 2</button>
+                    <button type="button" class="dv2-mini-btn" id="dv2RAvg3">Media últimos 3</button>
+                </div>
+            </div>
+
             <div class="dv2-row2">
                 ${f('fr4', 'Próximo cobro', inp('dv2RNext', { type: 'date', value: r ? r.nextDate || '' : todayISO() }))}
-                ${f('fr5', 'Cuenta', sel('dv2RAcc', accNames, currentAccName))}
+                ${f('fr5', 'Cuenta de cargo', sel('dv2RAcc', accNames, currentAccName))}
             </div>
             <div class="dv2-field"><label>Estado</label>
                 <div class="dv2-seg" id="dv2RActive" style="--dv2-accent:#0ea5e9">
                     <button type="button" data-active="1" class="${!r || r.active ? 'sel' : ''}">Activo</button>
                     <button type="button" data-active="0" class="${r && !r.active ? 'sel' : ''}">Pausado</button>
+                </div>
+            </div>
+
+            <!-- Reparto opcional en Debts -->
+            <div class="dv2-budget-block">
+                <label class="dv2-budget-switch-row">
+                    <span class="dv2-switch">
+                        <input type="checkbox" id="dv2RDebtSplitTgl" ${initSplit.enabled ? 'checked' : ''}>
+                        <span class="dv2-switch-slider"></span>
+                    </span>
+                    <span class="dv2-budget-switch-label">Repartir recibo en Debts al liquidar</span>
+                </label>
+                <div id="dv2RDebtSplitWrap" style="display:${initSplit.enabled ? 'block' : 'none'};margin-top:10px;">
+                    <div class="dv2-row3">
+                        ${sel('dv2RDebtId', debtOpts, initSplit.debtId || '')}
+                        ${sel('dv2RDebtMode', [{ v: 'percent', l: 'Porcentaje (%)' }, { v: 'fixed', l: 'Importe fijo (€)' }], initSplit.mode || 'percent')}
+                        ${inp('dv2RDebtVal', { type: 'number', step: '0.01', min: '0', value: initSplit.value != null ? initSplit.value : 50, placeholder: '50' })}
+                    </div>
                 </div>
             </div>
 
@@ -3993,6 +4525,38 @@ const DineroApp = (function () {
         bindEmojiPicker(body, 'dv2REmoji');
         bindSubcatEditor(body, false);
 
+        let amountType = initAmtType;
+        let autoAverageCount = r && r.autoAverageCount ? r.autoAverageCount : 0;
+        const varTools = body.querySelector('#dv2RVarTools');
+        const amtInput = body.querySelector('#dv2RAmt');
+
+        body.querySelector('#dv2RAmtType').addEventListener('click', (e) => {
+            const b = e.target.closest('[data-amttype]');
+            if (!b) return;
+            amountType = b.dataset.amttype;
+            body.querySelectorAll('#dv2RAmtType button').forEach(x => x.classList.toggle('sel', x === b));
+            varTools.style.display = amountType === 'variable' ? 'flex' : 'none';
+        });
+
+        body.querySelector('#dv2RAvg2').onclick = () => {
+            if (!r || !(r.history || []).length) { toast('Aún no hay recibos liquidados en el historial', 'info'); return; }
+            const avg = getRecurringAverageAmount(r, 2);
+            amtInput.value = avg;
+            autoAverageCount = 2;
+            toast(`Media de últimos 2 recibos: ${fmtMoney(avg)}`);
+        };
+        body.querySelector('#dv2RAvg3').onclick = () => {
+            if (!r || !(r.history || []).length) { toast('Aún no hay recibos liquidados en el historial', 'info'); return; }
+            const avg = getRecurringAverageAmount(r, 3);
+            amtInput.value = avg;
+            autoAverageCount = 3;
+            toast(`Media de últimos 3 recibos: ${fmtMoney(avg)}`);
+        };
+
+        const splitTgl = body.querySelector('#dv2RDebtSplitTgl');
+        const splitWrap = body.querySelector('#dv2RDebtSplitWrap');
+        splitTgl.addEventListener('change', () => { splitWrap.style.display = splitTgl.checked ? 'block' : 'none'; });
+
         let active = r ? r.active : true;
         body.querySelector('#dv2RActive').addEventListener('click', (e) => {
             const b = e.target.closest('[data-active]');
@@ -4010,8 +4574,9 @@ const DineroApp = (function () {
         body.parentElement.querySelector('#dv2RCancel').onclick = closeModal;
         body.parentElement.querySelector('#dv2RSave').onclick = () => {
             const name = body.querySelector('#dv2RName').value.trim();
-            const amount = round2(parseFloat(body.querySelector('#dv2RAmt').value));
+            const amount = round2(parseFloat(amtInput.value));
             if (!name || isNaN(amount) || amount <= 0) { toast('Nombre e importe válidos', 'error'); return; }
+            const walletId = body.querySelector('#dv2RWallet').value || '';
             const incl = rTgl.checked;
             const amtRaw = body.querySelector('#dv2RBudgetAmt').value;
             const mk = currentMonthKey();
@@ -4029,16 +4594,28 @@ const DineroApp = (function () {
             const selectedAccName = body.querySelector('#dv2RAcc').value;
             const matchedAcc = getAccounts().find(a => a.name === selectedAccName);
 
+            const debtSplit = {
+                enabled: splitTgl.checked,
+                debtId: body.querySelector('#dv2RDebtId').value || '',
+                mode: body.querySelector('#dv2RDebtMode').value || 'percent',
+                value: round2(parseFloat(body.querySelector('#dv2RDebtVal').value) || 0)
+            };
+
             const obj = {
                 id: r ? r.id : uid('r'),
                 emoji: pickedEmoji(body, 'dv2REmoji'),
                 name,
+                walletId,
+                amountType,
+                autoAverageCount: amountType === 'variable' ? autoAverageCount : 0,
                 amount,
                 period: body.querySelector('#dv2RPeriod').value,
                 nextDate: body.querySelector('#dv2RNext').value || null,
                 accountId: matchedAcc ? matchedAcc.id : null,
                 accountName: selectedAccName,
                 active,
+                debtSplit,
+                billStates: r ? (r.billStates || {}) : {},
                 includeInBudget: incl,
                 budgetAmount,
                 versions,
@@ -4047,7 +4624,7 @@ const DineroApp = (function () {
             };
             if (r) Object.assign(r, obj);
             else data.recurring.push(obj);
-            saveData();
+            saveData('recurring-saved');
             closeModal();
             renderAll();
             toast(r ? 'Pago actualizado' : 'Pago creado');
@@ -4056,7 +4633,7 @@ const DineroApp = (function () {
         if (r) {
             body.parentElement.querySelector('#dv2RDel').onclick = () => confirmDelete(`¿Eliminar «${r.name}»?`, () => {
                 data.recurring = data.recurring.filter(x => x.id !== r.id);
-                saveData();
+                saveData('recurring-deleted');
                 closeModal();
                 renderAll();
             });
@@ -4067,21 +4644,32 @@ const DineroApp = (function () {
         const r = data.recurring.find(x => x.id === id);
         if (!r) return;
         const movs = [...(r.history || [])].sort((a, b) => b.date.localeCompare(a.date));
+        const linkedWallet = r.walletId ? data.wallets.find(w => w.id === r.walletId) : null;
         const body = openModal(
             `<span class="dv2-badge" style="background:#0ea5e9">${renderIcon(r.emoji, 16)}</span> ${escapeHtml(r.name)}`,
             '#0ea5e9',
             `<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
-                <div class="dv2-wallet-amt" style="color:#0ea5e9">${fmtMoney(r.amount)} <span style="font-size:13px;color:var(--text-muted)">/ ${String(periodLabel(r.period)).toLowerCase()}</span></div>
+                <div>
+                    <div class="dv2-wallet-amt" style="color:#0ea5e9">${r.amountType === 'variable' ? '~' : ''}${fmtMoney(r.amount)} <span style="font-size:13px;color:var(--text-muted)">/ ${String(periodLabel(r.period)).toLowerCase()}</span></div>
+                    ${linkedWallet ? `<span class="dv2-rec-wallet-pill">${renderIcon(linkedWallet.emoji || '👛', 12)} Vinculado a ${escapeHtml(linkedWallet.name)}</span>` : ''}
+                </div>
                 <button type="button" class="dv2-history-btn" id="dv2RDVersionsBtn" title="Historial de versiones"><i class="fas fa-clock-rotate-left"></i></button>
              </div>
-             <div style="font-size:11px;font-weight:800;text-transform:uppercase;letter-spacing:.4px;color:var(--text-muted);margin:12px 0 6px">Historial (${movs.length})</div>
+             <div style="font-size:11px;font-weight:800;text-transform:uppercase;letter-spacing:.4px;color:var(--text-muted);margin:12px 0 6px">Historial de recibos (${movs.length})</div>
              ${movs.slice(0, 20).map(h => `<div class="dv2-mov-line"><span class="dv2-mov-date">${fmtDate(h.date)}</span><span style="flex:1">${escapeHtml(h.note || 'Cobro')}</span><span class="dv2-neg">−${fmtMoney(Math.abs(h.amount))}</span></div>`).join('') || '<div class="dv2-empty">Sin historial</div>'}`,
-            `<button class="btn btn-secondary" id="dv2RClose">Cerrar</button>
-             <button class="btn btn-primary" id="dv2REdit"><i class="fas fa-pen"></i> Editar</button>`
+            `<button class="btn btn-primary" id="dv2RSettleDirect"><i class="fas fa-check"></i> Liquidar recibo</button>
+             <button class="btn btn-secondary" id="dv2RClose">Cerrar</button>
+             <button class="btn btn-secondary" id="dv2REdit"><i class="fas fa-pen"></i> Editar</button>`
         );
         body.querySelector('#dv2RDVersionsBtn').onclick = () => openVersionsModal(r.id);
         body.parentElement.querySelector('#dv2RClose').onclick = closeModal;
         body.parentElement.querySelector('#dv2REdit').onclick = () => { closeModal(); openRecurringModal(r.id); };
+        body.parentElement.querySelector('#dv2RSettleDirect').onclick = () => {
+            settleRecurringBill(r, linkedWallet, currentMonthKey(), r.amount, todayISO());
+            closeModal();
+            renderAll();
+            toast(`${r.name} liquidado`);
+        };
     }
 
     /* --- COMMITMENT MODAL --- */
@@ -4750,6 +5338,7 @@ const DineroApp = (function () {
 
     return {
         render, init, onThemeChange,
+        getState: () => data,
         getDefaultDineroData,
         reloadFromStorage: () => {
             data = loadData();
@@ -4763,22 +5352,22 @@ const DineroApp = (function () {
         addTripSavingsContribution,
 
         /* Fase 2 · API */
-        getState: () => clone(data),
-
-        /* Fase 5 · Integración con Presupuesto Común (incluye Mini-Wallets) */
+        /* Fase 5 · Integración con Presupuesto Común (incluye Mini-Wallets y saldos con signo) */
         getBudgetItems: () => {
             const items = [];
             const mk = currentMonthKey();
             const accIndex = buildAccountIndex();
 
-            data.debts.filter(d => d.includeInBudget === true && d.returned < d.total).forEach(d => {
+            data.debts.forEach(d => {
+                ensureDebtEntries(d);
+                if (d.includeInBudget !== true || d.netBalance >= -0.005) return;
                 const acc = resolveAccount(d, accIndex);
                 const monthBudget = getDebtMonthBudget(d, mk);
                 if (monthBudget <= 0) return;
                 items.push({
                     id: d.id, type: 'debt', name: d.name, icon: d.emoji,
                     budgetAmount: monthBudget,
-                    spentAmount: round2((d.history || []).filter(h => String(h.date).startsWith(mk)).reduce((s, h) => s + Number(h.amount || 0), 0)),
+                    spentAmount: round2((d.entries || []).filter(e => e.entryType === 'favor' && String(e.date).startsWith(mk)).reduce((s, e) => s + Number(e.amount || 0), 0)),
                     accountId: acc ? acc.id : d.accountId,
                     includeInBudget: true
                 });
@@ -4841,7 +5430,7 @@ const DineroApp = (function () {
                 });
             });
 
-            data.recurring.filter(r => r.active && r.includeInBudget === true).forEach(r => {
+            data.recurring.filter(r => r.active && r.includeInBudget === true && !isRecurringLinkedToWallet(r)).forEach(r => {
                 const acc = resolveAccount(r, accIndex);
                 items.push({
                     id: r.id, type: 'recurring', name: r.name, icon: r.emoji,
@@ -4949,9 +5538,9 @@ const DineroApp = (function () {
                 if (acc) {
                     const mv = registerMovement({
                         date: actionDate,
-                        concept: `${d.kind === 'pay' ? 'Pago deuda' : 'Cobro deuda'}: ${d.name}${resolvedSubcat ? ' · ' + resolvedSubcat : ''}`,
-                        amount: d.kind === 'pay' ? -amt : amt,
-                        type: d.kind === 'pay' ? 'out' : 'in',
+                        concept: `Pago deuda: ${d.name}${resolvedSubcat ? ' · ' + resolvedSubcat : ''}`,
+                        amount: -amt,
+                        type: 'out',
                         accountId: acc.id,
                         module: 'Deudas',
                         category: d.name,
@@ -4963,7 +5552,7 @@ const DineroApp = (function () {
 
                 d.entries.push({
                     id: entryId,
-                    entryType: 'payment',
+                    entryType: 'favor',
                     date: actionDate,
                     concept: conceptLabel,
                     amount: amt,
@@ -5009,26 +5598,9 @@ const DineroApp = (function () {
             } else if (type === 'recurring') {
                 const r = targetItem;
                 if (r && r.active) {
-                    r.history = r.history || [];
-                    r.history.push({ id: uid('rh'), date: actionDate, amount: amt, note: resolvedSubcat ? `Pago (${resolvedSubcat})` : 'Pago desde Presupuesto' });
-                    const acc = resolveAccount(r);
-                    if (acc) {
-                        registerMovement({
-                            date: actionDate, concept: `${r.name}${resolvedSubcat ? ' · ' + resolvedSubcat : ''}`,
-                            amount: -amt, type: 'out', accountId: acc.id,
-                            module: 'Recurrentes', category: r.name, subcategory: resolvedSubcat,
-                            link: { kind: 'recurring', id: r.id }
-                        });
-                    }
-                    if (r.nextDate) {
-                        const stepDays = r.period === 'weekly' ? 7
-                            : r.period === 'quarterly' ? 91
-                            : r.period === 'semiannual' ? 182
-                            : r.period === 'annual' ? 365 : 30;
-                        let nd = r.nextDate;
-                        while (nd <= actionDate) nd = addDays(nd, stepDays);
-                        r.nextDate = nd;
-                    }
+                    const linkedWallet = r.walletId ? data.wallets.find(w => w.id === r.walletId) : null;
+                    settleRecurringBill(r, linkedWallet, actionDate.slice(0, 7), amt, actionDate);
+                    return;
                 }
             }
             App.saveData();
