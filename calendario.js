@@ -1,23 +1,20 @@
 /* =============================================================================
-   CALENDARIO.JS · v4 — Calendario financiero conectado al puente App
+   CALENDARIO.JS · v5 — Calendario financiero conectado al puente App y Dinero
    -----------------------------------------------------------------------------
-   · Día actual con badge HOY + círculo azul
-   · Vistas: Mes · Semana · Agenda (30 días desde hoy)
-   · Toolbar: mes/periodo a la izquierda · conmutador de vista a la derecha
-   · Agregación completa desde el puente:
-       - App.data.expenses (presupuesto)
-       - App.getDineroData() (dinero: commitments, recurring, loans, goals,
-         debts, movements)
-       - App.getIngresosData() + App.getSalary() + App.getMonthExtras()
-         (nóminas, extras, bonus con fecha)
-       - App.data.trips + tripActivities + tripReservations (viajes)
-       - App.data.transfers
-       - App.data.calendarEvents (manuales, solo lectura)
-     · Modal de evento con acciones contextuales:
-         - Ingresos: "Registrar cobro real" → App.confirmIncomeReceipt
-         - Presupuesto: "Marcar pagado" → App.goTo('presupuesto-comun','setExpenseStatus')
-         - Dinero/Viajes: "Abrir en …"
-     · Listener app:module-changed → re-render automático
+   · Selector superior de dos modos (excluyentes):
+       1. "Importes pendientes" (por defecto): muestra únicamente ingresos y
+          gastos pendientes de cobro/pago (Dinero, Ingresos, Presupuesto, Viajes,
+          Transferencias y eventos manuales previstos).
+       2. "Historial de movimientos": muestra los movimientos ya realizados /
+          confirmados / registrados.
+   · Vistas conservadas: Mes · Semana · Agenda (30 días)
+   · Panel derecho al pinchar en un día:
+       - KPIs del día (Ingresos y Gastos del modo activo)
+       - Tarjeta "Dinero disponible" en la fecha seleccionada con el saldo
+         disponible individual de cada tarjeta / cuenta bancaria
+       - Desglose detallado de gastos e ingresos del día seleccionado
+   · Modal de detalle con todas las acciones contextuales originales
+   · Listener app:module-changed → re-render automático
    ============================================================================= */
 const CalendarApp = (function () {
     'use strict';
@@ -26,19 +23,21 @@ const CalendarApp = (function () {
     const state = {
         currentDate: new Date(),
         selectedDate: null,
-        currentView: 'mes'  // 'mes' | 'semana' | 'agenda'
+        currentView: 'mes',        // 'mes' | 'semana' | 'agenda'
+        currentMode: 'pendientes'  // 'pendientes' | 'historial'
     };
 
     let containerEl = null;
     let listenersBound = false;
 
-    /* =========================== UTILIDADES FECHA =========================== */
+    /* =========================== UTILIDADES FECHA Y FORMATO =========================== */
     const pad = n => String(n).padStart(2, '0');
     const toISO = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
     const fromISO = iso => new Date(iso + 'T00:00:00');
     const addDays = (d, n) => { const r = new Date(d); r.setDate(r.getDate() + n); return r; };
     const addMonths = (d, n) => {
-        const r = new Date(d); const day = r.getDate();
+        const r = new Date(d);
+        const day = r.getDate();
         r.setMonth(r.getMonth() + n);
         if (r.getDate() !== day) r.setDate(0);
         return r;
@@ -47,6 +46,35 @@ const CalendarApp = (function () {
     const endOfMonth = d => new Date(d.getFullYear(), d.getMonth() + 1, 0);
     const startOfWeek = d => { const r = new Date(d); const wd = (r.getDay() + 6) % 7; return addDays(r, -wd); };
     const todayISO = () => toISO(new Date());
+    const round2 = n => Math.round((Number(n) || 0) * 100) / 100;
+
+    /* Ajuste al siguiente día hábil si cae en fin de semana (misma regla que Dinero) */
+    function nextBusinessDay(iso) {
+        if (!iso || !/^\d{4}-\d{2}-\d{2}$/.test(iso)) return iso || '';
+        const d = fromISO(iso);
+        if (isNaN(d.getTime())) return iso;
+        const dow = d.getDay();
+        if (dow === 6) d.setDate(d.getDate() + 2);
+        else if (dow === 0) d.setDate(d.getDate() + 1);
+        return toISO(d);
+    }
+
+    function advancePeriodDate(iso, period) {
+        if (!iso) return '';
+        const d = fromISO(iso);
+        if (isNaN(d.getTime())) return '';
+        switch (period) {
+            case 'weekly': return toISO(addDays(d, 7));
+            case 'biweekly': return toISO(addDays(d, 14));
+            case 'bimonthly': return toISO(addMonths(d, 2));
+            case 'quarterly': return toISO(addMonths(d, 3));
+            case 'semiannual': return toISO(addMonths(d, 6));
+            case 'annual': return toISO(addMonths(d, 12));
+            case 'monthly':
+            default:
+                return toISO(addMonths(d, 1));
+        }
+    }
 
     const MONTHS = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
     const WEEKDAYS = ['lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado', 'domingo'];
@@ -66,35 +94,370 @@ const CalendarApp = (function () {
         '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
     }[c]));
 
+    /* Renderizado seguro de icono: emoji o URL de imagen */
+    function isIconUrl(value) {
+        if (value == null || value === '') return false;
+        const s = String(value).trim();
+        return /^(https?:|data:image\/|blob:|\/|\.\.?\/)/i.test(s);
+    }
+
+    function stripUrlFromText(text) {
+        return String(text == null ? '' : text)
+            .replace(/(?:https?:\/\/|data:image\/|blob:)[^\s]+/gi, '')
+            .replace(/\s{2,}/g, ' ')
+            .trim();
+    }
+
+    function renderIcon(value, size, fallback) {
+        const fb = fallback !== undefined ? fallback : '💳';
+        if (value == null || value === '') return fb;
+        const s = String(value).trim();
+        const sz = size || 15;
+        if (isIconUrl(s)) {
+            return `<img src="${esc(s)}" alt="" onerror="this.style.display='none'" style="width:${sz}px;height:${sz}px;object-fit:contain;vertical-align:middle;border-radius:4px;display:inline-block;flex-shrink:0">`;
+        }
+        return esc(s);
+    }
+
+    /* Resuelve el icono (emoji o URL) de una categoría / subcategoría / entidad */
+    function resolveCategoryIcon(item, dinero) {
+        if (!item) return '';
+        if (item.icon) return String(item.icon).trim();
+        if (item.emoji) return String(item.emoji).trim();
+
+        const catSources = [];
+        if (window.App && App.data && Array.isArray(App.data.categories)) {
+            catSources.push(...App.data.categories);
+        }
+        if (dinero && Array.isArray(dinero.categories)) {
+            catSources.push(...dinero.categories);
+        }
+
+        const subId = item.subcategoryId || item.subCategoryId || item.subId;
+        const catId = item.categoryId || item.category;
+
+        if (subId) {
+            for (const cat of catSources) {
+                const subs = Array.isArray(cat.subcategories) ? cat.subcategories : [];
+                const foundSub = subs.find(sc => sc.id === subId || sc.name === subId);
+                if (foundSub && (foundSub.icon || foundSub.emoji)) {
+                    return String(foundSub.icon || foundSub.emoji).trim();
+                }
+            }
+        }
+        if (catId) {
+            const foundCat = catSources.find(c => c.id === catId || c.name === catId);
+            if (foundCat) {
+                if (subId && Array.isArray(foundCat.subcategories)) {
+                    const foundSub = foundCat.subcategories.find(sc => sc.id === subId || sc.name === subId);
+                    if (foundSub && (foundSub.icon || foundSub.emoji)) {
+                        return String(foundSub.icon || foundSub.emoji).trim();
+                    }
+                }
+                if (foundCat.icon || foundCat.emoji) {
+                    return String(foundCat.icon || foundCat.emoji).trim();
+                }
+            }
+        }
+        return '';
+    }
+
     function getPersonName(pid) {
         const p = ((window.App && App.data && App.data.profiles) || []).find(x => x.id === pid);
         return p ? p.name : pid;
     }
 
     function ensureStructures() {
-        if (!App.data) return;
+        if (!window.App || !App.data) return;
         if (!Array.isArray(App.data.calendarEvents)) App.data.calendarEvents = [];
         if (!Array.isArray(App.data.transfers)) App.data.transfers = [];
+    }
+
+    /* =========================== CUENTAS / TARJETAS =========================== */
+    function getAccountsList() {
+        if (window.App && typeof App.getAccounts === 'function') {
+            return App.getAccounts() || [];
+        }
+        return (window.App && App.data && Array.isArray(App.data.accounts)) ? App.data.accounts : [];
+    }
+
+    function buildAccountIndex() {
+        const list = getAccountsList();
+        const byId = new Map();
+        const byName = new Map();
+        list.forEach(a => {
+            if (a.id) byId.set(a.id, a);
+            if (a.name) byName.set(String(a.name).trim().toLowerCase(), a);
+        });
+        return { list, byId, byName };
+    }
+
+    function resolveAccountObj(item, accIndex) {
+        if (!item) return null;
+        const idx = accIndex || buildAccountIndex();
+        const byIdAcc = (item.accountId && idx.byId.has(item.accountId))
+            ? idx.byId.get(item.accountId)
+            : null;
+        let byNameAcc = null;
+        const rawName = item.accountName || item.account || '';
+        if (rawName) {
+            const needle = String(rawName).trim().toLowerCase();
+            if (idx.byName.has(needle)) {
+                byNameAcc = idx.byName.get(needle);
+            } else {
+                const firstWord = needle.split(' ')[0];
+                if (firstWord) {
+                    byNameAcc = idx.list.find(a => String(a.name || '').toLowerCase().includes(firstWord)) || null;
+                }
+            }
+        }
+        if (byIdAcc && byNameAcc && byIdAcc.id !== byNameAcc.id) {
+            return byNameAcc;
+        }
+        return byIdAcc || byNameAcc || null;
+    }
+
+    function resolveSubWalletAccount(parentWallet, sub, accIndex) {
+        const idx = accIndex || buildAccountIndex();
+        if (sub && (sub.accountId || sub.accountName)) {
+            const own = resolveAccountObj(sub, idx);
+            if (own) return own;
+        }
+        return resolveAccountObj(parentWallet, idx);
+    }
+
+    /* =========================== ESTILOS DEL CALENDARIO =========================== */
+    function moduleCSS() {
+        return `
+        .cal-mode-switch {
+            display: inline-flex;
+            align-items: center;
+            gap: 4px;
+            background: var(--bg);
+            border: 1px solid var(--border);
+            border-radius: 10px;
+            padding: 3px;
+        }
+        .cal-mode-btn {
+            border: none;
+            background: transparent;
+            color: var(--text-secondary);
+            font-size: 12px;
+            font-weight: 700;
+            padding: 6px 12px;
+            border-radius: 7px;
+            cursor: pointer;
+            font-family: inherit;
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            transition: all .15s ease;
+            white-space: nowrap;
+        }
+        .cal-mode-btn:hover:not(.active) {
+            color: var(--text);
+            background: color-mix(in srgb, var(--border-light) 70%, transparent);
+        }
+        .cal-mode-btn.active.mode-pendientes {
+            background: #f59e0b;
+            color: #fff;
+            box-shadow: 0 2px 6px rgba(245, 158, 11, .32);
+        }
+        .cal-mode-btn.active.mode-historial {
+            background: var(--primary);
+            color: #fff;
+            box-shadow: 0 2px 6px color-mix(in srgb, var(--primary) 35%, transparent);
+        }
+        .cal-toolbar-controls {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            flex-wrap: wrap;
+        }
+        .cal-cards-list {
+            display: flex;
+            flex-direction: column;
+            gap: 6px;
+            margin-top: 10px;
+            padding-top: 10px;
+            border-top: 1px dashed var(--border);
+        }
+        .cal-card-row {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            padding: 6px 8px;
+            border-radius: 8px;
+            background: var(--bg-card);
+            border: 1px solid var(--border-light);
+            font-size: 12px;
+        }
+        .cal-card-left {
+            display: inline-flex;
+            align-items: center;
+            gap: 7px;
+            min-width: 0;
+            flex: 1;
+        }
+        .cal-card-icon {
+            width: 22px;
+            height: 22px;
+            border-radius: 6px;
+            background: var(--bg);
+            border: 1px solid var(--border);
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 12px;
+            flex-shrink: 0;
+        }
+        .cal-card-name {
+            font-weight: 700;
+            color: var(--text);
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+        .cal-card-right {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            flex-shrink: 0;
+            font-variant-numeric: tabular-nums;
+        }
+        .cal-card-delta {
+            font-size: 10px;
+            font-weight: 800;
+            padding: 1px 5px;
+            border-radius: 999px;
+        }
+        .cal-card-delta.pos {
+            background: color-mix(in srgb, var(--success) 14%, transparent);
+            color: var(--success);
+        }
+        .cal-card-delta.neg {
+            background: color-mix(in srgb, var(--danger) 14%, transparent);
+            color: var(--danger);
+        }
+        .cal-card-bal {
+            font-weight: 800;
+            font-size: 12.5px;
+            color: var(--text);
+        }
+        .cal-card-bal.neg {
+            color: var(--danger);
+        }
+        .cal-card-amounts {
+            display: flex;
+            flex-direction: column;
+            align-items: flex-end;
+            gap: 1px;
+        }
+        .cal-card-sub {
+            font-size: 10px;
+            font-weight: 600;
+            color: var(--text-muted);
+            white-space: nowrap;
+        }
+        .cal-bal-sub {
+            font-size: 10.5px;
+            font-weight: 600;
+            color: var(--text-muted);
+            margin-top: 2px;
+        }
+        .cal-bal-breakdown {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 6px;
+            margin-top: 10px;
+        }
+        .cal-bal-pill {
+            background: var(--bg-card);
+            border: 1px solid var(--border-light);
+            border-radius: 8px;
+            padding: 6px 8px;
+            text-align: left;
+        }
+        .cal-bal-pill-lbl {
+            font-size: 9.5px;
+            font-weight: 800;
+            text-transform: uppercase;
+            letter-spacing: .3px;
+            color: var(--text-muted);
+            line-height: 1.2;
+        }
+        .cal-bal-pill-sub {
+            font-size: 9px;
+            color: var(--text-muted);
+            margin-bottom: 2px;
+        }
+        .cal-bal-pill-val {
+            font-size: 12.5px;
+            font-weight: 800;
+            color: var(--text);
+            font-variant-numeric: tabular-nums;
+        }
+        .cal-bal-pill-val.neg {
+            color: var(--danger);
+        }
+        .cal-bal-pill-val.pos {
+            color: var(--success);
+        }
+        .cal-bal-pill-val.muted {
+            color: var(--text-secondary);
+        }
+        .cal-chip-icon {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            flex-shrink: 0;
+        }
+        .cal-sidebar-section-title {
+            font-size: 10.5px;
+            font-weight: 800;
+            text-transform: uppercase;
+            letter-spacing: .5px;
+            color: var(--text-muted);
+            padding: 10px 14px 4px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+        }
+        .cal-acc-tag {
+            display: inline-flex;
+            align-items: center;
+            gap: 3px;
+            padding: 1px 6px;
+            border-radius: 5px;
+            background: var(--bg);
+            border: 1px solid var(--border);
+            font-size: 10px;
+            font-weight: 700;
+            color: var(--text-secondary);
+        }
+        `;
     }
 
     /* =========================== INGRESOS · LECTURA VIA PUENTE =========================== */
     /**
      * Nóminas, pagas extra y bonus con fecha.
-     * Usa App.getIngresosData(), App.getSalary() y App.getMonthExtras().
+     * Clasifica cada partida en 'pendientes' (previsto) o 'historial' (confirmado/realizado).
      */
-    function getIncomeEvents(startISO, endISO) {
+    function getIncomeEvents(startISO, endISO, accIndex) {
         const ing = (window.App && typeof App.getIngresosData === 'function') ? App.getIngresosData() : null;
         if (!ing || !ing.profiles) return [];
 
         const events = [];
         const peopleIds = ((window.App && App.data && App.data.profiles) || []).map(p => p.id);
+        const defaultAcc = accIndex && accIndex.list.length > 0 ? accIndex.list[0] : null;
 
         peopleIds.forEach(pid => {
             const profile = ing.profiles[pid];
             if (!profile || !profile.grossAnnual) return;
             const payDay = String(profile.extraPayDay || 15).padStart(2, '0');
+            const profAcc = resolveAccountObj(profile, accIndex) || defaultAcc;
 
-            // Iterar meses del rango
             const start = fromISO(startISO);
             const end = fromISO(endISO);
             let cursor = new Date(start.getFullYear(), start.getMonth(), 1);
@@ -105,16 +468,21 @@ const CalendarApp = (function () {
                 const payDate = `${mk}-${payDay}`;
 
                 if (payDate >= startISO && payDate <= endISO) {
-                    // Nómina mensual
+                    /* 1. Nómina mensual */
                     const sal = (window.App && typeof App.getSalary === 'function')
                         ? App.getSalary(pid, mk) : null;
                     if (sal) {
                         const ctrl = ing.monthlyControl && ing.monthlyControl[mk];
                         const isConfirmed = !!(ctrl && ctrl.confirmed && ctrl.confirmed[pid]);
+                        const confirmedAccId = ctrl && ctrl.accountId && ctrl.accountId[pid];
+                        const targetAcc = (confirmedAccId && accIndex && accIndex.byId.get(confirmedAccId)) || profAcc;
+
                         events.push({
                             id: `ing-salary-${pid}-${mk}`,
                             source: 'ingresos',
                             type: 'ingreso',
+                            bucket: isConfirmed ? 'historial' : 'pendientes',
+                            icon: '💼',
                             title: `Nómina ${MONTHS[cursor.getMonth()]} · ${getPersonName(pid)}`,
                             date: payDate,
                             time: '',
@@ -122,12 +490,15 @@ const CalendarApp = (function () {
                             isFinancial: true,
                             amount: (isConfirmed && sal.real != null) ? sal.real : sal.theoretical,
                             status: isConfirmed ? 'registrado' : 'previsto',
+                            accountId: targetAcc ? targetAcc.id : null,
+                            accountName: targetAcc ? targetAcc.name : '',
+                            accountIcon: targetAcc ? targetAcc.icon : '',
                             originSection: 'ingresos-personales',
                             originId: `salary-${pid}-${mk}`
                         });
                     }
 
-                    // Paga extra (solo si el mes está en extraDates)
+                    /* 2. Paga extra (si el mes está incluido en extraDates) */
                     const monthMM = pad(cursor.getMonth() + 1);
                     const hasExtra = (profile.extraDates || []).includes(monthMM);
                     if (hasExtra && window.App && typeof App.getMonthExtras === 'function') {
@@ -140,17 +511,23 @@ const CalendarApp = (function () {
                                 ing.extraPayments[mk][pid] &&
                                 ing.extraPayments[mk][pid].realItems &&
                                 ing.extraPayments[mk][pid].realItems[extraItem.id];
+                            const isExtraConfirmed = confirmedAmt != null;
                             events.push({
                                 id: `ing-extra-${pid}-${mk}`,
                                 source: 'ingresos',
                                 type: 'ingreso',
+                                bucket: isExtraConfirmed ? 'historial' : 'pendientes',
+                                icon: '🎁',
                                 title: `Paga extra · ${getPersonName(pid)}`,
                                 date: payDate,
                                 time: '',
                                 person: pid,
                                 isFinancial: true,
-                                amount: confirmedAmt != null ? confirmedAmt : extraItem.amount,
-                                status: confirmedAmt != null ? 'registrado' : 'previsto',
+                                amount: isExtraConfirmed ? confirmedAmt : extraItem.amount,
+                                status: isExtraConfirmed ? 'registrado' : 'previsto',
+                                accountId: profAcc ? profAcc.id : null,
+                                accountName: profAcc ? profAcc.name : '',
+                                accountIcon: profAcc ? profAcc.icon : '',
                                 originSection: 'ingresos-personales',
                                 originId: `extra-${pid}-${mk}-${extraItem.id}`
                             });
@@ -160,22 +537,28 @@ const CalendarApp = (function () {
                 cursor = new Date(cursor.getFullYear(), cursor.getMonth() + 1, 1);
             }
 
-            // Bonus (fecha exacta · status previsto · se confirma desde Ingresos)
+            /* 3. Bonus con fecha */
             (profile.bonuses || []).forEach(b => {
                 if (!b.date || b.date < startISO || b.date > endISO) return;
                 const amount = Math.max(0, Number(b.amount) - Number(b.irpfDiscount || 0));
                 if (amount <= 0) return;
+                const isBonusConfirmed = !!(b.confirmed || b.status === 'registrado');
                 events.push({
                     id: `ing-bonus-${b.id}`,
                     source: 'ingresos',
                     type: 'ingreso',
-                    title: `Bonus · ${b.name} (${getPersonName(pid)})`,
+                    bucket: isBonusConfirmed ? 'historial' : 'pendientes',
+                    icon: '✨',
+                    title: `Bonus · ${stripUrlFromText(b.name)} (${getPersonName(pid)})`,
                     date: b.date,
                     time: '',
                     person: pid,
                     isFinancial: true,
                     amount,
-                    status: 'previsto',
+                    status: isBonusConfirmed ? 'registrado' : 'previsto',
+                    accountId: profAcc ? profAcc.id : null,
+                    accountName: profAcc ? profAcc.name : '',
+                    accountIcon: profAcc ? profAcc.icon : '',
                     originSection: 'ingresos-personales',
                     originId: b.id
                 });
@@ -186,122 +569,482 @@ const CalendarApp = (function () {
     }
 
     /* =========================== AGREGACIÓN GENERAL =========================== */
+    /**
+     * Recopila todos los eventos en [startISO, endISO] etiquetados con:
+     *   · bucket: 'pendientes' | 'historial'
+     *   · accountId / accountName: tarjeta o cuenta bancaria asociada
+     *   · icon: emoji o URL de icono de categoría / subcategoría / wallet
+     */
     function getAllEvents(startISO, endISO) {
         ensureStructures();
         const raw = [];
+        const accIndex = buildAccountIndex();
+        const inRange = d => !!d && d >= startISO && d <= endISO;
+        const dinero = (window.App && typeof App.getDineroData === 'function')
+            ? App.getDineroData()
+            : null;
 
-        /* -- 1 · Manuales -- */
+        /* -- 1 · Eventos manuales del calendario -- */
         (App.data.calendarEvents || []).forEach(ev => {
-            if (!ev.date || ev.date < startISO || ev.date > endISO) return;
+            if (!inRange(ev.date)) return;
             const isFin = ev.type === 'ingreso' || ev.type === 'gasto';
+            const isDone = ev.status === 'registrado' || ev.status === 'completado' || ev.status === 'pagado';
+            const acc = resolveAccountObj(ev, accIndex);
             raw.push({
-                id: ev.id, source: 'manual', type: ev.type || 'manual',
-                title: ev.title, date: ev.date, time: ev.time || '',
-                person: ev.person, status: ev.status, notes: ev.notes,
+                id: ev.id,
+                source: 'manual',
+                type: ev.type || 'manual',
+                bucket: isDone ? 'historial' : 'pendientes',
+                icon: resolveCategoryIcon(ev, dinero),
+                title: stripUrlFromText(ev.title),
+                date: ev.date,
+                time: ev.time || '',
+                person: ev.person,
+                status: ev.status || (isDone ? 'registrado' : 'previsto'),
+                notes: ev.notes,
                 isFinancial: isFin,
                 amount: isFin && ev.amount != null
                     ? (ev.type === 'ingreso' ? 1 : -1) * Math.abs(Number(ev.amount))
                     : null,
-                originSection: 'manual', originId: ev.id
+                accountId: acc ? acc.id : (ev.accountId || null),
+                accountName: acc ? acc.name : (ev.accountName || ''),
+                accountIcon: acc ? acc.icon : '',
+                originSection: 'manual',
+                originId: ev.id
             });
         });
 
-        /* -- 2 · Presupuesto -- */
+        /* -- 2 · Presupuesto común (gastos previstos/pendientes vs. registrados) -- */
         (App.data.expenses || []).forEach(exp => {
-            if (!exp.date || exp.date < startISO || exp.date > endISO) return;
+            if (!inRange(exp.date)) return;
             if (exp.status === 'archivado' || exp.status === 'aportacion') return;
             if (!['previsto', 'pendiente', 'registrado'].includes(exp.status)) return;
+            const isDone = exp.status === 'registrado';
+            const acc = resolveAccountObj(exp, accIndex);
             raw.push({
-                id: 'exp-' + exp.id, source: 'presupuesto', type: 'gasto',
-                title: exp.concept || 'Gasto', date: exp.date, time: '',
-                person: exp.person, status: exp.status, notes: exp.notes || '',
+                id: 'exp-' + exp.id,
+                source: 'presupuesto',
+                type: 'gasto',
+                bucket: isDone ? 'historial' : 'pendientes',
+                icon: resolveCategoryIcon(exp, dinero),
+                title: stripUrlFromText(exp.concept || 'Gasto'),
+                date: exp.date,
+                time: '',
+                person: exp.person,
+                status: exp.status,
+                notes: exp.notes || '',
                 categoryId: exp.categoryId,
+                subcategoryId: exp.subcategoryId,
                 isFinancial: true,
                 amount: -Math.abs(Number(exp.amount) || 0),
-                originSection: 'presupuesto-comun', originId: exp.id
+                accountId: acc ? acc.id : (exp.accountId || null),
+                accountName: acc ? acc.name : (exp.account || ''),
+                accountIcon: acc ? acc.icon : '',
+                originSection: 'presupuesto-comun',
+                originId: exp.id
             });
         });
 
-        /* -- 3 · Dinero (encapsulado vía puente) -- */
-        const dinero = (window.App && typeof App.getDineroData === 'function')
-            ? App.getDineroData()
-            : null;
+        /* -- 3 · Módulo Dinero (todas las entidades con fecha: pendientes + historial) -- */
         if (dinero) {
-            const inRange = d => d && d >= startISO && d <= endISO;
+            const recordedMovementLinks = new Set();
+            (dinero.movements || []).forEach(m => {
+                if (m.link && m.link.kind) {
+                    if (m.link.id) recordedMovementLinks.add(`${m.link.kind}:${m.link.id}`);
+                    if (m.link.paymentId) recordedMovementLinks.add(`loan-pay:${m.link.paymentId}`);
+                    if (m.link.historyId) recordedMovementLinks.add(`rec-hist:${m.link.historyId}`);
+                    if (m.link.contribId) recordedMovementLinks.add(`goal-contrib:${m.link.contribId}`);
+                    if (m.link.entryId) recordedMovementLinks.add(`debt-entry:${m.link.entryId}`);
+                    if (m.link.wmId) recordedMovementLinks.add(`wallet-wm:${m.link.wmId}`);
+                }
+            });
 
+            /* 3.1 Compromisos puntuales (commitments) */
             (dinero.commitments || []).forEach(c => {
-                if (c.executed || !inRange(c.dueDate)) return;
-                raw.push({
-                    id: 'din-cm-' + c.id, source: 'dinero', type: 'gasto',
-                    title: c.name || 'Compromiso', date: c.dueDate, time: '',
-                    isFinancial: true, amount: -Math.abs(Number(c.amount) || 0),
-                    status: 'previsto', notes: c.note || '',
-                    originSection: 'mi-dinero', originId: c.id,
-                    entityKind: 'commitment'
-                });
+                const acc = resolveAccountObj(c, accIndex);
+                const cIcon = resolveCategoryIcon(c, dinero);
+                if (!c.executed) {
+                    if (!inRange(c.dueDate)) return;
+                    raw.push({
+                        id: 'din-cm-' + c.id,
+                        source: 'dinero',
+                        type: 'gasto',
+                        bucket: 'pendientes',
+                        icon: cIcon,
+                        title: stripUrlFromText(c.name || 'Compromiso'),
+                        date: c.dueDate,
+                        time: '',
+                        isFinancial: true,
+                        amount: -Math.abs(Number(c.amount) || 0),
+                        status: 'pendiente',
+                        notes: c.note || '',
+                        accountId: acc ? acc.id : (c.accountId || null),
+                        accountName: acc ? acc.name : '',
+                        accountIcon: acc ? acc.icon : '',
+                        originSection: 'mi-dinero',
+                        originId: c.id,
+                        entityKind: 'commitment'
+                    });
+                } else if (inRange(c.dueDate) && !recordedMovementLinks.has(`commitment:${c.id}`)) {
+                    raw.push({
+                        id: 'din-cm-done-' + c.id,
+                        source: 'dinero',
+                        type: 'gasto',
+                        bucket: 'historial',
+                        icon: cIcon,
+                        title: stripUrlFromText(c.name || 'Compromiso'),
+                        date: c.dueDate,
+                        time: '',
+                        isFinancial: true,
+                        amount: -Math.abs(Number(c.amount) || 0),
+                        status: 'registrado',
+                        notes: c.note || '',
+                        accountId: acc ? acc.id : (c.accountId || null),
+                        accountName: acc ? acc.name : '',
+                        accountIcon: acc ? acc.icon : '',
+                        originSection: 'mi-dinero',
+                        originId: c.id,
+                        entityKind: 'commitment'
+                    });
+                }
             });
 
+            /* 3.2 Pagos recurrentes y suscripciones (recurring) */
             (dinero.recurring || []).forEach(r => {
-                if (!r.active || !inRange(r.nextDate)) return;
-                raw.push({
-                    id: 'din-rc-' + r.id, source: 'dinero', type: 'gasto',
-                    title: (r.emoji ? r.emoji + ' ' : '') + (r.name || 'Suscripción'),
-                    date: r.nextDate, time: '',
-                    isFinancial: true, amount: -Math.abs(Number(r.amount) || 0),
-                    status: 'previsto',
-                    originSection: 'mi-dinero', originId: r.id,
-                    entityKind: 'recurring'
+                const acc = resolveAccountObj(r, accIndex);
+                const rIcon = resolveCategoryIcon(r, dinero);
+                const rTitle = stripUrlFromText(r.name || 'Suscripción');
+                const amt = Math.abs(Number(r.amount) || 0);
+
+                // Pendientes: proyectar ocurrencias periódicas dentro de [startISO, endISO]
+                if (r.active && r.nextDate && amt > 0) {
+                    let dt = r.nextDate;
+                    let guard = 0;
+                    while (dt && dt <= endISO && guard < 60) {
+                        if (dt >= startISO) {
+                            raw.push({
+                                id: guard === 0 ? `din-rc-${r.id}` : `din-rc-${r.id}-${guard}`,
+                                source: 'dinero',
+                                type: 'gasto',
+                                bucket: 'pendientes',
+                                icon: rIcon,
+                                title: rTitle,
+                                date: dt,
+                                time: '',
+                                isFinancial: true,
+                                amount: -amt,
+                                status: 'previsto',
+                                accountId: acc ? acc.id : (r.accountId || null),
+                                accountName: acc ? acc.name : (r.accountName || ''),
+                                accountIcon: acc ? acc.icon : '',
+                                originSection: 'mi-dinero',
+                                originId: r.id,
+                                entityKind: 'recurring'
+                            });
+                        }
+                        const nextDt = advancePeriodDate(dt, r.period || 'monthly');
+                        if (!nextDt || nextDt <= dt) break;
+                        dt = nextDt;
+                        guard++;
+                    }
+                }
+
+                // Historial: cobros ya ejecutados en r.history
+                (r.history || []).forEach(h => {
+                    if (!inRange(h.date)) return;
+                    if (recordedMovementLinks.has(`rec-hist:${h.id}`)) return;
+                    raw.push({
+                        id: 'din-rc-hist-' + (h.id || `${r.id}-${h.date}`),
+                        source: 'dinero',
+                        type: 'gasto',
+                        bucket: 'historial',
+                        icon: rIcon,
+                        title: rTitle + (h.note ? ` · ${stripUrlFromText(h.note)}` : ''),
+                        date: h.date,
+                        time: '',
+                        isFinancial: true,
+                        amount: -Math.abs(Number(h.amount != null ? h.amount : amt)),
+                        status: 'registrado',
+                        accountId: acc ? acc.id : (r.accountId || null),
+                        accountName: acc ? acc.name : (r.accountName || ''),
+                        accountIcon: acc ? acc.icon : '',
+                        originSection: 'mi-dinero',
+                        originId: r.id,
+                        entityKind: 'recurring'
+                    });
                 });
             });
 
+            /* 3.3 Préstamos (loans: cuotas pendientes proyectadas + cuotas pagadas en historial) */
             (dinero.loans || []).forEach(l => {
-                if (!l.nextDate || (l.paidCount || 0) >= (l.installments || 0)) return;
-                if (!inRange(l.nextDate)) return;
-                raw.push({
-                    id: 'din-ln-' + l.id, source: 'dinero', type: 'gasto',
-                    title: 'Cuota · ' + (l.name || 'Préstamo'), date: l.nextDate, time: '',
-                    isFinancial: true, amount: -Math.abs(Number(l.installmentAmount) || 0),
-                    status: 'previsto',
-                    originSection: 'mi-dinero', originId: l.id,
-                    entityKind: 'loan'
+                const acc = resolveAccountObj(l, accIndex);
+                const lIcon = resolveCategoryIcon(l, dinero) || '🏦';
+                const instAmt = Math.abs(Number(l.installmentAmount) || 0);
+                const totalInst = Number(l.installments) || 0;
+                const paidInst = Number(l.paidCount) || 0;
+                const remInst = Math.max(0, totalInst - paidInst);
+
+                if (l.nextDate && remInst > 0 && instAmt > 0) {
+                    let dt = l.nextDate;
+                    for (let k = 0; k < remInst; k++) {
+                        if (dt > endISO) break;
+                        if (dt >= startISO) {
+                            const quotaNum = paidInst + k + 1;
+                            raw.push({
+                                id: k === 0 ? `din-ln-${l.id}` : `din-ln-${l.id}-${k}`,
+                                source: 'dinero',
+                                type: 'gasto',
+                                bucket: 'pendientes',
+                                icon: lIcon,
+                                title: `Cuota ${quotaNum}/${totalInst} · ${stripUrlFromText(l.name || 'Préstamo')}`,
+                                date: dt,
+                                time: '',
+                                isFinancial: true,
+                                amount: -instAmt,
+                                status: 'previsto',
+                                accountId: acc ? acc.id : (l.accountId || null),
+                                accountName: acc ? acc.name : (l.accountName || ''),
+                                accountIcon: acc ? acc.icon : '',
+                                originSection: 'mi-dinero',
+                                originId: l.id,
+                                entityKind: 'loan'
+                            });
+                        }
+                        dt = toISO(addMonths(fromISO(dt), 1));
+                    }
+                }
+
+                (l.payments || []).forEach(p => {
+                    if (!inRange(p.date)) return;
+                    if (recordedMovementLinks.has(`loan-pay:${p.id}`)) return;
+                    raw.push({
+                        id: 'din-ln-pay-' + (p.id || `${l.id}-${p.n}`),
+                        source: 'dinero',
+                        type: 'gasto',
+                        bucket: 'historial',
+                        icon: lIcon,
+                        title: `Cuota #${p.n || ''} · ${stripUrlFromText(l.name || 'Préstamo')}`,
+                        date: p.date,
+                        time: '',
+                        isFinancial: true,
+                        amount: -Math.abs(Number(p.amount) || instAmt),
+                        status: 'registrado',
+                        accountId: acc ? acc.id : (l.accountId || null),
+                        accountName: acc ? acc.name : (l.accountName || ''),
+                        accountIcon: acc ? acc.icon : '',
+                        originSection: 'mi-dinero',
+                        originId: l.id,
+                        entityKind: 'loan'
+                    });
                 });
             });
 
+            /* 3.4 Objetivos de ahorro (goals: aportaciones programadas + aportaciones realizadas) */
             (dinero.goals || []).forEach(g => {
-                if (g.id === 'g-trip-fund') return;
-                if (!g.nextDate || g.frequency === 'none' || !g.contribution) return;
-                if (!inRange(g.nextDate)) return;
-                raw.push({
-                    id: 'din-gl-' + g.id, source: 'dinero', type: 'gasto',
-                    title: 'Aportación · ' + (g.name || 'Objetivo'), date: g.nextDate, time: '',
-                    isFinancial: true, amount: -Math.abs(Number(g.contribution) || 0),
-                    status: 'previsto',
-                    originSection: 'mi-dinero', originId: g.id,
-                    entityKind: 'goal'
+                const acc = resolveAccountObj(g, accIndex);
+                const gIcon = resolveCategoryIcon(g, dinero) || '🎯';
+                const contribAmt = Math.abs(Number(g.contribution) || 0);
+                const isCompleted = g.target != null && Number(g.target) > 0 && Number(g.saved || 0) >= Number(g.target);
+
+                if (g.id !== 'g-trip-fund' && !isCompleted && g.nextDate && g.frequency && g.frequency !== 'none' && contribAmt > 0) {
+                    let dt = g.nextDate;
+                    let guard = 0;
+                    while (dt && dt <= endISO && guard < 60) {
+                        if (dt >= startISO) {
+                            raw.push({
+                                id: guard === 0 ? `din-gl-${g.id}` : `din-gl-${g.id}-${guard}`,
+                                source: 'dinero',
+                                type: 'gasto',
+                                bucket: 'pendientes',
+                                icon: gIcon,
+                                title: 'Aportación · ' + stripUrlFromText(g.name || 'Objetivo'),
+                                date: dt,
+                                time: '',
+                                isFinancial: true,
+                                amount: -contribAmt,
+                                status: 'previsto',
+                                accountId: acc ? acc.id : (g.accountId || null),
+                                accountName: acc ? acc.name : '',
+                                accountIcon: acc ? acc.icon : '',
+                                originSection: 'mi-dinero',
+                                originId: g.id,
+                                entityKind: 'goal'
+                            });
+                        }
+                        const nextDt = advancePeriodDate(dt, g.frequency);
+                        if (!nextDt || nextDt <= dt) break;
+                        dt = nextDt;
+                        guard++;
+                    }
+                }
+
+                (g.contributions || []).forEach(c => {
+                    if (!inRange(c.date)) return;
+                    if (recordedMovementLinks.has(`goal-contrib:${c.id}`)) return;
+                    raw.push({
+                        id: 'din-gl-c-' + (c.id || `${g.id}-${c.date}`),
+                        source: 'dinero',
+                        type: 'gasto',
+                        bucket: 'historial',
+                        icon: gIcon,
+                        title: `Aportación · ${stripUrlFromText(g.name || 'Objetivo')}${c.note ? ` (${stripUrlFromText(c.note)})` : ''}`,
+                        date: c.date,
+                        time: '',
+                        isFinancial: true,
+                        amount: -Math.abs(Number(c.amount) || 0),
+                        status: 'registrado',
+                        accountId: acc ? acc.id : (g.accountId || null),
+                        accountName: acc ? acc.name : '',
+                        accountIcon: acc ? acc.icon : '',
+                        originSection: 'mi-dinero',
+                        originId: g.id,
+                        entityKind: 'goal'
+                    });
                 });
             });
 
+            /* 3.5 Deudas y cuentas abiertas (debts: saldo neto pendiente + apuntes realizados) */
             (dinero.debts || []).forEach(d => {
-                if (!inRange(d.dueDate)) return;
-                const remaining = Math.max(0, (d.total || 0) - (d.returned || 0));
-                if (remaining <= 0) return;
-                const isReceive = d.kind === 'receive';
-                raw.push({
-                    id: 'din-db-' + d.id, source: 'dinero',
-                    type: isReceive ? 'ingreso' : 'gasto',
-                    title: (isReceive ? 'Cobrar · ' : 'Devolver · ') + (d.name || 'Deuda'),
-                    date: d.dueDate, time: '',
-                    isFinancial: true,
-                    amount: isReceive ? remaining : -remaining,
-                    status: 'previsto',
-                    originSection: 'mi-dinero', originId: d.id,
-                    entityKind: 'debt'
+                const acc = resolveAccountObj(d, accIndex);
+                const dIcon = resolveCategoryIcon(d, dinero) || '🤝';
+                let signedPending = 0;
+                if (typeof d.netBalance === 'number') {
+                    signedPending = round2(d.netBalance);
+                } else {
+                    const rem = Math.max(0, (Number(d.total) || 0) - (Number(d.returned) || 0));
+                    signedPending = d.kind === 'receive' ? rem : -rem;
+                }
+
+                if (inRange(d.dueDate) && Math.abs(signedPending) >= 0.005) {
+                    const isReceive = signedPending > 0;
+                    raw.push({
+                        id: 'din-db-' + d.id,
+                        source: 'dinero',
+                        type: isReceive ? 'ingreso' : 'gasto',
+                        bucket: 'pendientes',
+                        icon: dIcon,
+                        title: (isReceive ? 'Cobrar · ' : 'Devolver · ') + stripUrlFromText(d.name || 'Deuda'),
+                        date: d.dueDate,
+                        time: '',
+                        isFinancial: true,
+                        amount: signedPending,
+                        status: 'pendiente',
+                        accountId: acc ? acc.id : (d.accountId || null),
+                        accountName: acc ? acc.name : '',
+                        accountIcon: acc ? acc.icon : '',
+                        originSection: 'mi-dinero',
+                        originId: d.id,
+                        entityKind: 'debt'
+                    });
+                }
+
+                (d.entries || []).forEach(e => {
+                    if (!inRange(e.date)) return;
+                    if (e.movementId || recordedMovementLinks.has(`debt-entry:${e.id}`)) return;
+                    const amt = Math.abs(Number(e.amount) || 0);
+                    if (amt <= 0) return;
+                    const isFavor = e.entryType === 'favor';
+                    const eAcc = e.accountId ? resolveAccountObj(e, accIndex) : acc;
+                    raw.push({
+                        id: 'din-db-e-' + (e.id || `${d.id}-${e.date}`),
+                        source: 'dinero',
+                        type: isFavor ? 'gasto' : 'ingreso',
+                        bucket: 'historial',
+                        icon: dIcon,
+                        title: `${stripUrlFromText(d.name || 'Deuda')} · ${stripUrlFromText(e.concept || (isFavor ? 'Pago' : 'Cargo'))}`,
+                        date: e.date,
+                        time: '',
+                        isFinancial: true,
+                        amount: isFavor ? -amt : amt,
+                        status: 'registrado',
+                        accountId: eAcc ? eAcc.id : null,
+                        accountName: eAcc ? eAcc.name : '',
+                        accountIcon: eAcc ? eAcc.icon : '',
+                        originSection: 'mi-dinero',
+                        originId: d.id,
+                        entityKind: 'debt'
+                    });
                 });
             });
 
-            // Movimientos reales · evitar duplicar los ya representados por otros orígenes
+            /* 3.6 Wallets y Subwallets (pagos recurrentes o fechas base programadas; sin meter URLs en title) */
+            (dinero.wallets || []).forEach(w => {
+                const wName = stripUrlFromText(w.name || 'Wallet');
+                (w.subcategories || []).forEach(sub => {
+                    const subAcc = resolveSubWalletAccount(w, sub, accIndex);
+                    const subIcon = (sub.icon || sub.emoji || w.icon || w.emoji || '').trim();
+                    const subName = stripUrlFromText(sub.name || 'Subcategoría');
+                    const rp = sub.recurringPayment && Number(sub.recurringPayment.amount) > 0
+                        ? sub.recurringPayment
+                        : null;
+
+                    if (rp && rp.date) {
+                        const rpAmt = Math.abs(Number(rp.amount) || 0);
+                        const rpFreq = rp.frequency || 'monthly';
+                        let dt = rp.date;
+                        let guard = 0;
+                        while (dt && guard < 60) {
+                            const effDate = nextBusinessDay(dt);
+                            if (effDate > endISO) break;
+                            if (effDate >= startISO) {
+                                raw.push({
+                                    id: `din-wsub-${w.id}-${sub.id}-${guard}`,
+                                    source: 'dinero',
+                                    type: 'gasto',
+                                    bucket: 'pendientes',
+                                    icon: subIcon,
+                                    title: `${subName} (${wName})`,
+                                    date: effDate,
+                                    time: '',
+                                    isFinancial: true,
+                                    amount: -rpAmt,
+                                    status: 'previsto',
+                                    accountId: subAcc ? subAcc.id : null,
+                                    accountName: subAcc ? subAcc.name : '',
+                                    accountIcon: subAcc ? subAcc.icon : '',
+                                    originSection: 'mi-dinero',
+                                    originId: w.id,
+                                    walletId: w.id,
+                                    entityKind: 'wallet-sub'
+                                });
+                            }
+                            const nextDt = advancePeriodDate(dt, rpFreq);
+                            if (!nextDt || nextDt <= dt) break;
+                            dt = nextDt;
+                            guard++;
+                        }
+                    } else if (sub.baseDate && Number(sub.budgetAmount) > 0) {
+                        const effDate = nextBusinessDay(sub.baseDate);
+                        if (inRange(effDate)) {
+                            raw.push({
+                                id: `din-wsub-base-${w.id}-${sub.id}`,
+                                source: 'dinero',
+                                type: 'gasto',
+                                bucket: 'pendientes',
+                                icon: subIcon,
+                                title: `${subName} (${wName})`,
+                                date: effDate,
+                                time: '',
+                                isFinancial: true,
+                                amount: -Math.abs(Number(sub.budgetAmount) || 0),
+                                status: 'previsto',
+                                accountId: subAcc ? subAcc.id : null,
+                                accountName: subAcc ? subAcc.name : '',
+                                accountIcon: subAcc ? subAcc.icon : '',
+                                originSection: 'mi-dinero',
+                                originId: w.id,
+                                walletId: w.id,
+                                entityKind: 'wallet-sub'
+                            });
+                        }
+                    }
+                });
+            });
+
+            /* 3.7 Movimientos bancarios realizados (dinero.movements → Historial) */
             (dinero.movements || []).forEach(m => {
                 if (!inRange(m.date)) return;
+                if (m.internal === true || (m.link && m.link.noBankImpact === true)) return;
                 if (m.type === 'transfer-in' || m.type === 'transfer-out') return;
                 if (m.link && (
                     m.link.kind === 'expense' ||
@@ -313,74 +1056,149 @@ const CalendarApp = (function () {
                 )) return;
                 const amt = Number(m.amount) || 0;
                 if (amt === 0) return;
+                const acc = resolveAccountObj(m, accIndex);
+                let mvIcon = resolveCategoryIcon(m, dinero);
+                if (!mvIcon && m.link && m.link.walletId && Array.isArray(dinero.wallets)) {
+                    const w = dinero.wallets.find(x => x.id === m.link.walletId);
+                    if (w) {
+                        const sub = m.link.subId && Array.isArray(w.subcategories)
+                            ? w.subcategories.find(s => s.id === m.link.subId)
+                            : null;
+                        mvIcon = (sub && (sub.icon || sub.emoji)) || w.icon || w.emoji || '';
+                    }
+                }
                 raw.push({
-                    id: 'din-mv-' + m.id, source: 'dinero',
+                    id: 'din-mv-' + m.id,
+                    source: 'dinero',
                     type: amt >= 0 ? 'ingreso' : 'gasto',
-                    title: m.concept || 'Movimiento', date: m.date, time: '',
-                    isFinancial: true, amount: amt,
+                    bucket: 'historial',
+                    icon: mvIcon,
+                    title: stripUrlFromText(m.concept || 'Movimiento'),
+                    date: m.date,
+                    time: '',
+                    isFinancial: true,
+                    amount: amt,
                     status: 'registrado',
-                    originSection: 'mi-dinero', originId: m.id,
+                    accountId: acc ? acc.id : (m.accountId || null),
+                    accountName: acc ? acc.name : '',
+                    accountIcon: acc ? acc.icon : '',
+                    originSection: 'mi-dinero',
+                    originId: m.id,
                     entityKind: 'movement'
                 });
             });
         }
 
-        /* -- 4 · Ingresos (nóminas, extras, bonus) -- */
-        raw.push(...getIncomeEvents(startISO, endISO));
+        /* -- 4 · Ingresos personales (nóminas, pagas extra, bonus) -- */
+        raw.push(...getIncomeEvents(startISO, endISO, accIndex));
 
         /* -- 5 · Viajes -- */
         (App.data.trips || []).forEach(t => {
             if (t.status === 'cancelado') return;
-            if (t.startDate && t.startDate >= startISO && t.startDate <= endISO) {
+            const today = todayISO();
+            if (inRange(t.startDate)) {
                 raw.push({
-                    id: 'trip-start-' + t.id, source: 'viajes', type: 'viaje',
-                    title: 'Salida · ' + t.name, date: t.startDate, time: '',
-                    isFinancial: false, amount: null,
-                    originSection: 'viajes', originId: t.id, tripId: t.id
+                    id: 'trip-start-' + t.id,
+                    source: 'viajes',
+                    type: 'viaje',
+                    bucket: t.startDate < today ? 'historial' : 'pendientes',
+                    icon: '✈️',
+                    title: 'Salida · ' + stripUrlFromText(t.name),
+                    date: t.startDate,
+                    time: '',
+                    isFinancial: false,
+                    amount: null,
+                    originSection: 'viajes',
+                    originId: t.id,
+                    tripId: t.id
                 });
             }
-            if (t.endDate && t.endDate >= startISO && t.endDate <= endISO) {
+            if (inRange(t.endDate)) {
                 raw.push({
-                    id: 'trip-end-' + t.id, source: 'viajes', type: 'viaje',
-                    title: 'Regreso · ' + t.name, date: t.endDate, time: '',
-                    isFinancial: false, amount: null,
-                    originSection: 'viajes', originId: t.id, tripId: t.id
+                    id: 'trip-end-' + t.id,
+                    source: 'viajes',
+                    type: 'viaje',
+                    bucket: t.endDate < today ? 'historial' : 'pendientes',
+                    icon: '🏠',
+                    title: 'Regreso · ' + stripUrlFromText(t.name),
+                    date: t.endDate,
+                    time: '',
+                    isFinancial: false,
+                    amount: null,
+                    originSection: 'viajes',
+                    originId: t.id,
+                    tripId: t.id
                 });
             }
         });
 
         (App.data.tripActivities || []).forEach(a => {
-            if (!a.date || a.date < startISO || a.date > endISO) return;
+            if (!inRange(a.date)) return;
+            const today = todayISO();
+            const isPaid = a.status === 'pagado' || a.paid === true || a.date < today;
             raw.push({
-                id: 'act-' + a.id, source: 'viajes', type: 'actividad',
-                title: a.title, date: a.date, time: a.time || '',
+                id: 'act-' + a.id,
+                source: 'viajes',
+                type: 'actividad',
+                bucket: isPaid ? 'historial' : 'pendientes',
+                icon: resolveCategoryIcon(a, dinero) || '🧭',
+                title: stripUrlFromText(a.title),
+                date: a.date,
+                time: a.time || '',
                 isFinancial: (a.estimatedCost || 0) > 0,
                 amount: a.estimatedCost ? -Math.abs(a.estimatedCost) : null,
-                originSection: 'viajes', originId: a.id, tripId: a.tripId
+                status: isPaid ? 'registrado' : 'previsto',
+                originSection: 'viajes',
+                originId: a.id,
+                tripId: a.tripId
             });
         });
 
         (App.data.tripReservations || []).forEach(r => {
-            if (r.status === 'pagado' || r.status === 'cancelado') return;
+            if (r.status === 'cancelado') return;
+            const isPaid = r.status === 'pagado';
             (r.paymentDates || []).forEach(pd => {
-                if (pd < startISO || pd > endISO) return;
+                if (!inRange(pd)) return;
                 raw.push({
-                    id: 'res-pay-' + r.id + '-' + pd, source: 'viajes', type: 'pago',
-                    title: 'Pago · ' + r.concept, date: pd, time: '',
-                    isFinancial: true, amount: -Math.abs(Number(r.pendingAmount) || 0),
-                    originSection: 'viajes', originId: r.id, tripId: r.tripId
+                    id: 'res-pay-' + r.id + '-' + pd,
+                    source: 'viajes',
+                    type: 'pago',
+                    bucket: isPaid ? 'historial' : 'pendientes',
+                    icon: resolveCategoryIcon(r, dinero) || '🧳',
+                    title: 'Pago · ' + stripUrlFromText(r.concept),
+                    date: pd,
+                    time: '',
+                    isFinancial: true,
+                    amount: -Math.abs(Number(r.pendingAmount || r.amount) || 0),
+                    status: isPaid ? 'registrado' : 'previsto',
+                    originSection: 'viajes',
+                    originId: r.id,
+                    tripId: r.tripId
                 });
             });
         });
 
-        /* -- 6 · Transferencias -- */
+        /* -- 6 · Transferencias programadas / realizadas -- */
         (App.data.transfers || []).forEach(tr => {
-            if (!tr.date || tr.date < startISO || tr.date > endISO || tr.status === 'cancelado') return;
+            if (!inRange(tr.date) || tr.status === 'cancelado') return;
+            const isDone = tr.status === 'realizado' || tr.status === 'completado' || tr.status === 'registrado';
             raw.push({
-                id: 'tr-' + tr.id, source: 'cuentas', type: 'transferencia',
-                title: tr.concept, date: tr.date, time: '',
-                isFinancial: false, amount: null,
-                originSection: 'cuentas', originId: tr.id
+                id: 'tr-' + tr.id,
+                source: 'cuentas',
+                type: 'transferencia',
+                bucket: isDone ? 'historial' : 'pendientes',
+                icon: '🔄',
+                title: stripUrlFromText(tr.concept),
+                date: tr.date,
+                time: '',
+                isFinancial: false,
+                amount: null,
+                transferAmount: Number(tr.amount) || 0,
+                fromAccountId: tr.fromAccountId || null,
+                toAccountId: tr.toAccountId || null,
+                status: isDone ? 'registrado' : 'previsto',
+                originSection: 'cuentas',
+                originId: tr.id
             });
         });
 
@@ -389,50 +1207,135 @@ const CalendarApp = (function () {
         );
     }
 
-    const getEventsForDay = iso => getAllEvents(iso, iso);
+    /**
+     * Devuelve los eventos filtrados según el modo activo ('pendientes' o 'historial').
+     */
+    function getFilteredEvents(startISO, endISO, modeOverride) {
+        const mode = modeOverride || state.currentMode || 'pendientes';
+        return getAllEvents(startISO, endISO).filter(ev => ev.bucket === mode);
+    }
+
+    const getEventsForDay = (iso, modeOverride) => getFilteredEvents(iso, iso, modeOverride);
+
     const groupByDate = list => {
         const out = {};
         list.forEach(ev => (out[ev.date] = out[ev.date] || []).push(ev));
         return out;
     };
 
-    /* =========================== CÁLCULOS =========================== */
+    /* =========================== CÁLCULOS: DINERO REAL VS. DISPONIBLE (SOLO CON FECHA) =========================== */
     const sumIncome  = evs => evs.filter(e => e.isFinancial && e.amount > 0).reduce((s, e) => s + e.amount, 0);
     const sumExpense = evs => Math.abs(evs.filter(e => e.isFinancial && e.amount < 0).reduce((s, e) => s + e.amount, 0));
     const sumNet     = evs => evs.filter(e => e.isFinancial && typeof e.amount === 'number').reduce((s, e) => s + e.amount, 0);
 
     const currentBalance = () => {
-        const accounts = (window.App && typeof App.getAccounts === 'function')
-            ? App.getAccounts()
-            : (App.data && App.data.accounts) || [];
-        return accounts.reduce((s, a) => s + Number(a.balance || 0), 0);
+        return round2(getAccountsList().reduce((s, a) => s + Number(a.balance || 0), 0));
     };
 
     /**
-     * Balance proyectado al cierre de targetISO.
-     *  · Hoy → balance actual
-     *  · Futuro → balance + neto(mañana → target)
-     *  · Pasado → balance − neto(target+1 → ayer)
+     * Calcula para la fecha seleccionada `targetISO`:
+     *   · Dinero real: saldo real actual en cuentas/tarjetas.
+     *   · Dinero disponible: dinero real aplicando únicamente los ingresos y gastos que tienen fecha.
+     * Tanto en total como desglosado por cada tarjeta/cuenta.
      */
-    function getProjectedBalance(targetISO) {
+    function getAvailableByAccountForDate(targetISO) {
         const today = todayISO();
-        const base = currentBalance();
-        if (targetISO === today) return base;
+        const accIndex = buildAccountIndex();
+        const accounts = accIndex.list;
+        const balances = new Map();
+        const initialBalances = new Map();
 
-        if (targetISO > today) {
-            const tomorrow = toISO(addDays(new Date(), 1));
-            if (targetISO < tomorrow) return base;
-            return base + sumNet(getAllEvents(tomorrow, targetISO));
+        accounts.forEach(a => {
+            const b = round2(Number(a.balance || 0));
+            balances.set(a.id, b);
+            initialBalances.set(a.id, b);
+        });
+
+        let unassignedDelta = 0;
+
+        if (targetISO >= today) {
+            const pendingEvs = getFilteredEvents(today, targetISO, 'pendientes');
+            pendingEvs.forEach(ev => {
+                if (!ev.date) return;
+                if (ev.type === 'transferencia' && ev.transferAmount > 0) {
+                    if (ev.fromAccountId && balances.has(ev.fromAccountId)) {
+                        balances.set(ev.fromAccountId, round2(balances.get(ev.fromAccountId) - ev.transferAmount));
+                    }
+                    if (ev.toAccountId && balances.has(ev.toAccountId)) {
+                        balances.set(ev.toAccountId, round2(balances.get(ev.toAccountId) + ev.transferAmount));
+                    }
+                    return;
+                }
+                if (!ev.isFinancial || typeof ev.amount !== 'number' || ev.amount === 0) return;
+                const accObj = resolveAccountObj(ev, accIndex);
+                if (accObj && balances.has(accObj.id)) {
+                    balances.set(accObj.id, round2(balances.get(accObj.id) + ev.amount));
+                } else {
+                    unassignedDelta = round2(unassignedDelta + ev.amount);
+                }
+            });
+        } else {
+            const afterTarget = toISO(addDays(fromISO(targetISO), 1));
+            const historyEvs = getFilteredEvents(afterTarget, today, 'historial');
+            historyEvs.forEach(ev => {
+                if (!ev.date) return;
+                if (!ev.isFinancial || typeof ev.amount !== 'number' || ev.amount === 0) return;
+                const accObj = resolveAccountObj(ev, accIndex);
+                if (accObj && balances.has(accObj.id)) {
+                    balances.set(accObj.id, round2(balances.get(accObj.id) - ev.amount));
+                } else {
+                    unassignedDelta = round2(unassignedDelta - ev.amount);
+                }
+            });
         }
 
-        const yesterday = toISO(addDays(new Date(), -1));
-        if (targetISO >= yesterday) return base;
-        const afterTarget = toISO(addDays(fromISO(targetISO), 1));
-        return base - sumNet(getAllEvents(afterTarget, yesterday));
+        const perAccount = accounts.map(a => {
+            const real = round2(initialBalances.get(a.id) || 0);
+            const available = round2(balances.get(a.id) || 0);
+            return {
+                id: a.id,
+                name: a.name,
+                icon: a.icon || '💳',
+                type: a.type || 'corriente',
+                real,
+                available,
+                delta: round2(available - real)
+            };
+        });
+
+        const realTotal = round2(perAccount.reduce((s, a) => s + a.real, 0));
+        const accountsAvailableTotal = round2(perAccount.reduce((s, a) => s + a.available, 0));
+        const availableTotal = round2(accountsAvailableTotal + unassignedDelta);
+        const deltaTotal = round2(availableTotal - realTotal);
+
+        return {
+            total: availableTotal,
+            realTotal,
+            availableTotal,
+            deltaTotal,
+            accounts: perAccount,
+            unassignedDelta
+        };
+    }
+
+    /**
+     * Balance disponible proyectado al cierre de targetISO (compatibilidad pública).
+     */
+    function getProjectedBalance(targetISO) {
+        return getAvailableByAccountForDate(targetISO).availableTotal;
     }
 
     /* =========================== RENDER PRINCIPAL =========================== */
     function render(container) {
+        if (window.App && typeof App.injectStylesheet === 'function') {
+            App.injectStylesheet('calendario-v5-styles', moduleCSS());
+        } else if (!document.getElementById('calendario-v5-styles')) {
+            const styleEl = document.createElement('style');
+            styleEl.id = 'calendario-v5-styles';
+            styleEl.textContent = moduleCSS();
+            document.head.appendChild(styleEl);
+        }
+
         if (container) containerEl = container;
         if (!containerEl) return;
         if (!state.selectedDate) state.selectedDate = todayISO();
@@ -452,6 +1355,7 @@ const CalendarApp = (function () {
 
     function renderToolbar() {
         const isAgenda = state.currentView === 'agenda';
+        const isHistorial = state.currentMode === 'historial';
         const viewBtn = (v, label) =>
             `<button class="cal-view-btn ${state.currentView === v ? 'active' : ''}" data-action="switch-view" data-view="${v}">${label}</button>`;
 
@@ -459,13 +1363,21 @@ const CalendarApp = (function () {
             <div class="cal-toolbar cal-toolbar-single">
                 <div class="cal-toolbar-left">
                     ${isAgenda
-                        ? `<div class="cal-date-title">Próximos 30 días</div>`
+                        ? `<div class="cal-date-title">${isHistorial ? 'Últimos 30 días' : 'Próximos 30 días'}</div>`
                         : `<button class="cal-nav-btn" data-action="nav-prev" aria-label="Anterior">‹</button>
                            <div class="cal-date-title">${fmtMonthYear(state.currentDate)}</div>
                            <button class="cal-nav-btn" data-action="nav-next" aria-label="Siguiente">›</button>
                            <button class="cal-today-btn" data-action="nav-today">Hoy</button>`}
                 </div>
-                <div class="cal-toolbar-right">
+                <div class="cal-toolbar-right cal-toolbar-controls">
+                    <div class="cal-mode-switch" role="group" aria-label="Filtro de movimientos">
+                        <button type="button" class="cal-mode-btn mode-pendientes ${state.currentMode === 'pendientes' ? 'active' : ''}" data-action="switch-mode" data-mode="pendientes">
+                            <i class="fas fa-clock"></i> Importes pendientes
+                        </button>
+                        <button type="button" class="cal-mode-btn mode-historial ${state.currentMode === 'historial' ? 'active' : ''}" data-action="switch-mode" data-mode="historial">
+                            <i class="fas fa-receipt"></i> Historial de movimientos
+                        </button>
+                    </div>
                     <div class="cal-view-switch">
                         ${viewBtn('mes', 'Mes')}${viewBtn('semana', 'Semana')}${viewBtn('agenda', 'Agenda')}
                     </div>
@@ -482,7 +1394,7 @@ const CalendarApp = (function () {
         }
     }
 
-    /* --- Mes --- */
+    /* --- Vista Mes --- */
     function renderMonthView() {
         const d = state.currentDate;
         const first = startOfMonth(d);
@@ -492,7 +1404,7 @@ const CalendarApp = (function () {
         const weeksNeeded = Math.ceil((startOffset + last.getDate()) / 7);
         const gridEnd = addDays(gridStart, weeksNeeded * 7 - 1);
 
-        const events = getAllEvents(toISO(gridStart), toISO(gridEnd));
+        const events = getFilteredEvents(toISO(gridStart), toISO(gridEnd));
         const byDay = groupByDate(events);
         const today = todayISO();
 
@@ -514,7 +1426,9 @@ const CalendarApp = (function () {
             dayEvents.slice(0, MAX).forEach(ev => {
                 const sign = ev.amount > 0 ? '+' : '';
                 const amtTxt = ev.amount != null ? sign + fmtAmountShort(ev.amount) : '';
-                html += `<div class="cal-event-chip type-${ev.type}" data-event-id="${ev.id}" title="${esc(ev.title)}${amtTxt ? ' · ' + amtTxt : ''}">
+                const iconHtml = ev.icon ? `<span class="cal-chip-icon">${renderIcon(ev.icon, 12, '')}</span>` : '';
+                html += `<div class="cal-event-chip type-${ev.type}" data-event-id="${ev.id}" data-event-bucket="${ev.bucket}" title="${esc(ev.title)}${amtTxt ? ' · ' + amtTxt : ''}">
+                    ${iconHtml}
                     ${amtTxt ? `<span class="cal-chip-amt">${amtTxt}</span>` : ''}
                     <span class="cal-chip-title">${esc(ev.title)}</span>
                 </div>`;
@@ -529,11 +1443,11 @@ const CalendarApp = (function () {
         return html;
     }
 
-    /* --- Semana --- */
+    /* --- Vista Semana --- */
     function renderWeekView() {
         const start = startOfWeek(state.currentDate);
         const end = addDays(start, 6);
-        const events = getAllEvents(toISO(start), toISO(end));
+        const events = getFilteredEvents(toISO(start), toISO(end));
         const byDay = groupByDate(events);
         const today = todayISO();
 
@@ -551,11 +1465,13 @@ const CalendarApp = (function () {
                     ${dayEvents.map(ev => {
                         const sign = ev.amount > 0 ? '+' : '';
                         const amtTxt = ev.amount != null ? sign + fmtAmountShort(ev.amount) : '';
-                        return `<div class="cal-event-chip type-${ev.type}" data-event-id="${ev.id}">
+                        const iconHtml = ev.icon ? `<span class="cal-chip-icon">${renderIcon(ev.icon, 12, '')}</span>` : '';
+                        return `<div class="cal-event-chip type-${ev.type}" data-event-id="${ev.id}" data-event-bucket="${ev.bucket}">
+                            ${iconHtml}
                             ${amtTxt ? `<span class="cal-chip-amt">${amtTxt}</span>` : ''}
                             <span class="cal-chip-title">${esc(ev.title)}</span>
                         </div>`;
-                    }).join('') || '<div class="cal-sidebar-empty" style="padding:8px 0;font-size:11px;">Sin eventos</div>'}
+                    }).join('') || `<div class="cal-sidebar-empty" style="padding:8px 0;font-size:11px;">${state.currentMode === 'historial' ? 'Sin realizados' : 'Sin pendientes'}</div>`}
                 </div>
             </div>`;
         }
@@ -563,31 +1479,34 @@ const CalendarApp = (function () {
         return html;
     }
 
-    /* --- Agenda: fija 30 días desde hoy --- */
+    /* --- Vista Agenda: próximos 30 días en Pendientes / últimos 30 días en Historial --- */
     function renderAgendaView() {
         const today = new Date();
-        const start = toISO(today);
-        const end = toISO(addDays(today, 30));
-        const events = getAllEvents(start, end);
+        const isHistorial = state.currentMode === 'historial';
+        const start = isHistorial ? toISO(addDays(today, -30)) : toISO(today);
+        const end = isHistorial ? toISO(today) : toISO(addDays(today, 30));
+        const events = getFilteredEvents(start, end);
         const todayIso = toISO(today);
 
         if (!events.length) {
             return `<div class="cal-agenda-view">
-                <div class="cal-sidebar-empty">No hay movimientos programados en los próximos 30 días.</div>
+                <div class="cal-sidebar-empty">${isHistorial
+                    ? 'No hay movimientos realizados en los últimos 30 días.'
+                    : 'No hay importes pendientes en los próximos 30 días.'}</div>
             </div>`;
         }
 
         const byDay = groupByDate(events);
-        const sortedDays = Object.keys(byDay).sort();
+        const sortedDays = Object.keys(byDay).sort((a, b) => isHistorial ? b.localeCompare(a) : a.localeCompare(b));
 
         return `<div class="cal-agenda-view">${sortedDays.map(day => {
-            const balance = getProjectedBalance(day);
+            const availInfo = getAvailableByAccountForDate(day);
             const isToday = day === todayIso;
             return `
                 <div class="cal-agenda-group ${isToday ? 'today' : ''}">
                     <div class="cal-agenda-header">
                         <span>${fmtDayLong(day)}${isToday ? '<span class="cal-today-pill">HOY</span>' : ''}</span>
-                        <span>${byDay[day].length} evento${byDay[day].length === 1 ? '' : 's'} · Saldo: ${fmtAmount(balance)}</span>
+                        <span>${byDay[day].length} ${isHistorial ? 'realizado' : 'pendiente'}${byDay[day].length === 1 ? '' : 's'} · Disp: ${fmtAmount(availInfo.availableTotal)} · Real: ${fmtAmount(availInfo.realTotal)}</span>
                     </div>
                     ${renderEventList(byDay[day])}
                 </div>
@@ -597,7 +1516,11 @@ const CalendarApp = (function () {
 
     /* --- Lista de eventos reutilizable --- */
     function renderEventList(events) {
-        if (!events.length) return '<div class="cal-sidebar-empty">Sin movimientos este día.</div>';
+        const emptyTxt = state.currentMode === 'historial'
+            ? 'Sin movimientos realizados este día.'
+            : 'Sin gastos ni ingresos pendientes este día.';
+        if (!events.length) return `<div class="cal-sidebar-empty">${emptyTxt}</div>`;
+
         return events.map(ev => {
             const isPos = ev.amount > 0;
             const iconBg = ev.isFinancial
@@ -606,17 +1529,21 @@ const CalendarApp = (function () {
             const iconClr = ev.isFinancial
                 ? (isPos ? 'var(--success)' : 'var(--danger)')
                 : 'var(--primary)';
-            const icon = ev.amount != null ? (isPos ? 'fa-arrow-down' : 'fa-arrow-up') : 'fa-circle';
+            const faIcon = ev.amount != null ? (isPos ? 'fa-arrow-down' : 'fa-arrow-up') : 'fa-circle';
+            const mainIconHtml = ev.icon
+                ? renderIcon(ev.icon, 18, '')
+                : `<i class="fas ${faIcon}"></i>`;
 
             return `
-                <div class="cal-sidebar-item" data-event-id="${ev.id}">
+                <div class="cal-sidebar-item" data-event-id="${ev.id}" data-event-bucket="${ev.bucket}">
                     <div class="cal-sidebar-item-icon" style="background:${iconBg};color:${iconClr}">
-                        <i class="fas ${icon}"></i>
+                        ${mainIconHtml}
                     </div>
                     <div class="cal-sidebar-item-info">
                         <div class="cal-sidebar-item-title">${esc(ev.title)}</div>
                         <div class="cal-sidebar-item-meta">
                             ${ev.time ? `<span>⏰ ${esc(ev.time)}</span>` : ''}
+                            ${ev.accountName ? `<span class="cal-acc-tag">${renderIcon(ev.accountIcon, 12, '💳')} ${esc(ev.accountName)}</span>` : ''}
                             <span>${ev.source}</span>
                             ${ev.status ? `<span>${ev.status}</span>` : ''}
                         </div>
@@ -628,35 +1555,100 @@ const CalendarApp = (function () {
         }).join('');
     }
 
-    /* --- Sidebar --- */
+    /* --- Sidebar derecho: Dinero disponible (solo ingresos/gastos con fecha) + Dinero real + tarjetas --- */
     function renderSidebarContent() {
         const iso = state.selectedDate || todayISO();
+        const isHistorial = state.currentMode === 'historial';
         const events = getEventsForDay(iso);
         const income = sumIncome(events);
         const expense = sumExpense(events);
-        const balance = getProjectedBalance(iso);
+        const availData = getAvailableByAccountForDate(iso);
         const isToday = iso === todayISO();
+
+        const cardsRowsHtml = availData.accounts.length
+            ? availData.accounts.map(acc => {
+                const deltaBadge = Math.abs(acc.delta) >= 0.005
+                    ? `<span class="cal-card-delta ${acc.delta > 0 ? 'pos' : 'neg'}" title="Variación por movimientos con fecha">${acc.delta > 0 ? '+' : '−'}${fmtAmountShort(acc.delta)}</span>`
+                    : '';
+                return `
+                    <div class="cal-card-row">
+                        <div class="cal-card-left">
+                            <span class="cal-card-icon">${renderIcon(acc.icon, 14)}</span>
+                            <span class="cal-card-name" title="${esc(acc.name)}">${esc(acc.name)}</span>
+                        </div>
+                        <div class="cal-card-right">
+                            ${deltaBadge}
+                            <div class="cal-card-amounts">
+                                <span class="cal-card-bal ${acc.available < 0 ? 'neg' : ''}" title="Dinero disponible (solo con fecha)">${fmtAmount(acc.available)}</span>
+                                <span class="cal-card-sub" title="Dinero real actual en cuenta">Real: ${fmtAmount(acc.real)}</span>
+                            </div>
+                        </div>
+                    </div>`;
+            }).join('')
+            : `<div style="font-size:11.5px;color:var(--text-muted);text-align:center;padding:4px 0;">Sin tarjetas o cuentas configuradas</div>`;
+
+        const unassignedRowHtml = Math.abs(availData.unassignedDelta) >= 0.005
+            ? `<div class="cal-card-row">
+                    <div class="cal-card-left">
+                        <span class="cal-card-icon">📌</span>
+                        <span class="cal-card-name">Sin tarjeta asignada</span>
+                    </div>
+                    <div class="cal-card-right">
+                        <div class="cal-card-amounts">
+                            <span class="cal-card-bal ${availData.unassignedDelta < 0 ? 'neg' : ''}">${availData.unassignedDelta > 0 ? '+' : ''}${fmtAmount(availData.unassignedDelta)}</span>
+                            <span class="cal-card-sub">Movimientos con fecha</span>
+                        </div>
+                    </div>
+               </div>`
+            : '';
+
+        const modeCountLabel = isHistorial
+            ? `${events.length} realizado${events.length === 1 ? '' : 's'}`
+            : `${events.length} pendiente${events.length === 1 ? '' : 's'}`;
+
+        const deltaCls = availData.deltaTotal > 0 ? 'pos' : (availData.deltaTotal < 0 ? 'neg' : 'muted');
 
         return `
             <div class="cal-sidebar-header ${isToday ? 'is-today' : ''}">
                 <div class="cal-sidebar-date">${fmtDayLong(iso)}</div>
-                <div class="cal-sidebar-sub">${events.length} movimiento${events.length === 1 ? '' : 's'}${isToday ? ' · <span class="cal-today-pill sm">HOY</span>' : ''}</div>
+                <div class="cal-sidebar-sub">${modeCountLabel}${isToday ? ' · <span class="cal-today-pill sm">HOY</span>' : ''}</div>
             </div>
             <div class="cal-sidebar-kpis">
                 <div class="cal-sidebar-kpi income">
-                    <div class="cal-sidebar-kpi-label">Ingresos</div>
+                    <div class="cal-sidebar-kpi-label">${isHistorial ? 'Ingresos real.' : 'Ingresos pend.'}</div>
                     <div class="cal-sidebar-kpi-value">${fmtAmount(income)}</div>
                 </div>
                 <div class="cal-sidebar-kpi expense">
-                    <div class="cal-sidebar-kpi-label">Gastos</div>
+                    <div class="cal-sidebar-kpi-label">${isHistorial ? 'Gastos real.' : 'Gastos pend.'}</div>
                     <div class="cal-sidebar-kpi-value">${fmtAmount(expense)}</div>
                 </div>
             </div>
             <div class="cal-sidebar-balance">
                 <div class="cal-sidebar-balance-box">
-                    <div class="cal-sidebar-balance-label">Saldo proyectado al cierre</div>
-                    <div class="cal-sidebar-balance-value">${fmtAmount(balance)}</div>
+                    <div class="cal-sidebar-balance-label">Dinero disponible</div>
+                    <div class="cal-sidebar-balance-value" style="${availData.availableTotal < 0 ? 'color:var(--danger);' : ''}">${fmtAmount(availData.availableTotal)}</div>
+                    <div class="cal-bal-sub">Solo ingresos y gastos con fecha</div>
+                    <div class="cal-bal-breakdown">
+                        <div class="cal-bal-pill" title="Saldo real actual en tus cuentas y tarjetas">
+                            <div class="cal-bal-pill-lbl">Dinero real</div>
+                            <div class="cal-bal-pill-sub">Saldo en cuentas</div>
+                            <div class="cal-bal-pill-val ${availData.realTotal < 0 ? 'neg' : ''}">${fmtAmount(availData.realTotal)}</div>
+                        </div>
+                        <div class="cal-bal-pill" title="Diferencia acumulada por ingresos y gastos con fecha">
+                            <div class="cal-bal-pill-lbl">Mov. con fecha</div>
+                            <div class="cal-bal-pill-sub">Impacto neto</div>
+                            <div class="cal-bal-pill-val ${deltaCls}">${availData.deltaTotal > 0 ? '+' : ''}${fmtAmount(availData.deltaTotal)}</div>
+                        </div>
+                    </div>
+                    <div class="cal-cards-list">
+                        ${cardsRowsHtml}
+                        ${unassignedRowHtml}
+                    </div>
                 </div>
+            </div>
+            <div class="cal-sidebar-section-title">
+                <span>${isHistorial ? 'Movimientos realizados' : 'Desglose pendiente'}</span>
+                <span>${events.length}</span>
             </div>
             <div class="cal-sidebar-list">
                 ${renderEventList(events)}
@@ -708,32 +1700,53 @@ const CalendarApp = (function () {
         if (!containerEl || !containerEl.isConnected) return;
         const src = e && e.detail && e.detail.source;
         if (src === 'calendario') return;
-        // Re-render si algún módulo del que dependemos cambia
         try { render(containerEl); } catch (err) { /* noop */ }
     }
 
     function onClick(e) {
-        // 1. Chip de evento
+        // 1. Chip o fila de evento
         const chip = e.target.closest('[data-event-id]');
-        if (chip) { e.stopPropagation(); openEventDetail(chip.dataset.eventId); return; }
+        if (chip) {
+            e.stopPropagation();
+            openEventDetail(chip.dataset.eventId, chip.dataset.eventBucket);
+            return;
+        }
         // 2. Acción explícita
         const actionEl = e.target.closest('[data-action]');
-        if (actionEl) { handleAction(actionEl.dataset.action, actionEl); return; }
+        if (actionEl) {
+            handleAction(actionEl.dataset.action, actionEl);
+            return;
+        }
         // 3. Clic en día
         const dayCell = e.target.closest('[data-date]');
-        if (dayCell) { selectDay(dayCell.dataset.date); return; }
+        if (dayCell) {
+            selectDay(dayCell.dataset.date);
+            return;
+        }
         // 4. Clic fuera del modal
-        if (e.target.classList.contains('cal-modal-overlay')) e.target.classList.remove('active');
+        if (e.target.classList.contains('cal-modal-overlay')) {
+            e.target.classList.remove('active');
+        }
     }
 
     function handleAction(action, el) {
         switch (action) {
-            case 'nav-prev': navigate(-1); break;
-            case 'nav-next': navigate(+1); break;
+            case 'nav-prev':
+                navigate(-1);
+                break;
+            case 'nav-next':
+                navigate(+1);
+                break;
             case 'nav-today':
                 state.currentDate = new Date();
                 state.selectedDate = todayISO();
                 render(containerEl);
+                break;
+            case 'switch-mode':
+                if (el.dataset.mode && el.dataset.mode !== state.currentMode) {
+                    state.currentMode = el.dataset.mode;
+                    render(containerEl);
+                }
                 break;
             case 'switch-view':
                 state.currentView = el.dataset.view;
@@ -783,7 +1796,6 @@ const CalendarApp = (function () {
 
     /** Ingresos · abrir modal de importe y confirmar cobro */
     function confirmIncome(originId, pid) {
-        // salary-${pid}-${mk}
         const salaryMatch = String(originId).match(/^salary-(.+)-(\d{4}-\d{2})$/);
         if (salaryMatch) {
             const [, personId, mk] = salaryMatch;
@@ -801,7 +1813,6 @@ const CalendarApp = (function () {
             });
             return;
         }
-        // extra-${pid}-${mk}-${itemId}
         const extraMatch = String(originId).match(/^extra-(.+)-(\d{4}-\d{2})-(.+)$/);
         if (extraMatch) {
             const [, personId, mk, itemId] = extraMatch;
@@ -822,35 +1833,28 @@ const CalendarApp = (function () {
             });
             return;
         }
-        // Bonus · no se puede confirmar desde aquí
         if (window.App) App.showToast('Los bonus se confirman desde Ingresos personales', 'info');
     }
 
     /** Presupuesto · marcar como pagado delegando en el módulo */
     function markExpensePaid(expenseId) {
         if (!expenseId) return;
-        if (window.App && typeof App.goTo === 'function') {
-            // Invocación sin navegar: llamamos directamente al bridge
-            const mod = (App.data && App.data) ? true : true;
-            try {
-                // Presupuesto expone setExpenseStatus en su API pública
-                const pcApi = window.BudgetApp;
-                if (pcApi && typeof pcApi.setExpenseStatus === 'function') {
-                    pcApi.setExpenseStatus(expenseId, 'registrado');
-                } else {
-                    // Fallback: mutation directa
-                    const exp = (App.data.expenses || []).find(e => e.id === expenseId);
-                    if (exp) {
-                        exp.status = 'registrado';
-                        App.saveData();
-                        App.notifyModuleChange && App.notifyModuleChange('presupuesto-comun', { reason: 'expense-status', expenseId });
-                    }
+        try {
+            const pcApi = window.BudgetApp;
+            if (pcApi && typeof pcApi.setExpenseStatus === 'function') {
+                pcApi.setExpenseStatus(expenseId, 'registrado');
+            } else {
+                const exp = (App.data.expenses || []).find(e => e.id === expenseId);
+                if (exp) {
+                    exp.status = 'registrado';
+                    App.saveData();
+                    App.notifyModuleChange && App.notifyModuleChange('presupuesto-comun', { reason: 'expense-status', expenseId });
                 }
-                closeDetailModal();
-                render(containerEl);
-                App.showToast && App.showToast('Gasto marcado como registrado', 'success');
-            } catch (err) { /* noop */ }
-        }
+            }
+            closeDetailModal();
+            render(containerEl);
+            App.showToast && App.showToast('Gasto marcado como registrado', 'success');
+        } catch (err) { /* noop */ }
     }
 
     function goToOrigin(section, originId, tripId) {
@@ -881,6 +1885,7 @@ const CalendarApp = (function () {
         if (typeof App.notifyModuleChange === 'function') {
             App.notifyModuleChange('calendario', { reason: 'expense-status' });
         }
+        closeDetailModal();
         render(containerEl);
         if (App.showToast) App.showToast(`Estado actualizado: ${exp.status}`, 'success');
     }
@@ -912,12 +1917,17 @@ const CalendarApp = (function () {
         setTimeout(() => { input.focus(); input.select(); }, 50);
     }
 
-    function findEventById(id) {
-        return getAllEvents('2000-01-01', '2100-12-31').find(e => e.id === id) || null;
+    function findEventById(id, bucket) {
+        const all = getAllEvents('2000-01-01', '2100-12-31');
+        if (bucket) {
+            const exact = all.find(e => e.id === id && e.bucket === bucket);
+            if (exact) return exact;
+        }
+        return all.find(e => e.id === id) || null;
     }
 
-    function openEventDetail(eventId) {
-        const ev = findEventById(eventId);
+    function openEventDetail(eventId, bucket) {
+        const ev = findEventById(eventId, bucket);
         if (!ev) return;
 
         const modal = document.getElementById('calDetailModal');
@@ -925,7 +1935,7 @@ const CalendarApp = (function () {
         const body = document.getElementById('calDetailBody');
         const footer = document.getElementById('calDetailFooter');
 
-        title.textContent = ev.title;
+        title.innerHTML = `${ev.icon ? `<span style="margin-right:6px;display:inline-flex;align-items:center">${renderIcon(ev.icon, 20, '')}</span>` : ''}${esc(ev.title)}`;
 
         body.innerHTML = `
             <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:14px">
@@ -949,6 +1959,7 @@ const CalendarApp = (function () {
                     <div style="font-weight:600;text-transform:capitalize">${ev.source}</div>
                 </div>
             </div>
+            ${ev.accountName ? `<div class="cal-modal-row"><strong>Tarjeta / Cuenta:</strong> ${renderIcon(ev.accountIcon, 14, '💳')} ${esc(ev.accountName)}</div>` : ''}
             ${ev.time ? `<div class="cal-modal-row"><strong>Hora:</strong> ${esc(ev.time)}</div>` : ''}
             ${ev.person ? `<div class="cal-modal-row"><strong>Persona:</strong> ${App.getProfileName(ev.person)}</div>` : ''}
             ${ev.status ? `<div class="cal-modal-row"><strong>Estado:</strong> ${ev.status}</div>` : ''}
@@ -989,14 +2000,17 @@ const CalendarApp = (function () {
     }
 
     return {
-        render, init,
+        render,
+        init,
         getEventsForDay,
         getProjectedBalance,
+        getProjectedBalancesByAccount: getAvailableByAccountForDate,
         getCurrentBalance: currentBalance,
         getState: () => ({
             currentDate: toISO(state.currentDate),
             selectedDate: state.selectedDate,
-            currentView: state.currentView
+            currentView: state.currentView,
+            currentMode: state.currentMode
         })
     };
 })();

@@ -1,16 +1,14 @@
 /* =============================================================================
-   INGRESOS-PERSONALES.JS · v16 — Sincronización completa con Dinero y App
+   INGRESOS-PERSONALES.JS · v18 — Un movimiento por cuenta común (presupuesto)
    -----------------------------------------------------------------------------
-   Cambios clave respecto a v15:
-     · Conecta el abono y la reversión de Wallets directamente con el estado de
-       DineroApp (finanzas_dinero_v2), ya que App no expone addWalletMovement.
-     · Corrige revertSharedContributionTransfer para eliminar los movimientos
-       vinculados en DineroApp (movements y wallets) y descontar el saldo en
-       App.data.accounts al desconfirmar o recalcular un cobro mensual.
-     · Añade reversión real en DineroApp (cuenta de ahorro y Fondo Viajes) al
-       desconfirmar o editar el importe real de una paga extraordinaria o bonus.
-     · Incorpora respaldo automático del desglose por cuentas comunes desde
-       DineroApp cuando App.pcSummary devuelve totales sin byAccount.
+   Cambios clave respecto a v17:
+     · No registra la nómina completa ni movimientos en cuentas personales.
+     · Cuando ambos titulares confirman su cobro mensual, registra exactamente
+       UN movimiento de ingreso por cada cuenta común con el saldo de su
+       presupuesto mensual (Reparto por Cuentas Comunes, ej. MyInvestor y
+       Trade Republic).
+     · Al desconfirmar cualquiera de los cobros del mes, revierte los
+       movimientos de las cuentas comunes en DineroApp y restaura sus saldos.
    ============================================================================= */
 const IngresosModulo = (function () {
     'use strict';
@@ -413,6 +411,219 @@ const IngresosModulo = (function () {
                 display: block;
                 flex-shrink: 0;
             }
+
+            /* Tabla de Proyección Anual (Pagas Extras) */
+            .ip-table-wrap {
+                width: 100%;
+                overflow-x: auto;
+                border: 1px solid var(--border);
+                border-radius: 12px;
+                background: var(--bg-card);
+                margin-top: 6px;
+                box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+            }
+            .ip-table {
+                width: 100%;
+                border-collapse: separate;
+                border-spacing: 0;
+                font-size: 12.5px;
+                color: var(--text);
+                font-variant-numeric: tabular-nums;
+            }
+            .ip-table thead th {
+                background: var(--bg);
+                color: var(--text-muted);
+                font-size: 10.5px;
+                font-weight: 800;
+                text-transform: uppercase;
+                letter-spacing: 0.04em;
+                padding: 10px 14px;
+                border-bottom: 1px solid var(--border);
+                text-align: right;
+                white-space: nowrap;
+                vertical-align: middle;
+            }
+            .ip-table thead th.ip-th-left {
+                text-align: left;
+            }
+            .ip-table thead th.ip-th-group {
+                text-align: center;
+                border-left: 1px solid var(--border);
+                border-right: 1px solid var(--border);
+                background: rgba(37, 99, 235, 0.05);
+                color: var(--primary, #2563eb);
+            }
+            .ip-table thead th.ip-th-sub {
+                font-size: 10px;
+                padding: 7px 12px;
+                background: var(--bg);
+                border-bottom: 1px solid var(--border);
+            }
+            .ip-table thead th.ip-th-sub-first {
+                border-left: 1px solid var(--border);
+            }
+            .ip-table thead th.ip-th-sub-last {
+                border-right: 1px solid var(--border);
+            }
+            .ip-th-clickable {
+                cursor: pointer;
+                user-select: none;
+                transition: background 0.15s ease, color 0.15s ease;
+            }
+            .ip-th-clickable:hover {
+                background: rgba(37, 99, 235, 0.08) !important;
+                color: var(--primary, #2563eb) !important;
+            }
+            .ip-th-arrow {
+                display: inline-block;
+                margin-left: 4px;
+                font-size: 10px;
+                opacity: 0.65;
+            }
+            .ip-table tbody tr.ip-main-row {
+                cursor: pointer;
+                transition: background 0.14s ease;
+            }
+            .ip-table tbody tr.ip-main-row:hover td {
+                background: rgba(148, 163, 184, 0.08);
+            }
+            .ip-table tbody tr.ip-main-row.is-selected-month td {
+                background: rgba(37, 99, 235, 0.045);
+            }
+            .ip-table tbody td {
+                padding: 10px 14px;
+                border-bottom: 1px solid var(--border);
+                text-align: right;
+                white-space: nowrap;
+                vertical-align: middle;
+                color: var(--text);
+            }
+            .ip-table tbody td.ip-td-month {
+                text-align: left;
+                font-weight: 600;
+            }
+            .ip-table tbody td.ip-td-group-start {
+                border-left: 1px dashed var(--border);
+            }
+            .ip-table tbody td.ip-td-group-end {
+                border-right: 1px dashed var(--border);
+                background: rgba(148, 163, 184, 0.03);
+            }
+            .ip-row-caret {
+                display: inline-block;
+                width: 14px;
+                color: var(--text-muted);
+                font-size: 11px;
+                transition: transform 0.15s ease, color 0.15s ease;
+            }
+            .ip-main-row.is-open .ip-row-caret {
+                color: var(--primary, #2563eb);
+            }
+            .ip-month-tag {
+                display: inline-flex;
+                align-items: center;
+                margin-left: 6px;
+                padding: 1px 6px;
+                border-radius: 999px;
+                font-size: 9.5px;
+                font-weight: 700;
+                letter-spacing: 0.02em;
+                background: rgba(37, 99, 235, 0.1);
+                color: var(--primary, #2563eb);
+                border: 1px solid rgba(37, 99, 235, 0.22);
+            }
+            .ip-month-tag.bonus {
+                background: rgba(16, 185, 129, 0.1);
+                color: var(--success, #10b981);
+                border-color: rgba(16, 185, 129, 0.25);
+            }
+            .ip-cat-dot {
+                display: inline-block;
+                width: 7px;
+                height: 7px;
+                border-radius: 50%;
+                margin-right: 5px;
+                vertical-align: middle;
+            }
+            .ip-confirmed-check {
+                display: inline-flex;
+                align-items: center;
+                justify-content: center;
+                margin-left: 4px;
+                font-size: 10px;
+                font-weight: 800;
+                color: var(--success, #10b981);
+            }
+            .ip-table tbody tr.ip-sub-row td {
+                padding: 12px 16px;
+                background: var(--bg);
+                border-bottom: 1px solid var(--border);
+                text-align: left;
+                white-space: normal;
+            }
+            .ip-sub-grid {
+                display: grid;
+                grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+                gap: 10px;
+            }
+            .ip-sub-person-card {
+                background: var(--bg-card);
+                border: 1px solid var(--border);
+                border-radius: 10px;
+                padding: 8px 11px;
+            }
+            .ip-sub-person-head {
+                display: flex;
+                align-items: center;
+                gap: 6px;
+                font-size: 11.5px;
+                font-weight: 700;
+                margin-bottom: 6px;
+                padding-bottom: 5px;
+                border-bottom: 1px dashed var(--border);
+            }
+            .ip-sub-item-line {
+                display: flex;
+                align-items: center;
+                justify-content: space-between;
+                gap: 8px;
+                font-size: 11.5px;
+                padding: 2px 0;
+                color: var(--text-secondary);
+            }
+            .ip-table tfoot tr.ip-total-row td {
+                background: var(--bg);
+                padding: 11px 14px;
+                text-align: right;
+                font-weight: 800;
+                color: var(--text);
+                border-top: 2px solid var(--border);
+                white-space: nowrap;
+            }
+            .ip-table tfoot tr.ip-total-row td.ip-td-month {
+                text-align: left;
+            }
+            .ip-table tfoot tr.ip-total-row td.ip-td-group-start {
+                border-left: 1px dashed var(--border);
+            }
+            .ip-table tfoot tr.ip-total-row td.ip-td-group-end {
+                border-right: 1px dashed var(--border);
+            }
+            .ip-btn.ghost {
+                background: var(--bg);
+                border: 1px solid var(--border);
+                color: var(--text-secondary);
+                border-radius: 8px;
+                padding: 5px 10px;
+                font-size: 11.5px;
+                font-weight: 600;
+                cursor: pointer;
+                transition: all 0.15s ease;
+            }
+            .ip-btn.ghost:hover {
+                border-color: var(--primary, #2563eb);
+                color: var(--primary, #2563eb);
+            }
         `;
         if (window.App && typeof App.injectStylesheet === 'function') {
             App.injectStylesheet(styleId, css);
@@ -438,6 +649,79 @@ const IngresosModulo = (function () {
         return (window.App && typeof App.getAccounts === 'function')
             ? App.getAccounts()
             : ((window.App && App.data && App.data.accounts) || []);
+    }
+    function getAllKnownAccounts() {
+        const list = [];
+        const seen = new Set();
+        const pushAcc = acc => {
+            if (!acc || typeof acc !== 'object') return;
+            const key = acc.id || acc.name;
+            if (!key || seen.has(key)) return;
+            seen.add(key);
+            list.push(acc);
+        };
+        getCommonAccounts().forEach(pushAcc);
+        const d = getDineroLiveState();
+        if (d) {
+            if (Array.isArray(d.accounts)) d.accounts.forEach(pushAcc);
+            if (Array.isArray(d.personalAccounts)) d.personalAccounts.forEach(pushAcc);
+        }
+        return list;
+    }
+    function findPersonalAccount(pid) {
+        if (window.DineroApp && typeof DineroApp.getPersonalAccount === 'function') {
+            try {
+                const acc = DineroApp.getPersonalAccount(pid);
+                if (acc) return acc;
+            } catch (e) { /* noop */ }
+        }
+        if (window.App && typeof App.getPersonalAccount === 'function') {
+            try {
+                const acc = App.getPersonalAccount(pid);
+                if (acc) return acc;
+            } catch (e) { /* noop */ }
+        }
+
+        const person = getPerson(pid);
+        const accounts = getAllKnownAccounts();
+        if (!accounts.length) return null;
+
+        const explicitId = person.personalAccountId || person.accountId || person.bankAccountId;
+        if (explicitId) {
+            const byExplicit = accounts.find(a => a.id === explicitId);
+            if (byExplicit) return byExplicit;
+        }
+
+        const normPid = String(pid || '').trim().toLowerCase();
+        const normName = String(person.name || '').trim().toLowerCase();
+
+        const byOwner = accounts.find(a => {
+            const owner = String(a.owner || a.personId || a.profileId || a.holder || a.holderId || '').trim().toLowerCase();
+            return owner && (owner === normPid || (normName && owner === normName));
+        });
+        if (byOwner) return byOwner;
+
+        const personalTyped = accounts.filter(a => a.type === 'personal' || a.isPersonal === true || a.scope === 'personal');
+        if (personalTyped.length) {
+            const matchedPersonal = personalTyped.find(a => {
+                const aid = String(a.id || '').toLowerCase();
+                const aname = String(a.name || '').toLowerCase();
+                return (normPid && (aid.includes(normPid) || aname.includes(normPid)))
+                    || (normName && aname.includes(normName));
+            });
+            if (matchedPersonal) return matchedPersonal;
+            if (personalTyped.length === 1) return personalTyped[0];
+        }
+
+        const byNameOrId = accounts.find(a => {
+            const aid = String(a.id || '').toLowerCase();
+            const aname = String(a.name || '').toLowerCase();
+            return (normPid && (aid.includes(normPid) || aname.includes(normPid)))
+                || (normName && aname.includes(normName));
+        });
+        if (byNameOrId) return byNameOrId;
+
+        return null;
     }
     function findCommonAccount(accountId, accountName) {
         const accounts = getCommonAccounts();
@@ -1150,235 +1434,418 @@ const IngresosModulo = (function () {
         };
     }
 
-    /** Traspaso automático a cuentas comunes y wallets al confirmar cobro de nómina */
+    /** Avisa al módulo Dinero de que las transferencias a cuentas comunes ya están hechas
+     *  para que DineroApp ejecute el reparto en Wallets, Subwallets y Saving Goals */
+    function notifyDineroBudgetTransferCompleted(mk, date, accounts, totalAmount) {
+        const note = `Reparto presupuesto común ${monthLabel(mk)}`;
+        const payload = {
+            month: mk,
+            budgetMonth: mk,
+            date,
+            accounts,
+            totalAmount,
+            note
+        };
+
+        let result = null;
+        if (window.DineroApp && typeof DineroApp.notifyBudgetTransfer === 'function') {
+            result = DineroApp.notifyBudgetTransfer(payload);
+        } else if (window.App && typeof App.notifyDineroBudgetTransfer === 'function') {
+            result = App.notifyDineroBudgetTransfer(payload);
+        }
+
+        try {
+            const ev = new CustomEvent('dinero:budget-transfer-completed', { detail: payload });
+            window.dispatchEvent(ev);
+            document.dispatchEvent(ev);
+        } catch (err) { /* noop */ }
+
+        if (window.App && typeof App.notifyModuleChange === 'function') {
+            try {
+                App.notifyModuleChange('ingresos-personales', {
+                    reason: 'budget-transfer-completed',
+                    month: mk,
+                    date
+                });
+            } catch (err) { /* noop */ }
+        }
+
+        return {
+            distributedTotal: round2(num(result && result.distributedTotal, 0)),
+            allocations: Array.isArray(result && result.allocations) ? result.allocations : []
+        };
+    }
+
+    /** Cuando ambos titulares confirman el cobro del mes:
+     *  1) Registra UN movimiento de ingreso por cada cuenta común con su presupuesto mensual.
+     *  2) Avisa a DineroApp para que ejecute el reparto completo en Wallets, Subwallets y Objetivos. */
     function executeSharedContributionTransfer(pid, mk, opts) {
         opts = opts || {};
         ensureState();
         mk = clampMinMonth(mk || ui.month);
 
         if (!state.monthlyControl[mk]) state.monthlyControl[mk] = { theoretical: {}, real: {}, confirmed: {}, transferred: {} };
+        if (!state.monthlyControl[mk].confirmed) state.monthlyControl[mk].confirmed = {};
         if (!state.monthlyControl[mk].transferred) state.monthlyControl[mk].transferred = {};
 
-        /* Evita duplicar traspasos si esta persona ya transfirió este mes */
-        if (state.monthlyControl[mk].transferred[pid] && !opts.force) {
-            return { alreadyTransferred: true, totalTransferred: 0, accountsCount: 0, walletsCount: 0 };
+        const allIds = people();
+        const confirmedMap = state.monthlyControl[mk].confirmed;
+        const pendingNames = allIds
+            .filter(id => !confirmedMap[id])
+            .map(id => getPerson(id).name);
+        const allConfirmed = pendingNames.length === 0;
+
+        /* Si aún falta algún titular por confirmar, no se transfiere ni reparte todavía */
+        if (!allConfirmed) {
+            return {
+                alreadyTransferred: false,
+                waitingOther: true,
+                totalTransferred: 0,
+                distributedTotal: 0,
+                accounts: [],
+                allocations: [],
+                allConfirmed: false,
+                pendingNames
+            };
         }
 
-        const person = getPerson(pid);
-        const profile = getProfileForMonth(pid, mk);
-        const payInfo = computeSalaryPayDate(profile, mk);
-        const date = payInfo.iso;
+        /* Si ya se ejecutó el ingreso y reparto para este mes, evita duplicarlos */
+        if (state.monthlyControl[mk].commonTransferred && !opts.force) {
+            const prev = state.monthlyControl[mk].commonTransferred;
+            return {
+                alreadyTransferred: true,
+                waitingOther: false,
+                totalTransferred: num(prev.totalAmount, 0),
+                distributedTotal: num(prev.distributedTotal, 0),
+                accounts: Array.isArray(prev.accounts) ? prev.accounts : [],
+                allocations: Array.isArray(prev.allocations) ? prev.allocations : [],
+                allConfirmed: true,
+                pendingNames: []
+            };
+        }
+
+        /* Fecha efectiva: la última fecha de cobro de nómina entre los titulares del mes */
+        const payDates = allIds
+            .map(id => computeSalaryPayDate(getProfileForMonth(id, mk), mk).iso)
+            .filter(Boolean)
+            .sort();
+        const date = payDates.length ? payDates[payDates.length - 1] : `${mk}-01`;
+
         const pc = getPcNeeds(mk);
-        const dist = getDistributionAmounts(pid, mk);
-        const shareFactor = dist.share / 100;
+        const accountGroups = (pc && pc.byAccount)
+            ? Object.values(pc.byAccount).filter(g => g && g.accountId && round2(num(g.total, 0)) > 0)
+            : [];
 
+        const registerFn = (window.DineroApp && typeof DineroApp.registerIncomeMovement === 'function')
+            ? DineroApp.registerIncomeMovement.bind(DineroApp)
+            : ((window.App && typeof App.registerIncomeMovement === 'function')
+                ? App.registerIncomeMovement.bind(App)
+                : null);
+
+        const createdAccounts = [];
         let totalTransferred = 0;
-        let accountsCount = 0;
-        let walletsCount = 0;
-        const txIds = [];
-        const linkIds = [];
-        const walletMovements = [];
-        const walletTotals = new Map();
 
-        if (pc && pc.byAccount && Object.keys(pc.byAccount).length > 0) {
-            Object.values(pc.byAccount).forEach(group => {
-                if (!group || group.total <= 0) return;
-                const accAmt = round2(group.total * shareFactor);
-                if (accAmt <= 0) return;
+        /* Paso 1: Ingreso en cada cuenta común (deferDistribution: true para hacer un único reparto al terminar) */
+        if (registerFn && accountGroups.length > 0) {
+            accountGroups.forEach(group => {
+                const amt = round2(num(group.total, 0));
+                if (amt <= 0) return;
 
-                /* 1 · Ingreso del aporte proporcional en la cuenta común */
-                if (group.accountId && window.App && typeof App.registerIncomeMovement === 'function') {
-                    try {
-                        const accLinkId = `contrib-${pid}-${mk}-${group.accountId}`;
-                        const createdTx = App.registerIncomeMovement({
-                            amount: accAmt,
-                            date,
-                            concept: `Aporte común ${monthLabel(mk)} · ${person.name}`,
-                            accountId: group.accountId,
-                            link: { kind: 'shared-contribution', id: accLinkId }
-                        });
-                        const cid = createdTx && (typeof createdTx === 'string' ? createdTx : createdTx.id);
-                        if (cid) txIds.push(cid);
-                        linkIds.push(accLinkId);
-                        totalTransferred = round2(totalTransferred + accAmt);
-                        accountsCount++;
-                    } catch (err) { /* noop */ }
-                }
+                const linkId = `budget-acc-${mk}-${group.accountId}`;
+                const concept = `Presupuesto común ${monthLabel(mk)} · ${group.accountName}`;
+                let txId = null;
 
-                /* 2 · Acumula el abono proporcional por cada Wallet presupuestado vinculado */
-                (group.items || []).forEach(item => {
-                    if (item.type !== 'wallet' || item.budget <= 0) return;
-                    const walletAmt = round2(item.budget * shareFactor);
-                    if (walletAmt <= 0) return;
-                    walletTotals.set(item.id, round2((walletTotals.get(item.id) || 0) + walletAmt));
+                try {
+                    const createdTx = registerFn({
+                        amount: amt,
+                        date,
+                        budgetMonth: mk,
+                        month: mk,
+                        concept,
+                        accountId: group.accountId,
+                        holder: 'common',
+                        distributeBudget: true,
+                        deferDistribution: true,
+                        skipSalaryCheckin: true,
+                        link: { kind: 'shared-budget-account', id: linkId, budgetMonth: mk }
+                    });
+                    const txObj = createdTx && createdTx.movement ? createdTx.movement : createdTx;
+                    txId = txObj && (typeof txObj === 'string' ? txObj : txObj.id);
+                } catch (err) { /* noop */ }
+
+                totalTransferred = round2(totalTransferred + amt);
+                createdAccounts.push({
+                    accountId: group.accountId,
+                    accountName: group.accountName,
+                    amount: amt,
+                    txId: txId || null,
+                    linkId
                 });
             });
-
-            /* 3 · Ejecuta el abono en cada Wallet (vía App.addWalletMovement o directamente en DineroApp) */
-            if (walletTotals.size > 0) {
-                const walletConcept = `Aporte presupuesto ${monthLabel(mk)} · ${person.name}`;
-                const dineroState = getDineroLiveState();
-                let dineroDirty = false;
-
-                walletTotals.forEach((walletAmt, walletId) => {
-                    if (walletAmt <= 0) return;
-                    const wLinkId = `wallet-contrib-${pid}-${mk}-${walletId}`;
-                    if (window.App && typeof App.addWalletMovement === 'function') {
-                        try {
-                            const createdWm = App.addWalletMovement(walletId, walletAmt, 'in', walletConcept, date);
-                            const wmid = createdWm && (typeof createdWm === 'string' ? createdWm : createdWm.id);
-                            walletMovements.push({ walletId, movementId: wmid || null, linkId: wLinkId, amount: walletAmt, date });
-                            walletsCount++;
-                            return;
-                        } catch (err) { /* fallback a DineroApp */ }
-                    }
-                    if (dineroState && Array.isArray(dineroState.wallets)) {
-                        const w = dineroState.wallets.find(item => item && item.id === walletId);
-                        if (w) {
-                            if (!Array.isArray(w.movements)) w.movements = [];
-                            const wmid = uid('wm');
-                            w.movements.push({
-                                id: wmid,
-                                date,
-                                type: 'in',
-                                amount: walletAmt,
-                                concept: walletConcept,
-                                link: { kind: 'shared-contribution', id: wLinkId }
-                            });
-                            walletMovements.push({ walletId, movementId: wmid, linkId: wLinkId, amount: walletAmt, date });
-                            walletsCount++;
-                            dineroDirty = true;
-                        }
-                    }
-                });
-
-                if (dineroDirty) {
-                    persistDineroAndAccounts(dineroState, { reason: 'wallet-contribution', pid, month: mk });
-                }
-            }
-        } else if (dist.shared > 0) {
-            /* Fallback: si todavía no hay cuentas asignadas en presupuesto, ingresa en la primera cuenta común */
-            const fallbackAcc = getCommonAccounts()[0];
-            if (fallbackAcc && window.App && typeof App.registerIncomeMovement === 'function') {
-                try {
-                    const accLinkId = `contrib-${pid}-${mk}-${fallbackAcc.id}`;
-                    const createdTx = App.registerIncomeMovement({
-                        amount: dist.shared,
-                        date,
-                        concept: `Aporte común ${monthLabel(mk)} · ${person.name}`,
-                        accountId: fallbackAcc.id,
-                        link: { kind: 'shared-contribution', id: accLinkId }
-                    });
-                    const cid = createdTx && (typeof createdTx === 'string' ? createdTx : createdTx.id);
-                    if (cid) txIds.push(cid);
-                    linkIds.push(accLinkId);
-                    totalTransferred = dist.shared;
-                    accountsCount = 1;
-                } catch (err) { /* noop */ }
-            }
         }
 
-        state.monthlyControl[mk].transferred[pid] = {
-            date,
-            amount: totalTransferred,
-            share: dist.share,
-            accountsCount,
-            walletsCount,
-            txIds,
-            linkIds,
-            walletMovements
-        };
+        /* Paso 2: Avisar a DineroApp para que ejecute el reparto completo del mes en Wallets y Saving Goals */
+        const distResult = notifyDineroBudgetTransferCompleted(mk, date, createdAccounts, totalTransferred);
+        const combinedDistributedTotal = round2(num(distResult.distributedTotal, 0));
+        const combinedAllocations = Array.isArray(distResult.allocations) ? distResult.allocations : [];
 
-        return { alreadyTransferred: false, totalTransferred, accountsCount, walletsCount };
+        const transferSummary = {
+            date,
+            totalAmount: totalTransferred,
+            distributedTotal: combinedDistributedTotal,
+            accounts: createdAccounts,
+            allocations: combinedAllocations
+        };
+        state.monthlyControl[mk].commonTransferred = transferSummary;
+
+        allIds.forEach(id => {
+            state.monthlyControl[mk].transferred[id] = {
+                date,
+                amount: totalTransferred,
+                distributedTotal: combinedDistributedTotal,
+                accounts: createdAccounts
+            };
+        });
+
+        return {
+            alreadyTransferred: false,
+            waitingOther: false,
+            totalTransferred,
+            distributedTotal: combinedDistributedTotal,
+            accounts: createdAccounts,
+            allocations: combinedAllocations,
+            allConfirmed: true,
+            pendingNames: []
+        };
     }
 
-    /** Elimina en el módulo Dinero las transacciones en cuentas y movimientos en wallets generados por el cobro mensual */
+    /** Revierte en DineroApp tanto los movimientos de presupuesto por cuenta común como
+     *  el reparto del presupuesto del mes en Wallets, Subwallets y Objetivos */
     function revertSharedContributionTransfer(pid, mk) {
         ensureState();
         mk = clampMinMonth(mk || ui.month);
         const person = getPerson(pid);
         const ctrl = state.monthlyControl[mk];
+        const commonRecord = ctrl && ctrl.commonTransferred;
         const transferRecord = ctrl && ctrl.transferred && ctrl.transferred[pid];
-        const linkPrefix = `contrib-${pid}-${mk}-`;
-        const walletLinkPrefix = `wallet-contrib-${pid}-${mk}-`;
-        const expectedConcept = `Aporte común ${monthLabel(mk)} · ${person.name}`;
-        const expectedWalletConcept = `Aporte presupuesto ${monthLabel(mk)} · ${person.name}`;
-        const recordedTxIds = new Set((transferRecord && Array.isArray(transferRecord.txIds)) ? transferRecord.txIds : []);
-        const recordedLinkIds = new Set((transferRecord && Array.isArray(transferRecord.linkIds)) ? transferRecord.linkIds : []);
-        const recordedWalletMovs = (transferRecord && Array.isArray(transferRecord.walletMovements)) ? transferRecord.walletMovements : [];
 
-        let removedTxCount = 0;
-        let removedWalletCount = 0;
-        const dineroState = getDineroLiveState();
-        const accounts = getCommonAccounts();
+        const budgetAccLinkPrefix = `budget-acc-${mk}-`;
+        const budgetConceptPrefix = `Presupuesto común ${monthLabel(mk)} · `;
+        const legacyBudgetConcept = `Nómina - Presupuesto común ${monthLabel(mk)}`;
+        const distNoteLabel = `Reparto presupuesto común ${monthLabel(mk)}`;
+        const legacyDistNoteLabel = `Presupuesto completo · Nena y Bombón`;
+        const legacySalaryLinkId = `salary-${pid}-${mk}`;
+        const legacyLinkPrefix = `contrib-${pid}-${mk}-`;
+        const legacyWalletLinkPrefix = `wallet-contrib-${pid}-${mk}-`;
+        const legacySalaryConcept = `Nómina ${monthLabel(mk)} · ${person.name}`;
+        const legacyConcept = `Aporte común ${monthLabel(mk)} · ${person.name}`;
+        const legacyWalletConcept = `Aporte presupuesto ${monthLabel(mk)} · ${person.name}`;
 
-        /* 1 · Eliminar movimientos de ingreso en cuentas comunes dentro de DineroApp y restar saldo en App.data.accounts */
-        if (dineroState && Array.isArray(dineroState.movements)) {
-            const keptMovs = [];
-            dineroState.movements.forEach(tx => {
-                if (!tx) return;
-                const txLinkId = tx.link && typeof tx.link.id === 'string' ? tx.link.id : (typeof tx.linkId === 'string' ? tx.linkId : '');
-                const isMatch = (tx.id && recordedTxIds.has(tx.id))
-                    || (txLinkId && recordedLinkIds.has(txLinkId))
-                    || (tx.link && tx.link.kind === 'shared-contribution' && txLinkId.startsWith(linkPrefix))
-                    || (tx.concept === expectedConcept && (!transferRecord || !transferRecord.date || tx.date === transferRecord.date));
+        /* Si DineroApp expone un método dedicado de reversión del reparto presupuestario, lo invocamos */
+        if (window.DineroApp && typeof DineroApp.revertBudgetTransfer === 'function') {
+            try {
+                DineroApp.revertBudgetTransfer({ month: mk, budgetMonth: mk, note: distNoteLabel });
+            } catch (err) { /* noop */ }
+        }
 
-                if (isMatch) {
-                    removedTxCount++;
-                    const accId = tx.accountId || tx.account;
-                    const amt = num(tx.amount, 0);
-                    if (accId && amt !== 0) {
-                        const acc = accounts.find(a => a.id === accId);
-                        if (acc && typeof acc.balance === 'number') {
-                            acc.balance = round2(acc.balance - amt);
-                        }
-                    }
-                } else {
-                    keptMovs.push(tx);
-                }
-            });
-            if (removedTxCount > 0) {
-                dineroState.movements = keptMovs;
+        const recordedTxIds = new Set();
+        const recordedLinkIds = new Set();
+        const recordedAllocIds = new Set();
+
+        if (commonRecord) {
+            if (Array.isArray(commonRecord.accounts)) {
+                commonRecord.accounts.forEach(a => {
+                    if (a && a.txId) recordedTxIds.add(a.txId);
+                    if (a && a.linkId) recordedLinkIds.add(a.linkId);
+                });
+            }
+            if (Array.isArray(commonRecord.allocations)) {
+                commonRecord.allocations.forEach(al => {
+                    if (!al) return;
+                    if (al.id) recordedAllocIds.add(al.id);
+                    if (al.txId) recordedAllocIds.add(al.txId);
+                    if (al.movementId) recordedAllocIds.add(al.movementId);
+                });
+            }
+        }
+        if (transferRecord) {
+            if (Array.isArray(transferRecord.txIds)) transferRecord.txIds.forEach(id => recordedTxIds.add(id));
+            if (Array.isArray(transferRecord.linkIds)) transferRecord.linkIds.forEach(id => recordedLinkIds.add(id));
+            if (Array.isArray(transferRecord.accounts)) {
+                transferRecord.accounts.forEach(a => {
+                    if (a && a.txId) recordedTxIds.add(a.txId);
+                    if (a && a.linkId) recordedLinkIds.add(a.linkId);
+                });
             }
         }
 
-        /* 2 · Eliminar abonos en Wallets presupuestados dentro de DineroApp */
-        if (dineroState && Array.isArray(dineroState.wallets)) {
-            dineroState.wallets.forEach(w => {
-                if (!w || !Array.isArray(w.movements)) return;
-                const recIdsForWallet = new Set(
-                    recordedWalletMovs.filter(rm => rm.walletId === w.id && rm.movementId).map(rm => rm.movementId)
-                );
-                const recLinksForWallet = new Set(
-                    recordedWalletMovs.filter(rm => rm.walletId === w.id && rm.linkId).map(rm => rm.linkId)
-                );
-                const keptWalletMovs = [];
-                w.movements.forEach(m => {
-                    if (!m) return;
-                    const mLinkId = m.link && typeof m.link.id === 'string' ? m.link.id : '';
-                    const mConcept = m.concept || m.note || m.description || '';
-                    const isMatch = (m.id && recIdsForWallet.has(m.id))
-                        || (mLinkId && recLinksForWallet.has(mLinkId))
-                        || (m.link && m.link.kind === 'shared-contribution' && mLinkId.startsWith(walletLinkPrefix))
-                        || ((m.type === 'in' || !m.type) && mConcept === expectedWalletConcept && (!transferRecord || !transferRecord.date || !m.date || m.date === transferRecord.date));
+        let removedTxCount = 0;
+        let removedWalletCount = 0;
+        let removedGoalCount = 0;
+        const dineroState = getDineroLiveState();
+        const accounts = getAllKnownAccounts();
 
-                    if (isMatch) {
-                        removedWalletCount++;
+        const adjustAccountBalance = (accId, delta) => {
+            if (!accId || !delta) return;
+            const acc = accounts.find(a => a.id === accId);
+            if (acc && typeof acc.balance === 'number') {
+                acc.balance = round2(acc.balance + delta);
+            }
+        };
+
+        const isBudgetDistNote = str => str === distNoteLabel || str === legacyDistNoteLabel;
+
+        if (dineroState) {
+            const removedRelatedIds = new Set([...recordedTxIds, ...recordedAllocIds]);
+
+            /* 1 · Eliminar movimientos de ingreso en cuentas comunes y movimientos del reparto en historial */
+            if (Array.isArray(dineroState.movements)) {
+                const keptMovs = [];
+
+                dineroState.movements.forEach(tx => {
+                    if (!tx) return;
+                    const txLinkKind = tx.link && typeof tx.link.kind === 'string' ? tx.link.kind : '';
+                    const txLinkId = tx.link && typeof tx.link.id === 'string' ? tx.link.id : (typeof tx.linkId === 'string' ? tx.linkId : '');
+                    const txConcept = String(tx.concept || '');
+                    const txNote = String(tx.note || '');
+                    const txMonth = tx.budgetMonth || tx.month || '';
+
+                    const isCommonAccountIncome = (tx.id && recordedTxIds.has(tx.id))
+                        || (txLinkId && recordedLinkIds.has(txLinkId))
+                        || (txLinkKind === 'shared-budget-account' && txLinkId.startsWith(budgetAccLinkPrefix))
+                        || ((txConcept.startsWith(budgetConceptPrefix) || txConcept === legacyBudgetConcept)
+                            && (!commonRecord || !commonRecord.date || tx.date === commonRecord.date));
+
+                    const isDistributionMov = (tx.id && recordedAllocIds.has(tx.id))
+                        || isBudgetDistNote(txNote)
+                        || isBudgetDistNote(txConcept)
+                        || ((txMonth === mk) && (txLinkKind === 'budget-distribution' || tx.source === 'budget-distribution'));
+
+                    const isLegacyMatch = (txLinkKind === 'personal-salary' && txLinkId === legacySalaryLinkId)
+                        || (txLinkKind === 'shared-contribution' && txLinkId.startsWith(legacyLinkPrefix))
+                        || ((txConcept === legacySalaryConcept || txConcept === legacyConcept)
+                            && (!transferRecord || !transferRecord.date || tx.date === transferRecord.date));
+
+                    if (isCommonAccountIncome || isDistributionMov || isLegacyMatch) {
+                        removedTxCount++;
+                        if (tx.id) removedRelatedIds.add(tx.id);
+                        if (tx.walletMovementId) removedRelatedIds.add(tx.walletMovementId);
+
+                        /* Solo ajustamos el saldo bancario si era un ingreso/transferencia real en cuenta bancaria */
+                        if (isCommonAccountIncome || isLegacyMatch) {
+                            const amt = num(tx.amount, 0);
+                            if (tx.type === 'transfer' || (tx.fromAccountId && tx.toAccountId)) {
+                                adjustAccountBalance(tx.fromAccountId, amt);
+                                adjustAccountBalance(tx.toAccountId, -amt);
+                            } else {
+                                const accId = tx.accountId || tx.account || (isLegacyMatch && transferRecord && transferRecord.accountId);
+                                const signedDelta = tx.type === 'expense' ? amt : -amt;
+                                adjustAccountBalance(accId, signedDelta);
+                            }
+                        }
                     } else {
-                        keptWalletMovs.push(m);
+                        keptMovs.push(tx);
                     }
                 });
-                if (keptWalletMovs.length !== w.movements.length) {
-                    w.movements = keptWalletMovs;
+
+                if (keptMovs.length !== dineroState.movements.length) {
+                    dineroState.movements = keptMovs;
                 }
-            });
+            }
+
+            /* 2 · Revertir abonos del reparto en Wallets y Subwallets */
+            const filterWalletMovements = movList => {
+                if (!Array.isArray(movList)) return movList;
+                return movList.filter(m => {
+                    if (!m) return false;
+                    const mLinkKind = m.link && typeof m.link.kind === 'string' ? m.link.kind : '';
+                    const mLinkId = m.link && typeof m.link.id === 'string' ? m.link.id : '';
+                    const mConcept = String(m.concept || m.description || '');
+                    const mNote = String(m.note || '');
+                    const mMonth = m.budgetMonth || m.month || '';
+
+                    const isDistMatch = (m.id && removedRelatedIds.has(m.id))
+                        || (m.movementId && removedRelatedIds.has(m.movementId))
+                        || isBudgetDistNote(mNote)
+                        || isBudgetDistNote(mConcept)
+                        || ((mMonth === mk) && (mLinkKind === 'budget-distribution' || m.source === 'budget-distribution'));
+
+                    const isLegacyWalletMatch = (mLinkKind === 'shared-contribution' && mLinkId.startsWith(legacyWalletLinkPrefix))
+                        || ((m.type === 'in' || !m.type) && mConcept === legacyWalletConcept
+                            && (!transferRecord || !transferRecord.date || !m.date || m.date === transferRecord.date));
+
+                    if (isDistMatch || isLegacyWalletMatch) {
+                        removedWalletCount++;
+                        return false;
+                    }
+                    return true;
+                });
+            };
+
+            if (Array.isArray(dineroState.wallets)) {
+                dineroState.wallets.forEach(w => {
+                    if (!w) return;
+                    if (Array.isArray(w.movements)) {
+                        w.movements = filterWalletMovements(w.movements);
+                    }
+                    if (Array.isArray(w.subcategories)) {
+                        w.subcategories.forEach(sub => {
+                            if (sub && Array.isArray(sub.movements)) {
+                                sub.movements = filterWalletMovements(sub.movements);
+                            }
+                        });
+                    }
+                });
+            }
+
+            /* 3 · Revertir aportaciones del reparto en Objetivos de Ahorro (Saving Goals) */
+            if (Array.isArray(dineroState.goals)) {
+                dineroState.goals.forEach(g => {
+                    if (!g || !Array.isArray(g.contributions)) return;
+                    let revertedSaved = 0;
+                    const keptContribs = [];
+                    g.contributions.forEach(c => {
+                        if (!c) return;
+                        const cNote = String(c.note || c.concept || '');
+                        const cMonth = c.budgetMonth || c.month || '';
+                        const isGoalMatch = (c.id && removedRelatedIds.has(c.id))
+                            || isBudgetDistNote(cNote)
+                            || ((cMonth === mk) && (c.source === 'budget-distribution' || (c.link && c.link.kind === 'budget-distribution')));
+                        if (isGoalMatch) {
+                            removedGoalCount++;
+                            revertedSaved = round2(revertedSaved + num(c.amount, 0));
+                        } else {
+                            keptContribs.push(c);
+                        }
+                    });
+                    if (keptContribs.length !== g.contributions.length) {
+                        g.contributions = keptContribs;
+                        if (typeof g.saved === 'number') {
+                            g.saved = Math.max(0, round2(g.saved - revertedSaved));
+                        }
+                    }
+                });
+            }
+
+            /* 4 · Limpiar marcas de idempotencia del mes en DineroApp para permitir re-ejecución si se vuelve a confirmar */
+            if (dineroState.budgetDistributedMonths && typeof dineroState.budgetDistributedMonths === 'object') {
+                delete dineroState.budgetDistributedMonths[mk];
+            }
+            if (dineroState.distributedMonths && typeof dineroState.distributedMonths === 'object') {
+                delete dineroState.distributedMonths[mk];
+            }
         }
 
-        if (removedTxCount > 0 || removedWalletCount > 0) {
-            persistDineroAndAccounts(dineroState, { reason: 'shared-contribution-reverted', pid, month: mk });
+        if (ctrl) {
+            delete ctrl.commonTransferred;
+            ctrl.transferred = {};
         }
 
-        return { removedTxCount, removedWalletCount };
+        if (removedTxCount > 0 || removedWalletCount > 0 || removedGoalCount > 0) {
+            persistDineroAndAccounts(dineroState, { reason: 'shared-budget-reverted', pid, month: mk });
+        }
+
+        return { removedTxCount, removedWalletCount, removedGoalCount };
     }
 
     function getSharedContributionRules(mk) {
@@ -1791,10 +2258,11 @@ const IngresosModulo = (function () {
     function renderControlTable() {
         const ids = people();
         const ctrl = state.monthlyControl[ui.month] || { theoretical: {}, real: {}, confirmed: {}, transferred: {} };
+        const commonTransferred = ctrl.commonTransferred;
         return `<div class="ip-control-card">
             <div class="ip-ded-head">
                 <strong>Control del Mes · ${monthLabel(ui.month)}</strong>
-                <span style="font-size:11px;color:var(--text-muted);font-weight:500;">Pulsa ✔ al cobrar para traspasar (o vuelve a pulsar para desconfirmar y editar)</span>
+                <span style="font-size:11px;color:var(--text-muted);font-weight:500;">Pulsa ✔ al cobrar cada nómina; al confirmar ambos se registra un movimiento por cuenta común con su presupuesto</span>
             </div>
             <div class="ip-control-grid-2">
                 ${ids.map(pid => {
@@ -1804,10 +2272,14 @@ const IngresosModulo = (function () {
                     const theo = ctrl.theoretical && ctrl.theoretical[pid] != null ? ctrl.theoretical[pid] : theoreticalMonthly(pid, ui.month);
                     const realVal = ctrl.real && ctrl.real[pid] != null ? ctrl.real[pid] : null;
                     const confirmed = !!(ctrl.confirmed && ctrl.confirmed[pid]);
-                    const transferred = ctrl.transferred && ctrl.transferred[pid];
+                    const accountsSummary = (commonTransferred && Array.isArray(commonTransferred.accounts) && commonTransferred.accounts.length)
+                        ? commonTransferred.accounts.map(a => `${a.accountName}: ${fmtEur(a.amount)}`).join(', ')
+                        : '';
                     const tickTitle = confirmed
-                        ? `Cobro confirmado (${transferred ? 'Traspasado: ' + fmtEur(transferred.amount) : 'Confirmado'}) · Clic para desconfirmar / echar marcha atrás`
-                        : `Confirmar cobro (${payInfo.display}) y traspasar aporte común a cuentas y wallets`;
+                        ? (accountsSummary
+                            ? `Cobro confirmado · Presupuesto común ingresado (${accountsSummary}) · Clic para desconfirmar y revertir`
+                            : `Cobro confirmado · Pendiente del otro titular para registrar en cuentas comunes · Clic para desconfirmar`)
+                        : `Confirmar cobro (${payInfo.display}) · Al confirmar ambos se ingresará el presupuesto en cada cuenta común`;
                     return `<div class="ip-control-row" style="--pc:${person.color}">
                         <div class="ip-control-name">
                             <span class="ip-avatar sm" style="background:${person.color}">${esc(person.initial || '?')}</span>
@@ -2023,6 +2495,7 @@ const IngresosModulo = (function () {
     }
 
     function renderTable(ids) {
+        ensurePickerStyles();
         const isExpanded = ui.expCol !== 'extra';
         const isExtraExpanded = ui.showExtraExpanded;
 
@@ -2036,12 +2509,25 @@ const IngresosModulo = (function () {
             const mk = addMonths(baseStartMk, i);
             if (mk < MIN_MONTH) continue;
             const exMonth = getExtraDistribution(mk);
-            const rowData = { month: mk, exMonth, theoretical: {}, real: {}, savings: {}, trips: {}, personal: {}, breakdown: {} };
+            const rowData = {
+                month: mk,
+                exMonth,
+                theoretical: {},
+                real: {},
+                savings: {},
+                trips: {},
+                personal: {},
+                breakdown: {},
+                hasExtraPay: false,
+                hasBonus: false
+            };
             let hasAny = false;
 
             ids.forEach(pid => {
                 const items = getMonthExtras(pid, mk);
                 if (items.length) hasAny = true;
+                if (items.some(it => it.type === 'extraordinaria')) rowData.hasExtraPay = true;
+                if (items.some(it => it.type === 'bonus')) rowData.hasBonus = true;
 
                 const overrides = state.extraPayments[mk]?.[pid] || {};
                 const realItems = overrides.realItems || {};
@@ -2057,6 +2543,7 @@ const IngresosModulo = (function () {
                 rowData.trips[pid] = round2(valFinal * exMonth.trips / 100);
                 rowData.personal[pid] = round2(valFinal * exMonth.personal / 100);
                 rowData.breakdown[pid] = items.map(e => Object.assign({}, e, {
+                    isConfirmed: realItems[e.id] != null,
                     effectiveAmount: realItems[e.id] != null ? num(realItems[e.id], 0) : e.amount
                 }));
             });
@@ -2072,42 +2559,44 @@ const IngresosModulo = (function () {
 
         const otherCols = ['savings', 'trips', 'personal'].filter(c => c !== ui.expCol);
         const colLabels = { savings: 'Ahorro', trips: 'Viajes', personal: 'Personal' };
+        const colColors = { savings: 'var(--success)', trips: 'var(--info)', personal: 'var(--warning)' };
+
+        const renderPersonSubHeaders = () => ids.map((pid, idx) => {
+            const person = getPerson(pid);
+            return `<th class="ip-th-sub ${idx === 0 ? 'ip-th-sub-first' : ''}">
+                <span class="ip-cat-dot" style="background:${esc(person.color || 'var(--primary)')}"></span>${esc(person.name)}
+            </th>`;
+        }).join('') + `<th class="ip-th-sub ip-th-sub-last">Total</th>`;
 
         let headHtml = '';
         if (!isExpanded && !isExtraExpanded) {
             headHtml = `
             <tr>
-                <th style="text-align:left;padding-left:12px">Mes</th>
-                <th class="ip-th-clickable" data-action="expand-extra-col">Paga Extra ↕</th>
-                <th class="ip-th-clickable" data-action="expand-col" data-col="savings">Ahorro ↕</th>
-                <th class="ip-th-clickable" data-action="expand-col" data-col="trips">Viajes ↕</th>
-                <th class="ip-th-clickable" data-action="expand-col" data-col="personal">Personal ↕</th>
+                <th class="ip-th-left">Mes</th>
+                <th class="ip-th-clickable" data-action="expand-extra-col">Paga Extra <span class="ip-th-arrow">↕</span></th>
+                <th class="ip-th-clickable" data-action="expand-col" data-col="savings"><span class="ip-cat-dot" style="background:var(--success)"></span>Ahorro <span class="ip-th-arrow">↕</span></th>
+                <th class="ip-th-clickable" data-action="expand-col" data-col="trips"><span class="ip-cat-dot" style="background:var(--info)"></span>Viajes <span class="ip-th-arrow">↕</span></th>
+                <th class="ip-th-clickable" data-action="expand-col" data-col="personal"><span class="ip-cat-dot" style="background:var(--warning)"></span>Personal <span class="ip-th-arrow">↕</span></th>
             </tr>`;
         } else if (isExtraExpanded) {
             headHtml = `
             <tr>
-                <th rowspan="2" style="text-align:left;padding-left:12px">Mes</th>
-                <th colspan="${ids.length + 1}" class="ip-th-clickable" data-action="reset-extra-col">Paga Extra ↙</th>
-                <th rowspan="2" class="ip-th-clickable" data-action="expand-col" data-col="savings">Ahorro ↕</th>
-                <th rowspan="2" class="ip-th-clickable" data-action="expand-col" data-col="trips">Viajes ↕</th>
-                <th rowspan="2" class="ip-th-clickable" data-action="expand-col" data-col="personal">Personal ↕</th>
+                <th rowspan="2" class="ip-th-left">Mes</th>
+                <th colspan="${ids.length + 1}" class="ip-th-clickable ip-th-group" data-action="reset-extra-col">Paga Extra <span class="ip-th-arrow">↙</span></th>
+                <th rowspan="2" class="ip-th-clickable" data-action="expand-col" data-col="savings"><span class="ip-cat-dot" style="background:var(--success)"></span>Ahorro <span class="ip-th-arrow">↕</span></th>
+                <th rowspan="2" class="ip-th-clickable" data-action="expand-col" data-col="trips"><span class="ip-cat-dot" style="background:var(--info)"></span>Viajes <span class="ip-th-arrow">↕</span></th>
+                <th rowspan="2" class="ip-th-clickable" data-action="expand-col" data-col="personal"><span class="ip-cat-dot" style="background:var(--warning)"></span>Personal <span class="ip-th-arrow">↕</span></th>
             </tr>
-            <tr>
-                ${ids.map(pid => `<th>${esc(getPerson(pid).name)}</th>`).join('')}
-                <th>Total</th>
-            </tr>`;
+            <tr>${renderPersonSubHeaders()}</tr>`;
         } else {
             headHtml = `
             <tr>
-                <th rowspan="2" style="text-align:left;padding-left:12px">Mes</th>
-                <th rowspan="2" class="ip-th-clickable" data-action="expand-extra-col">Paga Extra ↕</th>
-                <th colspan="${ids.length + 1}" class="ip-th-clickable" data-action="reset-col">${esc(expName)} ↙</th>
-                ${otherCols.map(c => `<th rowspan="2" class="ip-th-clickable" data-action="expand-col" data-col="${c}">${colLabels[c]} ↕</th>`).join('')}
+                <th rowspan="2" class="ip-th-left">Mes</th>
+                <th rowspan="2" class="ip-th-clickable" data-action="expand-extra-col">Paga Extra <span class="ip-th-arrow">↕</span></th>
+                <th colspan="${ids.length + 1}" class="ip-th-clickable ip-th-group" data-action="reset-col"><span class="ip-cat-dot" style="background:${colColors[ui.expCol]}"></span>${esc(expName)} <span class="ip-th-arrow">↙</span></th>
+                ${otherCols.map(c => `<th rowspan="2" class="ip-th-clickable" data-action="expand-col" data-col="${c}"><span class="ip-cat-dot" style="background:${colColors[c]}"></span>${colLabels[c]} <span class="ip-th-arrow">↕</span></th>`).join('')}
             </tr>
-            <tr>
-                ${ids.map(pid => `<th>${esc(getPerson(pid).name)}</th>`).join('')}
-                <th>Total</th>
-            </tr>`;
+            <tr>${renderPersonSubHeaders()}</tr>`;
         }
 
         const totalColSpan = (!isExpanded && !isExtraExpanded) ? 5 : (4 + ids.length + 1);
@@ -2118,52 +2607,65 @@ const IngresosModulo = (function () {
             const rowSavingsTotal = round2(ids.reduce((s, pid) => s + (r.savings[pid] || 0), 0));
             const rowTripsTotal = round2(ids.reduce((s, pid) => s + (r.trips[pid] || 0), 0));
             const rowPersonalTotal = round2(ids.reduce((s, pid) => s + (r.personal[pid] || 0), 0));
+            const anyConfirmed = ids.some(pid => r.real[pid] != null);
             const isRowOpen = ui.expandedRows.has(r.month);
+            const isSelectedMonth = r.month === ui.month;
+
+            const monthBadges = [
+                r.hasExtraPay ? `<span class="ip-month-tag">Extra</span>` : '',
+                r.hasBonus ? `<span class="ip-month-tag bonus">Bonus</span>` : ''
+            ].join('');
 
             let cellsHtml = '';
             if (!isExpanded && !isExtraExpanded) {
                 cellsHtml = `
-                    <td><strong>${fmtEur(rowExtraTotal)}</strong></td>
+                    <td><strong>${fmtEur(rowExtraTotal)}</strong>${anyConfirmed ? `<span class="ip-confirmed-check" title="Cobro confirmado">✔</span>` : ''}</td>
                     <td>${fmtEur(rowSavingsTotal)}</td>
                     <td>${fmtEur(rowTripsTotal)}</td>
                     <td>${fmtEur(rowPersonalTotal)}</td>`;
             } else if (isExtraExpanded) {
                 cellsHtml = `
-                    ${ids.map(pid => `<td>${fmtEur(getEffectiveExtra(pid))}${r.real[pid] != null ? ' <span title="Confirmado">✔</span>' : ''}</td>`).join('')}
-                    <td><strong>${fmtEur(rowExtraTotal)}</strong></td>
+                    ${ids.map((pid, idx) => `<td class="${idx === 0 ? 'ip-td-group-start' : ''}">${fmtEur(getEffectiveExtra(pid))}${r.real[pid] != null ? `<span class="ip-confirmed-check" title="Confirmado">✔</span>` : ''}</td>`).join('')}
+                    <td class="ip-td-group-end"><strong>${fmtEur(rowExtraTotal)}</strong></td>
                     <td>${fmtEur(rowSavingsTotal)}</td>
                     <td>${fmtEur(rowTripsTotal)}</td>
                     <td>${fmtEur(rowPersonalTotal)}</td>`;
             } else {
                 const expTotal = round2(ids.reduce((s, pid) => s + (r[ui.expCol][pid] || 0), 0));
                 cellsHtml = `
-                    <td><strong>${fmtEur(rowExtraTotal)}</strong></td>
-                    ${ids.map(pid => `<td>${fmtEur(r[ui.expCol][pid] || 0)}</td>`).join('')}
-                    <td><strong>${fmtEur(expTotal)}</strong></td>
+                    <td><strong>${fmtEur(rowExtraTotal)}</strong>${anyConfirmed ? `<span class="ip-confirmed-check" title="Cobro confirmado">✔</span>` : ''}</td>
+                    ${ids.map((pid, idx) => `<td class="${idx === 0 ? 'ip-td-group-start' : ''}">${fmtEur(r[ui.expCol][pid] || 0)}</td>`).join('')}
+                    <td class="ip-td-group-end"><strong>${fmtEur(expTotal)}</strong></td>
                     ${otherCols.map(c => `<td>${fmtEur(round2(ids.reduce((s, pid) => s + (r[c][pid] || 0), 0)))}</td>`).join('')}`;
             }
 
             let detailRowHtml = '';
             if (isRowOpen) {
-                const detailContent = ids.map(pid => {
+                const detailCards = ids.map(pid => {
                     const person = getPerson(pid);
                     const items = r.breakdown[pid] || [];
                     if (!items.length) return '';
-                    return `<div style="margin-bottom:4px;">
-                        <strong style="color:${esc(person.color || 'var(--text)')};">${esc(person.name)}:</strong>
-                        ${items.map(it => `${esc(it.label)} (<b>${fmtEur(it.effectiveAmount)}</b>)`).join(' · ')}
+                    return `<div class="ip-sub-person-card">
+                        <div class="ip-sub-person-head">
+                            <span class="ip-cat-dot" style="background:${esc(person.color || 'var(--primary)')}"></span>
+                            <span>${esc(person.name)}</span>
+                        </div>
+                        ${items.map(it => `<div class="ip-sub-item-line">
+                            <span>${esc(it.label)}${it.isConfirmed ? ' <span class="ip-confirmed-check">✔</span>' : ''}</span>
+                            <strong>${fmtEur(it.effectiveAmount)}</strong>
+                        </div>`).join('')}
                     </div>`;
                 }).filter(Boolean).join('');
 
                 detailRowHtml = `<tr class="ip-sub-row">
-                    <td colspan="${totalColSpan}" style="text-align:left;padding:8px 14px;background:var(--bg);font-size:11.5px;color:var(--text-secondary);">
-                        ${detailContent || 'Sin desglose adicional'}
+                    <td colspan="${totalColSpan}">
+                        <div class="ip-sub-grid">${detailCards || 'Sin desglose adicional'}</div>
                     </td>
                 </tr>`;
             }
 
-            return `<tr data-action="toggle-row" data-month="${r.month}" style="cursor:pointer;" title="Clic para ver desglose por persona">
-                <td style="text-align:left;padding-left:12px;font-weight:600;">${isRowOpen ? '▾' : '▸'} ${monthLabel(r.month)}</td>
+            return `<tr class="ip-main-row ${isRowOpen ? 'is-open' : ''} ${isSelectedMonth ? 'is-selected-month' : ''}" data-action="toggle-row" data-month="${r.month}" title="Clic para ver desglose por persona">
+                <td class="ip-td-month"><span class="ip-row-caret">${isRowOpen ? '▾' : '▸'}</span>${monthLabel(r.month)}${monthBadges}</td>
                 ${cellsHtml}
             </tr>${detailRowHtml}`;
         }).join('');
@@ -2174,28 +2676,28 @@ const IngresosModulo = (function () {
         let footHtml = '';
         if (!isExpanded && !isExtraExpanded) {
             footHtml = `<tr class="ip-total-row">
-                <td style="text-align:left;padding-left:12px"><strong>Total 12 meses</strong></td>
-                <td><strong>${fmtEur(totalExtraAll)}</strong></td>
-                <td><strong>${fmtEur(round2(sumAll('savings')))}</strong></td>
-                <td><strong>${fmtEur(round2(sumAll('trips')))}</strong></td>
-                <td><strong>${fmtEur(round2(sumAll('personal')))}</strong></td>
+                <td class="ip-td-month">Total 12 meses</td>
+                <td>${fmtEur(totalExtraAll)}</td>
+                <td>${fmtEur(round2(sumAll('savings')))}</td>
+                <td>${fmtEur(round2(sumAll('trips')))}</td>
+                <td>${fmtEur(round2(sumAll('personal')))}</td>
             </tr>`;
         } else if (isExtraExpanded) {
             footHtml = `<tr class="ip-total-row">
-                <td style="text-align:left;padding-left:12px"><strong>Total 12 meses</strong></td>
-                ${ids.map(pid => `<td><strong>${fmtEur(totalExtraPerson(pid))}</strong></td>`).join('')}
-                <td><strong>${fmtEur(totalExtraAll)}</strong></td>
-                <td><strong>${fmtEur(round2(sumAll('savings')))}</strong></td>
-                <td><strong>${fmtEur(round2(sumAll('trips')))}</strong></td>
-                <td><strong>${fmtEur(round2(sumAll('personal')))}</strong></td>
+                <td class="ip-td-month">Total 12 meses</td>
+                ${ids.map((pid, idx) => `<td class="${idx === 0 ? 'ip-td-group-start' : ''}">${fmtEur(totalExtraPerson(pid))}</td>`).join('')}
+                <td class="ip-td-group-end">${fmtEur(totalExtraAll)}</td>
+                <td>${fmtEur(round2(sumAll('savings')))}</td>
+                <td>${fmtEur(round2(sumAll('trips')))}</td>
+                <td>${fmtEur(round2(sumAll('personal')))}</td>
             </tr>`;
         } else {
             footHtml = `<tr class="ip-total-row">
-                <td style="text-align:left;padding-left:12px"><strong>Total 12 meses</strong></td>
-                <td><strong>${fmtEur(totalExtraAll)}</strong></td>
-                ${ids.map(pid => `<td><strong>${fmtEur(round2(sum(ui.expCol, pid)))}</strong></td>`).join('')}
-                <td><strong>${fmtEur(round2(sumAll(ui.expCol)))}</strong></td>
-                ${otherCols.map(c => `<td><strong>${fmtEur(round2(sumAll(c)))}</strong></td>`).join('')}
+                <td class="ip-td-month">Total 12 meses</td>
+                <td>${fmtEur(totalExtraAll)}</td>
+                ${ids.map((pid, idx) => `<td class="${idx === 0 ? 'ip-td-group-start' : ''}">${fmtEur(round2(sum(ui.expCol, pid)))}</td>`).join('')}
+                <td class="ip-td-group-end">${fmtEur(round2(sumAll(ui.expCol)))}</td>
+                ${otherCols.map(c => `<td>${fmtEur(round2(sumAll(c)))}</td>`).join('')}
             </tr>`;
         }
 
@@ -3257,7 +3759,7 @@ const IngresosModulo = (function () {
         const ctrl = state.monthlyControl[mk];
         if (!ctrl) return false;
 
-        /* Elimina primero las transacciones en cuentas y wallets del módulo Dinero */
+        /* Elimina los movimientos de presupuesto por cuenta común del mes si ya estaban registrados */
         const rev = revertSharedContributionTransfer(pid, mk);
 
         if (ctrl.confirmed) delete ctrl.confirmed[pid];
@@ -3267,7 +3769,7 @@ const IngresosModulo = (function () {
 
         const totalDeleted = (rev.removedTxCount || 0) + (rev.removedWalletCount || 0);
         if (totalDeleted > 0) {
-            toast(`Cobro de ${getPerson(pid).name} desconfirmado y ${totalDeleted} movimiento(s) eliminado(s) de Dinero`, 'info');
+            toast(`Cobro de ${getPerson(pid).name} desconfirmado y ${totalDeleted} movimiento(s) de cuentas comunes revertido(s) en Dinero`, 'info');
         } else {
             toast(`Cobro de ${getPerson(pid).name} restablecido; ya puedes modificarlo`, 'info');
         }
@@ -3279,31 +3781,42 @@ const IngresosModulo = (function () {
         mk = clampMinMonth(mk || ui.month);
         const theo = theoreticalMonthly(pid, mk);
         if (!state.monthlyControl[mk]) state.monthlyControl[mk] = { theoretical: {}, real: {}, confirmed: {}, transferred: {} };
+        if (!state.monthlyControl[mk].confirmed) state.monthlyControl[mk].confirmed = {};
         if (!state.monthlyControl[mk].transferred) state.monthlyControl[mk].transferred = {};
 
+        const hadPrevCommonTransfer = !!state.monthlyControl[mk].commonTransferred;
         const val = realAmount != null ? Math.max(0, round2(num(realAmount))) : (
             state.monthlyControl[mk].real[pid] != null ? state.monthlyControl[mk].real[pid] : theo
         );
-
-        /* Si ya estaba traspasado y se actualiza el importe real, revierte el traspaso previo antes de crear el nuevo */
-        const hadPrevTransfer = !!state.monthlyControl[mk].transferred[pid];
-        if (hadPrevTransfer && realAmount != null) {
-            revertSharedContributionTransfer(pid, mk);
-            delete state.monthlyControl[mk].transferred[pid];
-        }
 
         state.monthlyControl[mk].theoretical[pid] = theo;
         state.monthlyControl[mk].real[pid] = val;
         state.monthlyControl[mk].confirmed[pid] = true;
 
         const res = executeSharedContributionTransfer(pid, mk);
-        if (hadPrevTransfer && realAmount != null) {
-            const newDist = getDistributionAmounts(pid, mk);
-            toast(`Cobro real actualizado a ${fmtEur(val)} y movimientos recalculados en Dinero (equidad: ${fmtPct(newDist.share)})`, 'success');
-        } else if (res.totalTransferred > 0) {
-            toast(`Traspasado ${fmtEur(res.totalTransferred)} a ${res.accountsCount} cuenta(s) común(es) y ${res.walletsCount} wallet(s)`, 'success');
+        const personName = getPerson(pid).name;
+        const accBreakdown = (res.accounts && res.accounts.length)
+            ? res.accounts.map(a => `${a.accountName}: ${fmtEur(a.amount)}`).join(' · ')
+            : '';
+        const distInfo = res.distributedTotal > 0 ? ` · Repartido en presupuesto: ${fmtEur(res.distributedTotal)}` : '';
+
+        if (hadPrevCommonTransfer && realAmount != null) {
+            toast(
+                `Cobro real de ${personName} actualizado a ${fmtEur(val)} (reparto por equidad actualizado)`,
+                'success'
+            );
+        } else if (res.waitingOther) {
+            toast(
+                `Cobro de ${personName} (${fmtEur(val)}) confirmado. Pendiente de ${res.pendingNames.join(' y ')} para registrar el reparto en cuentas comunes`,
+                'success'
+            );
+        } else if (res.totalTransferred > 0 && accBreakdown) {
+            toast(
+                `Ambos cobros confirmados · Cuentas comunes: ${accBreakdown}${distInfo}`,
+                'success'
+            );
         } else {
-            toast(`Cobro confirmado para ${getPerson(pid).name}`, 'success');
+            toast(`Cobro confirmado para ${personName}`, 'success');
         }
         return res;
     }

@@ -29,58 +29,265 @@
     'use strict';
 
     /* =========================================================================
-       1. DATOS BASE (mockData)
+       1. CONSTANTES Y METADATOS DE CATEGORÍAS Y ESTADOS
        ========================================================================= */
-    const mockData = {
-        savings: {
-            goalTotal: 0,
-            contributions: []
-        },
-        trips: []
-    };
+    const CSS_ID = 'tm-viajes-styles';
 
-    /* =========================================================================
-       2. CATÁLOGO DE CATEGORÍAS Y ESTADOS
-       ========================================================================= */
     const CATEGORY_META = {
-        'Avión':       { icon: '✈️', color: '#0ea5e9' },
-        'Transporte':  { icon: '🚆', color: '#2563eb' },
+        'Avión':       { icon: '✈️', color: '#2563eb' },
+        'Transporte':  { icon: '🚆', color: '#06b6d4' },
         'Alojamiento': { icon: '🏨', color: '#7c3aed' },
         'Comida':      { icon: '🍽️', color: '#f59e0b' },
         'Actividades': { icon: '🎟️', color: '#10b981' },
+        'Seguro':      { icon: '🛡️', color: '#0ea5e9' },
         'Compras':     { icon: '🛍️', color: '#ec4899' },
-        'Seguro':      { icon: '🛡️', color: '#06b6d4' },
         'Otros':       { icon: '📦', color: '#64748b' }
     };
 
     const ITEM_STATUS_META = {
-        no_reservado: { label: 'No reservado', icon: '⬜', short: 'Sin reservar', cls: 'st-none' },
-        reservado:    { label: 'Reservado (pendiente pago)', icon: '🔖', short: 'Reservado', cls: 'st-res' },
-        pagado:       { label: 'Pagado', icon: '✅', short: 'Pagado', cls: 'st-paid' }
+        no_reservado: { icon: '⬜', short: 'Sin reservar', label: 'No reservado' },
+        reservado:    { icon: '🔖', short: 'Reservado',    label: 'Reservado (pendiente de pago)' },
+        pagado:       { icon: '✅', short: 'Pagado',       label: 'Pagado' }
     };
 
     /* =========================================================================
-       3. CSS DEL MÓDULO (Inyectado automáticamente en <head>)
+       2. DATOS INICIALES POR DEFECTO (Si aún no existe almacenamiento previo)
        ========================================================================= */
-    const CSS_ID = 'trip-manager-styles';
-    function moduleCSS() { return `
+    const mockData = {
+        savings: {
+            goalTotal: 3000,
+            contributions: [
+                { amount: 600, date: '2026-01-15', payer: 'Nena', note: 'Aportación inicial fondo viajes' },
+                { amount: 600, date: '2026-02-15', payer: 'Bombón', note: 'Aportación mensual viajes' }
+            ]
+        },
+        trips: [
+            {
+                id: 'trip-roma-demo',
+                name: 'Escapada a Roma',
+                destination: 'Roma, Italia',
+                image: 'https://images.unsplash.com/photo-1552832230-c0197dd311b5?auto=format&fit=crop&w=1200&q=80',
+                startDate: '2026-05-14',
+                endDate: '2026-05-17',
+                travelers: ['Nena', 'Bombón'],
+                budgetLimit: 1650,
+                notes: 'Llevar calzado cómodo y reservar entradas al Coliseo con antelación.',
+                categories: [
+                    {
+                        id: 'cat-avion',
+                        name: 'Avión',
+                        icon: '✈️',
+                        items: [
+                            {
+                                id: 'item-vuelo-roma',
+                                subcategory: 'Vuelos ida y vuelta Madrid - Roma',
+                                provider: 'Iberia',
+                                city: 'Roma',
+                                total: 340,
+                                dueDate: '2026-04-01',
+                                payments: [
+                                    { id: 'pay-1', amount: 340, date: '2026-02-20', payer: 'Ambos', method: 'Tarjeta de crédito' }
+                                ]
+                            }
+                        ]
+                    },
+                    {
+                        id: 'cat-alojamiento',
+                        name: 'Alojamiento',
+                        icon: '🏨',
+                        items: [
+                            {
+                                id: 'item-hotel-roma',
+                                subcategory: 'Hotel Boutique Monti (3 noches)',
+                                provider: 'Booking.com',
+                                city: 'Roma',
+                                total: 540,
+                                dueDate: '2026-05-01',
+                                payments: [
+                                    { id: 'pay-2', amount: 180, date: '2026-03-01', payer: 'Nena', method: 'Tarjeta de débito' }
+                                ]
+                            }
+                        ]
+                    },
+                    { id: 'cat-transporte', name: 'Transporte', icon: '🚆', items: [] },
+                    { id: 'cat-comida', name: 'Comida', icon: '🍽️', items: [] },
+                    { id: 'cat-actividades', name: 'Actividades', icon: '🎟️', items: [] },
+                    { id: 'cat-otros', name: 'Otros', icon: '📦', items: [] }
+                ],
+                days: [
+                    {
+                        date: '2026-05-14',
+                        items: [
+                            {
+                                id: 'di-1',
+                                activityId: 'act-1',
+                                category: 'Transporte',
+                                description: 'Leonardo Express Aeropuerto → Termini',
+                                time: '11:30–12:05',
+                                budgeted: 28,
+                                real: 28,
+                                status: 'pagado',
+                                dueDate: '',
+                                notifyDaysBefore: 0,
+                                notes: '2 billetes tren directo'
+                            },
+                            {
+                                id: 'di-2',
+                                activityId: 'act-2',
+                                category: 'Comida',
+                                description: 'Almuerzo Trattoria en Monti',
+                                time: '14:00–15:30',
+                                budgeted: 55,
+                                real: 0,
+                                status: 'no_reservado',
+                                dueDate: '',
+                                notifyDaysBefore: 0,
+                                notes: ''
+                            }
+                        ]
+                    },
+                    {
+                        date: '2026-05-15',
+                        items: [
+                            {
+                                id: 'di-3',
+                                activityId: 'act-3',
+                                category: 'Actividades',
+                                description: 'Entradas Coliseo, Foro y Palatino',
+                                time: '09:30–12:30',
+                                budgeted: 48,
+                                real: 48,
+                                status: 'reservado',
+                                dueDate: '2026-05-10',
+                                notifyDaysBefore: 15,
+                                notes: 'Pase Arena incluido'
+                            }
+                        ]
+                    },
+                    { date: '2026-05-16', items: [] },
+                    { date: '2026-05-17', items: [] }
+                ],
+                activities: [
+                    {
+                        id: 'act-1',
+                        day: '2026-05-14',
+                        category: 'Transporte',
+                        title: 'Leonardo Express Aeropuerto → Termini',
+                        time: '11:30–12:05',
+                        location: 'Roma Termini',
+                        mapUrl: 'https://www.google.com/maps/search/?api=1&query=Roma+Termini',
+                        cost: 28,
+                        payer: 'Nena',
+                        notes: '2 billetes tren directo',
+                        paid: true
+                    },
+                    {
+                        id: 'act-2',
+                        day: '2026-05-14',
+                        category: 'Comida',
+                        title: 'Almuerzo Trattoria en Monti',
+                        time: '14:00–15:30',
+                        location: 'Rione Monti, Roma',
+                        mapUrl: '',
+                        cost: 55,
+                        payer: 'Bombón',
+                        notes: '',
+                        paid: false
+                    },
+                    {
+                        id: 'act-4',
+                        day: '2026-05-14',
+                        category: 'Actividades',
+                        title: 'Paseo al atardecer por Fontana di Trevi y Panteón',
+                        time: '18:30–20:30',
+                        location: 'Fontana di Trevi, Roma',
+                        mapUrl: 'https://www.google.com/maps/dir/Fontana+di+Trevi,+Roma/Pantheon,+Roma',
+                        cost: 0,
+                        payer: 'Nena',
+                        notes: 'Ruta a pie gratuita por el centro histórico',
+                        paid: false
+                    },
+                    {
+                        id: 'act-3',
+                        day: '2026-05-15',
+                        category: 'Actividades',
+                        title: 'Entradas Coliseo, Foro y Palatino',
+                        time: '09:30–12:30',
+                        location: 'Coliseo de Roma',
+                        mapUrl: 'https://www.google.com/maps/search/?api=1&query=Coliseo+Roma',
+                        cost: 48,
+                        payer: 'Nena',
+                        notes: 'Pase Arena incluido',
+                        paid: false
+                    }
+                ],
+                documents: [],
+                planningTips: [
+                    { topic: 'Agua potable', detail: 'Llevar cantimplora reutilizable para rellenar en las fuentes Nasone.' }
+                ],
+                planningNotes: '',
+                fundingSources: [
+                    {
+                        id: 'fs-1',
+                        name: 'Nena',
+                        icon: '👩',
+                        budgeted: 650,
+                        movements: [
+                            { id: 'pm-1', concept: 'Reserva hotel', amount: 180, date: '2026-03-01', paid: true }
+                        ]
+                    },
+                    {
+                        id: 'fs-2',
+                        name: 'Bombón',
+                        icon: '👨',
+                        budgeted: 650,
+                        movements: []
+                    },
+                    {
+                        id: 'fs-3',
+                        name: 'Fondo Ahorro Viajes',
+                        icon: '🏦',
+                        budgeted: 350,
+                        movements: [
+                            { id: 'pm-2', concept: 'Vuelos Iberia', amount: 340, date: '2026-02-20', paid: true }
+                        ]
+                    }
+                ]
+            }
+        ]
+    };
+
+    /* =========================================================================
+       3. ESTILOS ENCAPSULADOS DEL MÓDULO
+       ========================================================================= */
+    function moduleCSS() {
+        return `
         .tm-root {
-            --tm-primary: var(--primary, #2563eb);
-            --tm-primary-light: var(--primary-light, #dbeafe);
-            --tm-bg-card: var(--bg-card, #ffffff);
             --tm-bg: var(--bg, #f8fafc);
+            --tm-bg-card: var(--bg-card, #ffffff);
             --tm-text: var(--text, #0f172a);
-            --tm-text-secondary: var(--text-secondary, #64748b);
+            --tm-text-secondary: var(--text-secondary, #475569);
             --tm-text-muted: var(--text-muted, #94a3b8);
-            --tm-border: var(--border, #e2e8f0);
-            --tm-radius: var(--radius, 10px);
-            --tm-shadow: var(--shadow-md, 0 4px 6px -1px rgba(0,0,0,.08));
-            --tm-success: var(--success, #10b981);
-            --tm-warning: var(--warning, #f59e0b);
-            --tm-danger: var(--danger, #ef4444);
-            --tm-info: var(--info, #06b6d4);
-            font-family: inherit;
+            --tm-primary: var(--primary, #2563eb);
+            --tm-success: #10b981;
+            --tm-warning: #f59e0b;
+            --tm-danger: #ef4444;
+            --tm-border: var(--border, rgba(148, 163, 184, 0.25));
+            --tm-radius: 12px;
+            --tm-shadow: 0 8px 24px rgba(15, 23, 42, 0.08);
             color: var(--tm-text);
+            font-family: inherit;
+        }
+        body.dark .tm-root,
+        body.dark-mode .tm-root,
+        [data-theme="dark"] .tm-root {
+            --tm-bg: #0f172a;
+            --tm-bg-card: #1e293b;
+            --tm-text: #f8fafc;
+            --tm-text-secondary: #cbd5e1;
+            --tm-text-muted: #94a3b8;
+            --tm-border: rgba(148, 163, 184, 0.2);
+            --tm-shadow: 0 10px 28px rgba(0, 0, 0, 0.35);
         }
 
         /* Cabecera superior compacta en detalle */
@@ -123,6 +330,7 @@
             display: inline-flex;
             align-items: center;
             gap: 6px;
+            text-decoration: none;
         }
         .tm-btn:disabled { opacity: 0.55; cursor: not-allowed; transform: none !important; }
         .tm-btn-primary { background: var(--tm-primary); color: #fff; }
@@ -179,7 +387,7 @@
             margin-bottom: 14px;
             overflow-x: auto;
             scrollbar-width: none;
-            box-shadow: var(--shadow-sm, 0 1px 2px rgba(0,0,0,.04));
+            box-shadow: 0 1px 2px rgba(0,0,0,.04);
         }
         .tm-subtabs-top::-webkit-scrollbar { display: none; }
         .tm-subtab {
@@ -292,9 +500,7 @@
         .tm-legend-item { display: flex; align-items: center; gap: 8px; color: var(--tm-text-secondary); }
         .tm-legend-dot { width: 11px; height: 11px; border-radius: 3px; flex-shrink: 0; }
 
-        /* =========================================================
-           CONFIGURACIÓN Y CATEGORÍAS COMPACTA (2 Columnas)
-           ========================================================= */
+        /* Configuración y Categorías Compacta (2 Columnas) */
         .tm-config-grid {
             display: grid;
             grid-template-columns: minmax(310px, 390px) minmax(0, 1fr);
@@ -306,7 +512,7 @@
             border: 1px solid var(--tm-border);
             border-radius: 14px;
             padding: 14px;
-            box-shadow: var(--shadow-sm, 0 1px 3px rgba(0,0,0,.05));
+            box-shadow: 0 1px 3px rgba(0,0,0,.05);
         }
         .tm-config-cover {
             width: 100%;
@@ -361,7 +567,7 @@
             border: 1px solid var(--tm-border);
             border-radius: 14px;
             padding: 14px 16px;
-            box-shadow: var(--shadow-sm, 0 1px 3px rgba(0,0,0,.05));
+            box-shadow: 0 1px 3px rgba(0,0,0,.05);
         }
 
         /* Acordeón compacto de categorías */
@@ -414,7 +620,7 @@
         }
         .tm-detail-section-head h3 { margin: 0; font-size: 15.5px; display: flex; align-items: center; gap: 8px; }
 
-        /* Minicalendario interactivo + Panel Google Maps */
+        /* Minicalendario interactivo (sin mapa incrustado) */
         .tm-cal-strip-wrap {
             background: var(--tm-bg-card);
             border: 1px solid var(--tm-border);
@@ -422,78 +628,18 @@
             padding: 12px 14px;
             margin-bottom: 14px;
             display: flex;
-            align-items: stretch;
+            align-items: center;
             justify-content: space-between;
             gap: 16px;
             flex-wrap: wrap;
         }
         .tm-cal-left-col {
             display: flex;
-            flex-direction: column;
-            justify-content: space-between;
-            gap: 10px;
-            flex: 1 1 300px;
-            min-width: 0;
-        }
-        .tm-cal-map-panel {
-            flex: 1 1 380px;
-            min-width: 290px;
-            background: rgba(148,163,184,.06);
-            border: 1px solid var(--tm-border);
-            border-radius: 12px;
-            padding: 10px 12px;
-            display: flex;
-            flex-direction: column;
-            gap: 8px;
-        }
-        .tm-cal-map-head {
-            display: flex;
             align-items: center;
             justify-content: space-between;
-            gap: 8px;
+            gap: 16px;
             flex-wrap: wrap;
-        }
-        .tm-cal-map-head strong {
-            font-size: 12.5px;
-            display: flex;
-            align-items: center;
-            gap: 6px;
-        }
-        .tm-map-frame-wrap {
             width: 100%;
-            height: 165px;
-            border-radius: 9px;
-            overflow: hidden;
-            border: 1px solid var(--tm-border);
-            background: #e2e8f0;
-        }
-        .tm-map-frame-wrap iframe {
-            width: 100%;
-            height: 100%;
-            border: 0;
-            display: block;
-        }
-        .tm-map-stops-strip {
-            display: flex;
-            align-items: center;
-            gap: 5px;
-            flex-wrap: wrap;
-            font-size: 11px;
-            color: var(--tm-text-secondary);
-        }
-        .tm-map-stop-chip {
-            display: inline-flex;
-            align-items: center;
-            gap: 4px;
-            background: var(--tm-bg-card);
-            border: 1px solid var(--tm-border);
-            border-radius: 999px;
-            padding: 2px 8px;
-            font-weight: 600;
-            max-width: 170px;
-            overflow: hidden;
-            text-overflow: ellipsis;
-            white-space: nowrap;
         }
         .tm-mini-cal-row { display: flex; gap: 10px; flex-wrap: wrap; }
         .tm-mini-cal {
@@ -600,7 +746,7 @@
             padding: 14px;
             transition: border-color .2s ease, box-shadow .2s ease, transform .15s ease;
         }
-        .tm-day-card-h { flex: 0 0 385px; width: 385px; display: flex; flex-direction: column; }
+        .tm-day-card-h { flex: 0 0 435px; width: 435px; display: flex; flex-direction: column; }
         .tm-day-card.is-selected {
             border: 2px solid var(--tm-primary);
             box-shadow: 0 0 0 3px color-mix(in srgb, var(--tm-primary) 16%, transparent);
@@ -612,10 +758,6 @@
         .tm-day-card.is-today.is-selected {
             border-color: var(--tm-success);
             box-shadow: 0 0 0 3px color-mix(in srgb, var(--tm-success) 22%, transparent);
-        }
-        .tm-day-card.drop-target-day {
-            border: 2px dashed var(--tm-primary) !important;
-            background: color-mix(in srgb, var(--tm-primary) 7%, var(--tm-bg-card)) !important;
         }
         .tm-today-badge {
             display: inline-block;
@@ -658,26 +800,38 @@
         .tm-day-pill.pos strong { color: var(--tm-success); }
         .tm-day-pill.neg strong { color: var(--tm-danger); }
 
-        /* Layout de Presupuesto Diario: Carrusel izquierda + Resumen categorías derecha */
+        /* Layout unificado: Carrusel izquierda + Resumen categorías con flechitas derecha */
         .tm-daily-layout {
             display: grid;
-            grid-template-columns: minmax(0, 1fr) 300px;
+            grid-template-columns: minmax(0, 1fr) 320px;
             gap: 16px;
             align-items: start;
+        }
+        .tm-daily-layout.sidebar-collapsed {
+            grid-template-columns: minmax(0, 1fr) 235px;
         }
         .tm-daily-cat-sidebar {
             background: var(--tm-bg-card);
             border: 1px solid var(--tm-border);
             border-radius: 14px;
-            padding: 14px;
-            box-shadow: var(--shadow-sm, 0 1px 2px rgba(0,0,0,.04));
+            padding: 13px 14px;
+            box-shadow: 0 1px 2px rgba(0,0,0,.04);
         }
+        .tm-sidebar-toggle-head {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            cursor: pointer;
+            user-select: none;
+            padding: 2px 0;
+        }
+        .tm-sidebar-toggle-head:hover h4 { color: var(--tm-primary); }
         .tm-daily-cat-row {
             padding: 8px 10px;
             border-radius: 9px;
             border: 1px solid var(--tm-border);
             margin-bottom: 8px;
-            cursor: pointer;
             transition: all .15s ease;
             background: var(--tm-bg-card);
         }
@@ -687,100 +841,174 @@
             background: color-mix(in srgb, var(--tm-primary) 8%, var(--tm-bg-card));
             box-shadow: 0 0 0 2px color-mix(in srgb, var(--tm-primary) 20%, transparent);
         }
-
-        /* Líneas dentro de Presupuesto Diario con drag handle (sin columna estado ni borrar inline) */
-        .tm-dline {
-            display: grid;
-            grid-template-columns: 16px 1fr 66px 66px;
-            gap: 5px;
+        .tm-cat-row-top {
+            display: flex;
+            justify-content: space-between;
             align-items: center;
-            padding: 6px 4px;
-            border-top: 1px dashed var(--tm-border);
-            font-size: 12px;
-            transition: background .12s, transform .12s;
+            gap: 6px;
+            cursor: pointer;
         }
-        .tm-dline-head {
-            border-top: none;
-            padding: 2px 4px 4px;
+        .tm-cat-chev-btn {
+            background: none;
+            border: none;
+            color: var(--tm-text-muted);
+            cursor: pointer;
+            font-size: 10px;
+            padding: 2px 5px;
+            border-radius: 4px;
+            transition: transform .15s, color .15s;
+        }
+        .tm-cat-chev-btn:hover { color: var(--tm-primary); background: rgba(148,163,184,.12); }
+        .tm-cat-subitems {
+            margin-top: 7px;
+            padding-top: 6px;
+            border-top: 1px dashed var(--tm-border);
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+            font-size: 11px;
+        }
+        .tm-cat-subitem-line {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 6px;
+            color: var(--tm-text-secondary);
+        }
+
+        /* Fila unificada de Planificación + Presupuesto por día (ordenada por tiempo) */
+        .tm-unified-head {
+            display: grid;
+            grid-template-columns: 1fr 64px 64px;
+            gap: 6px;
+            padding: 2px 6px 5px;
             font-size: 9px;
             font-weight: 800;
             letter-spacing: .5px;
             text-transform: uppercase;
             color: var(--tm-text-muted);
         }
-        .tm-dline.over { background: rgba(239,68,68,.06); border-radius: 6px; }
-        .tm-dline.is-paid-line { background: rgba(16,185,129,.07); border-radius: 6px; }
-        .tm-dline.is-dragging { opacity: 0.45; }
-        .tm-dline.drop-before { border-top: 2.5px solid var(--tm-primary) !important; }
-        .tm-dline.drop-after  { border-bottom: 2.5px solid var(--tm-primary) !important; }
-
-        .tm-drag-handle {
-            cursor: grab;
-            color: var(--tm-text-muted);
-            font-size: 12px;
-            user-select: none;
-            text-align: center;
-            line-height: 1;
-        }
-        .tm-drag-handle:hover { color: var(--tm-primary); }
-        .tm-drag-handle:active { cursor: grabbing; }
-
-        .tm-status-tick {
-            width: 23px;
-            height: 23px;
-            border-radius: 6px;
-            border: 1.5px solid var(--tm-border);
-            background: var(--tm-bg);
-            cursor: pointer;
-            display: inline-flex;
-            align-items: center;
-            justify-content: center;
-            font-size: 12px;
-            padding: 0;
-            transition: transform .12s, border-color .12s, background .12s;
-        }
-        .tm-status-tick:hover { transform: scale(1.12); border-color: var(--tm-primary); }
-        .tm-status-tick.st-paid { border-color: var(--tm-success); background: rgba(16,185,129,.2); }
-        .tm-status-tick.st-res  { border-color: var(--tm-warning); background: rgba(245,158,11,.2); }
-
-        .tm-dline-info {
+        .tm-unified-list {
             display: flex;
             flex-direction: column;
-            min-width: 0;
-            justify-content: center;
-            cursor: pointer;
-            padding: 2px 4px;
-            border-radius: 5px;
-            transition: background .12s;
+            gap: 7px;
+            flex: 1;
         }
-        .tm-dline-info:hover { background: rgba(37,99,235,.08); }
-        .tm-dline-cat {
+        .tm-unified-row {
+            display: grid;
+            grid-template-columns: minmax(0, 1fr) 64px 64px;
+            gap: 6px;
+            align-items: center;
+            padding: 8px 9px;
+            border-radius: 10px;
+            border: 1px solid var(--tm-border);
+            border-left: 4px solid var(--act-color, var(--tm-primary));
+            background: var(--tm-bg-card);
+            transition: all .14s ease;
+        }
+        .tm-unified-row:hover {
+            border-color: var(--tm-primary);
+            box-shadow: 0 2px 8px rgba(15,23,42,.06);
+        }
+        .tm-unified-row.over {
+            background: rgba(239,68,68,.05);
+            border-color: rgba(239,68,68,.35);
+        }
+        .tm-unified-row.is-paid-line {
+            background: rgba(16,185,129,.06);
+        }
+        .tm-unified-row.no-budget {
+            grid-template-columns: minmax(0, 1fr) auto;
+        }
+        .tm-unified-main {
+            min-width: 0;
+            display: flex;
+            flex-direction: column;
+            gap: 3px;
+            cursor: pointer;
+        }
+        .tm-unified-top {
             display: flex;
             align-items: center;
             gap: 5px;
-            min-width: 0;
-            overflow: hidden;
-            text-overflow: ellipsis;
+            flex-wrap: wrap;
+        }
+        .tm-unified-title-row {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 6px;
+        }
+        .tm-unified-title {
+            font-size: 12.5px;
+            font-weight: 700;
+            color: var(--tm-text);
+            line-height: 1.25;
+            word-break: break-word;
+        }
+        .tm-add-budget-pill {
+            padding: 4px 8px;
+            border-radius: 7px;
+            border: 1px dashed var(--tm-border);
+            background: rgba(148,163,184,.07);
+            color: var(--tm-text-secondary);
+            font-size: 11px;
+            font-weight: 700;
+            cursor: pointer;
             white-space: nowrap;
-            font-weight: 700;
-            font-size: 11.5px;
+            font-family: inherit;
+            transition: all .14s ease;
         }
-        .tm-dline-cat::before {
-            content: "";
-            width: 7px;
-            height: 7px;
-            border-radius: 50%;
-            background: var(--dot, var(--tm-primary));
-            flex: none;
-        }
-        .tm-link-tag {
-            font-size: 9px;
-            padding: 1px 4px;
-            border-radius: 4px;
-            background: rgba(37,99,235,.12);
+        .tm-add-budget-pill:hover {
+            border-color: var(--tm-primary);
             color: var(--tm-primary);
-            font-weight: 700;
+            background: rgba(37,99,235,.08);
+        }
+
+        .tm-act-map-btn {
             flex: none;
+            width: 28px;
+            height: 28px;
+            border-radius: 7px;
+            border: 1px solid var(--tm-border);
+            background: var(--tm-bg);
+            color: var(--tm-text-secondary);
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            text-decoration: none;
+            transition: all .15s ease;
+        }
+        .tm-act-map-btn.has-url {
+            background: rgba(37,99,235,.12);
+            border-color: rgba(37,99,235,.45);
+            color: var(--tm-primary);
+        }
+        .tm-act-map-btn:hover {
+            background: var(--tm-primary);
+            border-color: var(--tm-primary);
+            color: #fff;
+            transform: scale(1.07);
+        }
+        .tm-act-cat-pill {
+            display: inline-flex;
+            align-items: center;
+            gap: 4px;
+            font-size: 10px;
+            font-weight: 700;
+            padding: 1px 7px;
+            border-radius: 999px;
+            background: color-mix(in srgb, var(--act-color, var(--tm-primary)) 14%, transparent);
+            color: var(--act-color, var(--tm-primary));
+        }
+        .tm-act-time { font-size: 11px; color: var(--tm-text-muted); font-weight: 600; }
+        .tm-act-note {
+            font-size: 10.5px;
+            color: var(--tm-text-secondary);
+            background: rgba(148,163,184,.08);
+            padding: 3px 6px;
+            border-radius: 6px;
+            line-height: 1.3;
         }
         .tm-due-tag {
             font-size: 9px;
@@ -807,6 +1035,24 @@
         .tm-input-xs.neg { border-color: var(--tm-danger); color: var(--tm-danger); font-weight: 700; }
         .tm-del { background: none; border: none; color: var(--tm-text-muted); cursor: pointer; font-size: 13px; padding: 0; }
         .tm-del:hover { color: var(--tm-danger); }
+
+        .tm-status-tick {
+            width: 23px;
+            height: 23px;
+            border-radius: 6px;
+            border: 1.5px solid var(--tm-border);
+            background: var(--tm-bg);
+            cursor: pointer;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 12px;
+            padding: 0;
+            transition: transform .12s, border-color .12s, background .12s;
+        }
+        .tm-status-tick:hover { transform: scale(1.12); border-color: var(--tm-primary); }
+        .tm-status-tick.st-paid { border-color: var(--tm-success); background: rgba(16,185,129,.2); }
+        .tm-status-tick.st-res  { border-color: var(--tm-warning); background: rgba(245,158,11,.2); }
 
         /* Mini-dial numérico flotante 100% OPACO */
         .tm-num-dial {
@@ -909,7 +1155,7 @@
             justify-content: flex-end;
         }
 
-        /* Selector de hora inicio y fin con botones rápidos */
+        /* Selector de hora inicio y fin */
         .tm-time-grid {
             display: grid;
             grid-template-columns: 1fr 1fr;
@@ -956,51 +1202,18 @@
             margin-top: 6px;
         }
 
-        /* Planificación diaria */
-        .tm-act-list { display: flex; flex-direction: column; gap: 8px; margin-top: 6px; flex: 1; }
-        .tm-act-card-clean {
-            display: flex;
-            flex-direction: column;
-            gap: 4px;
-            padding: 10px 12px;
-            border-radius: 10px;
+        .tm-ai-config-box {
             border: 1px solid var(--tm-border);
-            border-left: 4px solid var(--act-color, var(--tm-primary));
+            border-radius: 10px;
+            padding: 9px 12px;
+            background: rgba(148,163,184,.06);
+            font-size: 12px;
+        }
+        .tm-ai-config-box summary {
             cursor: pointer;
-            transition: all .15s;
-            background: var(--tm-bg-card);
-        }
-        .tm-act-card-clean:hover {
-            border-color: var(--tm-primary);
-            box-shadow: var(--tm-shadow);
-            transform: translateY(-1px);
-        }
-        .tm-act-top {
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            gap: 8px;
-        }
-        .tm-act-cat-pill {
-            display: inline-flex;
-            align-items: center;
-            gap: 5px;
-            font-size: 11px;
             font-weight: 700;
-            padding: 2px 8px;
-            border-radius: 999px;
-            background: color-mix(in srgb, var(--act-color, var(--tm-primary)) 14%, transparent);
-            color: var(--act-color, var(--tm-primary));
-        }
-        .tm-act-time { font-size: 11px; color: var(--tm-text-muted); font-weight: 600; }
-        .tm-act-desc { font-size: 13px; font-weight: 700; color: var(--tm-text); }
-        .tm-act-note {
-            font-size: 11.5px;
             color: var(--tm-text-secondary);
-            background: rgba(148,163,184,.08);
-            padding: 5px 8px;
-            border-radius: 6px;
-            line-height: 1.35;
+            user-select: none;
         }
 
         /* Pestaña Documentos */
@@ -1033,7 +1246,7 @@
         }
         .tm-doc-card:hover { box-shadow: var(--tm-shadow); }
 
-        /* Ahorro y financiación (Tarjetas por Pagador / Fuente con cabecera única superior) */
+        /* Ahorro y financiación */
         .tm-fund-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: 12px; margin-bottom: 16px; }
         .tm-fund-card { background: var(--tm-bg-card); border: 1px solid var(--tm-border); border-radius: 12px; padding: 13px 15px; }
         .tm-fund-card small { display: block; font-size: 10.5px; text-transform: uppercase; letter-spacing: .5px; color: var(--tm-text-muted); margin-bottom: 4px; }
@@ -1188,7 +1401,7 @@
         .tm-kv dt { color: var(--tm-text-muted); }
         .tm-kv dd { margin: 0; font-weight: 600; }
 
-        /* Tabla global de categorías */
+        /* Tabla global de categorías y filtros */
         .tm-empty { text-align: center; padding: 30px 18px; color: var(--tm-text-muted); font-size: 13px; }
         .tm-filterbar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 16px; }
         .tm-seg { display: inline-flex; background: rgba(148,163,184,.14); border: 1px solid var(--tm-border); border-radius: 999px; padding: 3px; gap: 2px; }
@@ -1217,10 +1430,11 @@
             .tm-metrics { grid-template-columns: 1fr; }
             .tm-form-grid { grid-template-columns: 1fr; }
             .tm-select { min-width: 160px; }
-            .tm-day-card-h { flex: 0 0 330px; width: 330px; }
+            .tm-day-card-h { flex: 0 0 345px; width: 345px; }
             .tm-modal { width: 100%; max-width: 100vw; max-height: 92vh; border-radius: 18px 18px 0 0; margin: auto 0 0 0; }
         }
-    `; }
+    `;
+    }
 
     /* =========================================================================
        4. CLASE PRINCIPAL TripManager
@@ -1242,17 +1456,16 @@
                 selectedDayIso: null,
                 dailyCatFilter: '',
                 dailyScope: 'day', // 'day' | 'all'
+                catSidebarCollapsed: false,
+                openDailyCatItems: {},
                 openCategories: {},
                 openPayers: {},
                 openGlobalPayers: {},
                 statusFilter: 'proximos',
-                monthFilter: '',
-                dayScroll: 0,
-                actScroll: 0
+                monthFilter: ''
             };
 
             this._activeDial = null;
-            this._dragState = null;
 
             this._onKeydown = (e) => {
                 if (e.key === 'Escape') {
@@ -1271,6 +1484,7 @@
             };
 
             this._onModuleChange = (e) => {
+                if (this._isInternalSync) return;
                 const src = e && e.detail && e.detail.source;
                 if (src === 'viajes') return;
                 this._reloadFromStorage();
@@ -1279,6 +1493,7 @@
                 }
             };
             this._onDataRefreshed = () => {
+                if (this._isInternalSync) return;
                 this._reloadFromStorage();
                 if (this.mounted && this.mount && this.mount.isConnected) {
                     try { this.render(); } catch (err) {}
@@ -1289,12 +1504,18 @@
 
             this._reloadFromStorage();
 
+            this._isInternalSync = false;
             this._persistTimer = null;
             this._persist = () => {
-                if (window.App && typeof App.saveStored === 'function') {
-                    App.saveStored('finanzas_viajes_v2', this.data);
-                } else {
-                    try { localStorage.setItem('finanzas_viajes_v2', JSON.stringify(this.data)); } catch (e) {}
+                this._isInternalSync = true;
+                try {
+                    if (window.App && typeof App.saveStored === 'function') {
+                        App.saveStored('finanzas_viajes_v2', this.data);
+                    } else {
+                        try { localStorage.setItem('finanzas_viajes_v2', JSON.stringify(this.data)); } catch (e) {}
+                    }
+                } finally {
+                    this._isInternalSync = false;
                 }
             };
             this._schedulePersist = () => {
@@ -1393,6 +1614,14 @@
             if (s) return s;
             if (e) return `Hasta ${e}`;
             return '—';
+        }
+
+        _timeSortKey(rawTime) {
+            const str = String(rawTime || '').trim();
+            if (!str || str === '—') return 99999;
+            const m = str.match(/\b([01]?\d|2[0-3]):([0-5]\d)\b/);
+            if (!m) return 99999;
+            return (parseInt(m[1], 10) * 60) + parseInt(m[2], 10);
         }
 
         _renderTimePickerWidget(prefix, startVal, endVal) {
@@ -1564,7 +1793,6 @@
             if (!Array.isArray(trip.documents)) trip.documents = [];
             if (!Array.isArray(trip.planningTips)) trip.planningTips = [];
             if (typeof trip.planningNotes !== 'string') trip.planningNotes = '';
-            // Pagadores/fuentes 100% dinámicos en la base de datos del viaje (sin hardcodear en código)
             if (!Array.isArray(trip.fundingSources)) trip.fundingSources = [];
 
             const actById = new Map((trip.activities || []).map(a => [a.id, a]));
@@ -1602,27 +1830,23 @@
         }
 
         /* =========================================================================
-           SINCRONIZACIÓN BIDIRECCIONAL: PLANIFICACIÓN DIARIA <-> PRESUPUESTO DIARIO
+           SINCRONIZACIÓN BIDIRECCIONAL: PLANIFICACIÓN <-> PRESUPUESTO DIARIO
            ========================================================================= */
         _sortDayItemsLikePlanning(trip, dayObj) {
             if (!dayObj || !Array.isArray(dayObj.items)) return;
-            // Si el usuario reordenó manualmente los ítems de este día arrastrando, respetar su orden
-            if (dayObj.manualOrder) return;
 
-            const actOrder = new Map();
-            const sortedActs = (trip.activities || [])
-                .filter(a => a.day === dayObj.date)
-                .slice()
-                .sort((a, b) => String(a.time || '99:99').localeCompare(String(b.time || '99:99')));
-            sortedActs.forEach((a, idx) => actOrder.set(a.id, idx));
+            const actById = new Map((trip.activities || []).map(a => [a.id, a]));
+            dayObj.items.forEach(it => {
+                if (it.activityId && actById.has(it.activityId)) {
+                    it.time = actById.get(it.activityId).time || it.time || '—';
+                }
+            });
 
             dayObj.items.sort((a, b) => {
-                const aLinked = a.activityId && actOrder.has(a.activityId);
-                const bLinked = b.activityId && actOrder.has(b.activityId);
-                if (aLinked && bLinked) return actOrder.get(a.activityId) - actOrder.get(b.activityId);
-                if (aLinked && !bLinked) return -1;
-                if (!aLinked && bLinked) return 1;
-                return 0;
+                const ta = this._timeSortKey(a.time);
+                const tb = this._timeSortKey(b.time);
+                if (ta !== tb) return ta - tb;
+                return String(a.description || a.category || '').localeCompare(String(b.description || b.category || ''));
             });
         }
 
@@ -1881,18 +2105,10 @@
             this.mount.addEventListener('input', (e) => this._onInput(e));
             this.mount.addEventListener('change', (e) => this._onChange(e));
 
-            // Drag & Drop en Presupuesto Diario (entre días y reordenación vertical)
-            this.mount.addEventListener('dragstart', (e) => this._onDragStart(e));
-            this.mount.addEventListener('dragover', (e) => this._onDragOver(e));
-            this.mount.addEventListener('dragleave', (e) => this._onDragLeave(e));
-            this.mount.addEventListener('drop', (e) => this._onDrop(e));
-            this.mount.addEventListener('dragend', (e) => this._onDragEnd(e));
-
             const overlay = this.mount.querySelector('#tm-modal-overlay');
             overlay.addEventListener('click', (e) => { if (e.target === overlay) this.closeModal(); });
             document.addEventListener('keydown', this._onKeydown);
 
-            // Al pinchar "Viajes" en el menú lateral izquierdo, volver siempre al Resumen de viajes
             if (!this._sidebarNavBound) {
                 this._sidebarNavBound = true;
                 document.addEventListener('click', (e) => {
@@ -1926,48 +2142,53 @@
 
         _syncTripToBridge(trip) {
             if (!window.App) return;
-            if (typeof App.syncTripGoal === 'function') {
-                try {
-                    App.syncTripGoal({
-                        tripId: trip.id,
-                        name: `Viaje: ${trip.name}`,
-                        target: trip.budgetLimit,
-                        spent: this.plannedOf(trip),
-                        paid: this.paidOf(trip)
-                    });
-                } catch (err) {}
-            }
-            if (typeof App.syncTripCommitments === 'function') {
-                const pendings = [];
-                (trip.categories || []).forEach(cat => cat.items.forEach(item => {
-                    const paid = item.payments.reduce((s, p) => s + p.amount, 0);
-                    const remaining = (item.total || 0) - paid;
-                    if (remaining > 0.005 && item.dueDate) {
-                        pendings.push({
-                            id: `trip-${trip.id}-${item.id}`,
-                            name: `${item.subcategory} · ${trip.name}`,
-                            amount: remaining,
-                            dueDate: item.dueDate,
+            this._isInternalSync = true;
+            try {
+                if (typeof App.syncTripGoal === 'function') {
+                    try {
+                        App.syncTripGoal({
                             tripId: trip.id,
-                            itemId: item.id
+                            name: `Viaje: ${trip.name}`,
+                            target: trip.budgetLimit,
+                            spent: this.plannedOf(trip),
+                            paid: this.paidOf(trip)
                         });
-                    }
-                }));
-                (trip.days || []).forEach(d => (d.items || []).forEach(it => {
-                    if (it.status !== 'pagado' && it.dueDate) {
-                        const stTag = it.status === 'reservado' ? 'Reservado - Pendiente pago' : 'Sin reservar';
-                        const rem = Math.max((it.budgeted || 0) - (it.real || 0), 0);
-                        pendings.push({
-                            id: `trip-${trip.id}-${it.id}`,
-                            name: `[${stTag}] ${it.description || it.category} · ${trip.name}`,
-                            amount: rem,
-                            dueDate: it.dueDate,
-                            tripId: trip.id,
-                            itemId: it.id
-                        });
-                    }
-                }));
-                try { App.syncTripCommitments(trip.id, pendings); } catch (err) {}
+                    } catch (err) {}
+                }
+                if (typeof App.syncTripCommitments === 'function') {
+                    const pendings = [];
+                    (trip.categories || []).forEach(cat => cat.items.forEach(item => {
+                        const paid = item.payments.reduce((s, p) => s + p.amount, 0);
+                        const remaining = (item.total || 0) - paid;
+                        if (remaining > 0.005 && item.dueDate) {
+                            pendings.push({
+                                id: `trip-${trip.id}-${item.id}`,
+                                name: `${item.subcategory} · ${trip.name}`,
+                                amount: remaining,
+                                dueDate: item.dueDate,
+                                tripId: trip.id,
+                                itemId: item.id
+                            });
+                        }
+                    }));
+                    (trip.days || []).forEach(d => (d.items || []).forEach(it => {
+                        if (it.status !== 'pagado' && it.dueDate) {
+                            const stTag = it.status === 'reservado' ? 'Reservado - Pendiente pago' : 'Sin reservar';
+                            const rem = Math.max((it.budgeted || 0) - (it.real || 0), 0);
+                            pendings.push({
+                                id: `trip-${trip.id}-${it.id}`,
+                                name: `[${stTag}] ${it.description || it.category} · ${trip.name}`,
+                                amount: rem,
+                                dueDate: it.dueDate,
+                                tripId: trip.id,
+                                itemId: it.id
+                            });
+                        }
+                    }));
+                    try { App.syncTripCommitments(trip.id, pendings); } catch (err) {}
+                }
+            } finally {
+                this._isInternalSync = false;
             }
         }
 
@@ -1987,7 +2208,7 @@
             this._closeNumberDial();
             this.state.selectedTripId = id;
             this.state.activeTab = 'detail';
-            this.state.detailTab = targetDetailTab;
+            this.state.detailTab = targetDetailTab === 'actividades' ? 'diario' : targetDetailTab;
             this.state.dailyCatFilter = '';
             this.state.dailyScope = 'day';
 
@@ -2036,37 +2257,45 @@
             const global = this.state.activeTab !== 'detail';
             this.mount.querySelector('.tm-tabs').style.display = global ? '' : 'none';
             this.mount.querySelectorAll('.tm-tab').forEach(btn => {
-                btn.classList.toggle('active', btn.dataset.tab === this.state.activeTab);
+                const active = btn.dataset.tab === this.state.activeTab;
+                btn.classList.toggle('active', active);
+                btn.setAttribute('aria-selected', String(active));
             });
             this.mount.querySelectorAll('.tm-view').forEach(v => {
                 v.classList.toggle('active', v.id === 'tm-view-' + this.state.activeTab);
             });
         }
 
-        /* =========================================================
-           TAB GLOBAL 1 · RESUMEN
-           ========================================================= */
         _filtersBarHTML() {
-            const msel = new Intl.DateTimeFormat('es-ES', { month: 'long' });
-            const opts = ['<option value="">Todos los meses</option>'].concat(
-                this._monthOptions().map(m => {
-                    const [y, mm] = m.split('-');
-                    const label = TripManager.cap(msel.format(new Date(Number(y), Number(mm) - 1, 1))) + ' ' + y;
-                    return `<option value="${m}" ${m === this.state.monthFilter ? 'selected' : ''}>${label}</option>`;
-                }));
+            const months = this._monthOptions();
+            const monthOpts = months.map(ym => {
+                const [y, m] = ym.split('-');
+                const label = new Date(Number(y), Number(m) - 1, 1)
+                    .toLocaleDateString('es-ES', { month: 'long', year: 'numeric' });
+                return `<option value="${ym}" ${this.state.monthFilter === ym ? 'selected' : ''}>${TripManager.cap(label)}</option>`;
+            }).join('');
+
             return `
             <div class="tm-filterbar">
-                <div class="tm-seg" role="group" aria-label="Filtro por estado">
-                    <button type="button" class="tm-seg-btn ${this.state.statusFilter === 'proximos' ? 'active' : ''}" data-action="status-filter" data-val="proximos">🧳 Próximos</button>
-                    <button type="button" class="tm-seg-btn ${this.state.statusFilter === 'finalizados' ? 'active' : ''}" data-action="status-filter" data-val="finalizados">✅ Finalizados</button>
+                <div class="tm-seg" role="group" aria-label="Filtrar viajes por estado">
+                    <button type="button" class="tm-seg-btn ${this.state.statusFilter !== 'finalizados' ? 'active' : ''}"
+                            data-action="status-filter" data-val="proximos">✈️ Próximos y en curso</button>
+                    <button type="button" class="tm-seg-btn ${this.state.statusFilter === 'finalizados' ? 'active' : ''}"
+                            data-action="status-filter" data-val="finalizados">🏁 Realizados</button>
                 </div>
-                <select class="tm-select tm-select-sm" data-action="month-filter" aria-label="Filtrar por mes y año">${opts.join('')}</select>
-                <button type="button" class="tm-btn tm-btn-primary tm-btn-sm" data-action="new-trip" style="margin-left:auto">
-                    <i class="fas fa-plus"></i> Nuevo viaje
-                </button>
+                <select class="tm-select tm-select-sm" data-action="month-filter" aria-label="Filtrar por mes">
+                    <option value="">📅 Todos los meses</option>
+                    ${monthOpts}
+                </select>
+                <div style="margin-left:auto;">
+                    <button type="button" class="tm-btn tm-btn-primary tm-btn-sm" data-action="new-trip">＋ Nuevo viaje</button>
+                </div>
             </div>`;
         }
 
+        /* =========================================================
+           TAB GLOBAL 1 · RESUMEN
+           ========================================================= */
         _render_resumen() {
             const view = this.mount.querySelector('#tm-view-resumen');
             const trips = this.filteredTrips();
@@ -2361,7 +2590,6 @@
                 </li>`;
             }).join('');
 
-            // Resumen global de pagadores / fuentes entre todos los viajes
             const globalPayersMap = new Map();
             this.trips.forEach(t => {
                 this._ensureDays(t);
@@ -2468,6 +2696,7 @@
                 </div>` : ''}`;
         }
 
+        /* --------------------- Minicalendario --------------------- */
         _miniMonth(trip, ymStr) {
             const [yStr, mStr] = ymStr.split('-');
             const year = Number(yStr);
@@ -2475,7 +2704,7 @@
             const firstDay = new Date(year, monthIdx, 1);
             const monthTitle = firstDay.toLocaleDateString('es-ES', { month: 'long', year: 'numeric' });
             const daysInMonth = new Date(year, monthIdx + 1, 0).getDate();
-            const startDow = (firstDay.getDay() + 6) % 7; // Lunes = 0
+            const startDow = (firstDay.getDay() + 6) % 7;
 
             const dows = ['L', 'M', 'X', 'J', 'V', 'S', 'D']
                 .map(d => `<span class="tm-cal-dow">${d}</span>`).join('');
@@ -2515,7 +2744,7 @@
             </div>`;
         }
 
-        _calHTML(trip, interactiveHint = true, showMapPanel = false) {
+        _calHTML(trip, interactiveHint = true) {
             const months = this._tripMonths(trip);
             const isCurrentlyTraveling = this.today >= trip.startDate && this.today <= trip.endDate;
             const cals = `<div class="tm-mini-cal-row">${months.slice(0, 4).map(m => this._miniMonth(trip, m)).join('')}</div>`;
@@ -2526,32 +2755,6 @@
             const selLabel = selIdx >= 0
                 ? `Día ${selIdx + 1} (${TripManager.cap(TripManager.dayShort(activeDateIso))})`
                 : TripManager.shortDate(trip.startDate);
-
-            let mapPanelHTML = '';
-            if (showMapPanel) {
-                const mapInfo = this._buildDayGoogleMapsInfo(trip, activeDateIso);
-                const stopsHTML = mapInfo.stops.length
-                    ? mapInfo.stops.map((s, idx) =>
-                        `<span class="tm-map-stop-chip" title="${TripManager.esc(s.query)}">${idx + 1}. ${TripManager.esc(s.label)}</span>`
-                    ).join('<span>→</span>')
-                    : `<span style="font-size:11.5px;color:var(--tm-text-muted);">Añade actividades (o indica su ubicación) para trazar el recorrido del día.</span>`;
-
-                mapPanelHTML = `
-                <div class="tm-cal-map-panel">
-                    <div class="tm-cal-map-head">
-                        <strong>🗺️ Recorrido Google Maps · ${selLabel}</strong>
-                        <a href="${TripManager.esc(mapInfo.directionsUrl)}" target="_blank" rel="noopener noreferrer"
-                           class="tm-btn tm-btn-primary tm-btn-xs" title="Abrir ruta completa en Google Maps">
-                            🧭 Abrir en Google Maps
-                        </a>
-                    </div>
-                    <div class="tm-map-frame-wrap">
-                        <iframe src="${TripManager.esc(mapInfo.embedUrl)}" loading="lazy" referrerpolicy="no-referrer-when-downgrade"
-                                title="Mapa recorrido ${TripManager.esc(selLabel)}"></iframe>
-                    </div>
-                    <div class="tm-map-stops-strip">${stopsHTML}</div>
-                </div>`;
-            }
 
             return `
             <div class="tm-cal-strip-wrap">
@@ -2569,54 +2772,7 @@
                         </div>` : ''}
                     </div>
                 </div>
-                ${mapPanelHTML}
             </div>`;
-        }
-
-        _buildDayGoogleMapsInfo(trip, dayIso) {
-            const dayActs = (trip.activities || [])
-                .filter(a => a.day === dayIso)
-                .slice()
-                .sort((a, b) => String(a.time || '99:99').localeCompare(String(b.time || '99:99')));
-
-            const destContext = (trip.destination || '').trim();
-            const stops = [];
-            dayActs.forEach(a => {
-                const rawPlace = (a.location || '').trim() || (a.title || '').trim();
-                if (!rawPlace) return;
-                const query = destContext && !rawPlace.toLowerCase().includes(destContext.toLowerCase())
-                    ? `${rawPlace}, ${destContext}`
-                    : rawPlace;
-                stops.push({
-                    label: (a.location || '').trim() || (a.title || '').trim(),
-                    time: a.time && a.time !== '—' ? a.time : '',
-                    query
-                });
-            });
-
-            let directionsUrl = '';
-            let embedUrl = '';
-
-            if (stops.length >= 2) {
-                const origin = stops[0].query;
-                const destination = stops[stops.length - 1].query;
-                const waypoints = stops.slice(1, -1).map(s => s.query);
-                directionsUrl = `https://www.google.com/maps/dir/?api=1&origin=${encodeURIComponent(origin)}&destination=${encodeURIComponent(destination)}`
-                    + (waypoints.length ? `&waypoints=${encodeURIComponent(waypoints.join('|'))}` : '')
-                    + `&travelmode=walking`;
-
-                const daddrChain = stops.slice(1).map(s => encodeURIComponent(s.query)).join('+to:');
-                embedUrl = `https://maps.google.com/maps?saddr=${encodeURIComponent(origin)}&daddr=${daddrChain}&dirflg=w&output=embed`;
-            } else if (stops.length === 1) {
-                directionsUrl = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(stops[0].query)}`;
-                embedUrl = `https://maps.google.com/maps?q=${encodeURIComponent(stops[0].query)}&z=14&output=embed`;
-            } else {
-                const fallback = destContext || trip.name || 'Madrid';
-                directionsUrl = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(fallback)}`;
-                embedUrl = `https://maps.google.com/maps?q=${encodeURIComponent(fallback)}&z=12&output=embed`;
-            }
-
-            return { stops, directionsUrl, embedUrl };
         }
 
         /* =========================================================
@@ -2627,11 +2783,8 @@
             const trip = this.selectedTrip;
             if (!trip) { this.closeTripDetail(); return; }
 
-            // Guardar scroll horizontal del carrusel si se solicitó mantener posición
             const oldTrackDay = view.querySelector('#tm-track-day');
-            const oldTrackAct = view.querySelector('#tm-track-act');
             const savedDayScroll = oldTrackDay ? oldTrackDay.scrollLeft : 0;
-            const savedActScroll = oldTrackAct ? oldTrackAct.scrollLeft : 0;
 
             this._ensureDays(trip);
             this._getOrCreateDefaultCategories(trip);
@@ -2646,13 +2799,13 @@
             const st = this.statusOf(trip);
             const days = this.daysUntil(trip);
             const totalDays = TripManager.daysBetween(trip.startDate, trip.endDate) + 1;
-            const dt = this.state.detailTab || 'config';
+            let dt = this.state.detailTab || 'config';
+            if (dt === 'actividades') dt = 'diario';
 
             const tabsBarHTML = `
                 <nav class="tm-subtabs-top" role="tablist">
                     <button type="button" class="tm-subtab ${dt === 'config' ? 'active' : ''}" data-action="detail-tab" data-tab="config">⚙️ Configuración y categorías</button>
-                    <button type="button" class="tm-subtab ${dt === 'actividades' ? 'active' : ''}" data-action="detail-tab" data-tab="actividades">🎯 Planificación diaria</button>
-                    <button type="button" class="tm-subtab ${dt === 'diario' ? 'active' : ''}" data-action="detail-tab" data-tab="diario">💰 Presupuesto diario</button>
+                    <button type="button" class="tm-subtab ${dt === 'diario' ? 'active' : ''}" data-action="detail-tab" data-tab="diario">🗓️ Planificación y presupuesto diario</button>
                     <button type="button" class="tm-subtab ${dt === 'documentos' ? 'active' : ''}" data-action="detail-tab" data-tab="documentos">📄 Documentos</button>
                     <button type="button" class="tm-subtab ${dt === 'ahorro' ? 'active' : ''}" data-action="detail-tab" data-tab="ahorro">💶 Ahorro y financiación</button>
                 </nav>`;
@@ -2701,10 +2854,6 @@
                             <div class="tm-accordion">${this._catAccordionHTML(trip)}</div>
                         </div>
                     </div>`;
-            } else if (dt === 'actividades') {
-                bodyHTML = `
-                    ${this._calHTML(trip, true, true)}
-                    ${this._renderDailyPlanningTab(trip)}`;
             } else if (dt === 'diario') {
                 bodyHTML = `
                     ${this._calHTML(trip, true)}
@@ -2725,10 +2874,6 @@
                 const newTrack = view.querySelector('#tm-track-day');
                 if (preserveScroll && newTrack) newTrack.scrollLeft = savedDayScroll;
                 else this._scrollToSelectedDay('day', false);
-            } else if (dt === 'actividades') {
-                const newTrack = view.querySelector('#tm-track-act');
-                if (preserveScroll && newTrack) newTrack.scrollLeft = savedActScroll;
-                else this._scrollToSelectedDay('act', false);
             }
         }
 
@@ -2817,109 +2962,7 @@
         }
 
         /* =========================================================
-           PESTAÑA DETALLE 2 · PLANIFICACIÓN DIARIA
-           ========================================================= */
-        _renderDailyPlanningTab(trip) {
-            const tipsCount = (trip.planningTips || []).length + (trip.planningNotes && trip.planningNotes.trim() ? 1 : 0);
-            const activeDateIso = this.state.selectedDayIso || trip.startDate;
-            const dayMapInfo = this._buildDayGoogleMapsInfo(trip, activeDateIso);
-            return `
-            <section class="tm-detail-section">
-                <div class="tm-detail-section-head">
-                    <h3>🎯 Planificación diaria</h3>
-                    <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-                        <button type="button" class="tm-btn tm-btn-ai tm-btn-sm" data-action="open-ai-import">
-                            🤖 Importar con IA (Excel / Word)
-                        </button>
-                        <a href="${TripManager.esc(dayMapInfo.directionsUrl)}" target="_blank" rel="noopener noreferrer"
-                           class="tm-btn tm-btn-ghost tm-btn-sm">
-                            🗺️ Ruta Google Maps
-                        </a>
-                        <button type="button" class="tm-btn tm-btn-primary tm-btn-sm" data-action="open-planning-notes-modal">
-                            📝 Notas y consejos ${tipsCount > 0 ? `(${tipsCount})` : ''}
-                        </button>
-                    </div>
-                </div>
-
-                <div class="tm-carousel" data-carousel="act">
-                    <button type="button" class="tm-car-arrow left" data-action="car-prev" data-kind="act" aria-label="Anterior">‹</button>
-                    <div class="tm-car-track" id="tm-track-act">${this._activitiesCarouselInner(trip)}</div>
-                    <button type="button" class="tm-car-arrow right" data-action="car-next" data-kind="act" aria-label="Siguiente">›</button>
-                </div>
-                <p class="tm-hint">💡 Sube un <strong>Excel o Word</strong> con <strong>Importar con IA</strong> para rellenar actividades, horarios y presupuesto automáticamente, o pulsa en un día para ver su recorrido en Google Maps.</p>
-            </section>`;
-        }
-
-        _activitiesCarouselInner(trip) {
-            const days = trip.days || [];
-            if (!days.length) return '<div class="tm-empty" style="padding:10px;">Sin días configurados.</div>';
-
-            const todayIso = this.today;
-            const selIso = this.state.selectedDayIso;
-            const byDay = {};
-            (trip.activities || []).forEach(a => { (byDay[a.day] = byDay[a.day] || []).push(a); });
-
-            const linkedBudgetMap = new Map();
-            days.forEach(d => (d.items || []).forEach(it => {
-                if (it.activityId) linkedBudgetMap.set(it.activityId, it);
-            }));
-
-            return days.map((d, i) => {
-                const isToday = d.date === todayIso;
-                const isSelected = d.date === selIso;
-                const dayActs = (byDay[d.date] || []).slice().sort((a, b) =>
-                    String(a.time || '99:99').localeCompare(String(b.time || '99:99'))
-                );
-                const cardMapInfo = this._buildDayGoogleMapsInfo(trip, d.date);
-
-                const rows = dayActs.map(a => {
-                    const catName = a.category || 'Actividades';
-                    const catStyle = this._catStyle(catName);
-                    const timeStr = String(a.time || '').trim();
-                    const linkedBudget = linkedBudgetMap.get(a.id);
-                    const stMeta = linkedBudget ? (ITEM_STATUS_META[linkedBudget.status] || ITEM_STATUS_META.no_reservado) : null;
-
-                    return `
-                    <div class="tm-act-card-clean" style="--act-color:${catStyle.color}"
-                         data-action="edit-activity" data-trip="${trip.id}" data-activity="${a.id}" tabindex="0" role="button">
-                        <div class="tm-act-top">
-                            <span class="tm-act-cat-pill">${catStyle.icon} ${TripManager.esc(catName)}</span>
-                            <span style="display:inline-flex;align-items:center;gap:6px;">
-                                ${stMeta ? `<span title="Vinculado en Presupuesto Diario: ${stMeta.label}" style="font-size:12px;">${stMeta.icon}</span>` : ''}
-                                ${timeStr && timeStr !== '—' ? `<span class="tm-act-time">🕒 ${TripManager.esc(timeStr)}</span>` : ''}
-                            </span>
-                        </div>
-                        <div class="tm-act-desc">${TripManager.esc(a.title)}</div>
-                        ${a.location ? `<div style="font-size:11px;color:var(--tm-primary);font-weight:600;">📍 ${TripManager.esc(a.location)}</div>` : ''}
-                        ${a.notes ? `<div class="tm-act-note">📝 ${TripManager.esc(a.notes)}</div>` : ''}
-                    </div>`;
-                }).join('');
-
-                return `
-                <div class="tm-day-card tm-day-card-h ${isToday ? 'is-today' : ''} ${isSelected ? 'is-selected' : ''}"
-                     data-day-iso="${d.date}">
-                    <div class="tm-day-head" data-action="select-cal-day" data-date="${d.date}">
-                        <div class="tm-day-title">
-                            ${TripManager.cap(TripManager.longDate(d.date))}
-                            ${isToday ? '<span class="tm-today-badge">HOY</span>' : ''}
-                            <small>Día ${i + 1}/${days.length} · ${dayActs.length} actividad(es)</small>
-                        </div>
-                        <a href="${TripManager.esc(cardMapInfo.directionsUrl)}" target="_blank" rel="noopener noreferrer"
-                           class="tm-btn tm-btn-ghost tm-btn-xs" title="Ver recorrido de este día en Google Maps"
-                           onclick="event.stopPropagation()">🗺️ Mapa</a>
-                    </div>
-                    <div class="tm-act-list">
-                        ${rows || '<div class="tm-empty" style="padding:14px 8px;font-size:12px;">Sin actividades planificadas este día.</div>'}
-                    </div>
-                    <button type="button" class="tm-btn tm-btn-ghost tm-btn-sm" data-action="add-activity" data-day="${d.date}" style="margin-top:10px;width:100%;justify-content:center;">
-                        ＋ Añadir actividad
-                    </button>
-                </div>`;
-            }).join('');
-        }
-
-        /* =========================================================
-           PESTAÑA DETALLE 3 · PRESUPUESTO DIARIO
+           PESTAÑA DETALLE UNIFICADA · PLANIFICACIÓN Y PRESUPUESTO DIARIO
            ========================================================= */
         _renderDailyBudgetTab(trip) {
             const totalBudgeted = this.dailyBudgetedOf(trip);
@@ -2931,59 +2974,95 @@
             const selDayReal = selDay ? selDay.items.reduce((s, i) => s + (i.real || 0), 0) : 0;
             const selDayRemain = selDayBudgeted - selDayReal;
 
+            const tipsCount = (trip.planningTips || []).length + (trip.planningNotes && trip.planningNotes.trim() ? 1 : 0);
+
             const scopeDays = this.state.dailyScope === 'all'
                 ? (trip.days || [])
                 : (selDay ? [selDay] : []);
 
             const catMap = new Map();
             (trip.categories || []).forEach(c => {
-                catMap.set(c.name, { name: c.name, icon: c.icon, color: this._catStyle(c.name).color, budgeted: 0, real: 0 });
+                catMap.set(c.name, { name: c.name, icon: c.icon, color: this._catStyle(c.name).color, budgeted: 0, real: 0, lines: [] });
             });
             scopeDays.forEach(d => {
                 (d.items || []).forEach(it => {
                     const name = it.category || 'Otros';
                     if (!catMap.has(name)) {
                         const st = this._catStyle(name);
-                        catMap.set(name, { name, icon: st.icon, color: st.color, budgeted: 0, real: 0 });
+                        catMap.set(name, { name, icon: st.icon, color: st.color, budgeted: 0, real: 0, lines: [] });
                     }
                     const entry = catMap.get(name);
                     entry.budgeted += (it.budgeted || 0);
                     entry.real += (it.real || 0);
+                    entry.lines.push({
+                        date: d.date,
+                        title: it.description || name,
+                        budgeted: it.budgeted || 0,
+                        real: it.real || 0,
+                        remain: (it.budgeted || 0) - (it.real || 0)
+                    });
                 });
             });
             const catList = [...catMap.values()].filter(c => c.budgeted > 0 || c.real > 0 || this.state.dailyCatFilter === c.name);
+            const isSidebarCollapsed = !!this.state.catSidebarCollapsed;
 
             const catSidebarRows = catList.length ? catList.map(c => {
                 const rem = c.budgeted - c.real;
                 const pct = c.budgeted > 0 ? Math.min(Math.round((c.real / c.budgeted) * 100), 100) : (c.real > 0 ? 100 : 0);
                 const isFiltered = this.state.dailyCatFilter === c.name;
+                const isExpanded = !!this.state.openDailyCatItems[c.name];
+
+                const subLinesHTML = isExpanded ? `
+                    <div class="tm-cat-subitems">
+                        ${c.lines.map(ln => `
+                            <div class="tm-cat-subitem-line">
+                                <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${TripManager.esc(ln.title)}">
+                                    ${TripManager.dayShort(ln.date)} · ${TripManager.esc(ln.title)}
+                                </span>
+                                <strong style="white-space:nowrap;color:${ln.remain >= 0 ? 'var(--tm-success)' : 'var(--tm-danger)'}">
+                                    ${ln.remain >= 0 ? 'Queda ' + TripManager.fmt(ln.remain) : '-' + TripManager.fmt(Math.abs(ln.remain))}
+                                </strong>
+                            </div>
+                        `).join('')}
+                    </div>` : '';
+
                 return `
-                <div class="tm-daily-cat-row ${isFiltered ? 'active-filter' : ''}"
-                     data-action="toggle-daily-cat-filter" data-cat-name="${TripManager.esc(c.name)}"
-                     title="Pincha para filtrar por ${TripManager.esc(c.name)}">
-                    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
-                        <span style="font-weight:700;font-size:12.5px;">${c.icon} ${TripManager.esc(c.name)}</span>
-                        <span style="font-size:11.5px;font-weight:800;color:${rem >= 0 ? 'var(--tm-success)' : 'var(--tm-danger)'}">
+                <div class="tm-daily-cat-row ${isFiltered ? 'active-filter' : ''}">
+                    <div class="tm-cat-row-top">
+                        <div style="display:flex;align-items:center;gap:4px;min-width:0;flex:1;"
+                             data-action="toggle-daily-cat-filter" data-cat-name="${TripManager.esc(c.name)}"
+                             title="Pincha para filtrar por ${TripManager.esc(c.name)}">
+                            <span style="font-weight:700;font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${c.icon} ${TripManager.esc(c.name)}</span>
+                        </div>
+                        <span style="font-size:11.5px;font-weight:800;white-space:nowrap;color:${rem >= 0 ? 'var(--tm-success)' : 'var(--tm-danger)'}">
                             ${rem >= 0 ? 'Queda ' + TripManager.fmt(rem) : 'Exceso ' + TripManager.fmt(Math.abs(rem))}
                         </span>
+                        <button type="button" class="tm-cat-chev-btn" data-action="toggle-cat-sidebar-item" data-cat-name="${TripManager.esc(c.name)}"
+                                title="${isExpanded ? 'Ocultar desglose' : 'Desplegar desglose de lo restante'}">
+                            ${isExpanded ? '▼' : '▶'}
+                        </button>
                     </div>
-                    <div style="display:flex;justify-content:space-between;font-size:11px;color:var(--tm-text-secondary);margin-bottom:5px;">
+                    <div style="display:flex;justify-content:space-between;font-size:11px;color:var(--tm-text-secondary);margin:4px 0 5px;">
                         <span>Presup: <strong>${TripManager.fmt(c.budgeted)}</strong></span>
                         <span>Real: <strong>${TripManager.fmt(c.real)}</strong></span>
                     </div>
                     <div class="tm-progress-track" style="height:5px;">
                         <div class="tm-progress-fill ${c.real > c.budgeted ? 'warn' : ''}" style="width:${pct}%;background:${c.color}"></div>
                     </div>
+                    ${subLinesHTML}
                 </div>`;
             }).join('') : `<div class="tm-empty" style="padding:16px 8px;">Sin gastos registrados en ${this.state.dailyScope === 'day' ? 'este día' : 'el viaje'}.</div>`;
 
             return `
             <section class="tm-detail-section">
                 <div class="tm-detail-section-head">
-                    <h3>💰 Presupuesto diario</h3>
+                    <h3>🗓️ Planificación y presupuesto diario</h3>
                     <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
                         <button type="button" class="tm-btn tm-btn-ai tm-btn-sm" data-action="open-ai-import">
                             🤖 Importar con IA (Excel / Word)
+                        </button>
+                        <button type="button" class="tm-btn tm-btn-primary tm-btn-sm" data-action="open-planning-notes-modal">
+                            📝 Notas y consejos ${tipsCount > 0 ? `(${tipsCount})` : ''}
                         </button>
                         ${this.state.dailyCatFilter ? `
                             <button type="button" class="tm-btn tm-btn-ghost tm-btn-sm" data-action="clear-daily-cat-filter">
@@ -2992,50 +3071,64 @@
                     </div>
                 </div>
 
-                <div class="tm-fund-grid" style="margin-bottom:14px;">
+                <div class="tm-fund-grid" id="tm-daily-kpi-strip" style="margin-bottom:14px;">
                     <div class="tm-fund-card">
                         <small>Presupuesto diario total</small>
-                        <strong>${TripManager.fmt(totalBudgeted)}</strong>
+                        <strong id="kpi-daily-bud">${TripManager.fmt(totalBudgeted)}</strong>
                     </div>
                     <div class="tm-fund-card">
                         <small>Gasto real acumulado</small>
-                        <strong>${TripManager.fmt(totalReal)}</strong>
+                        <strong id="kpi-daily-real">${TripManager.fmt(totalReal)}</strong>
                     </div>
-                    <div class="tm-fund-card">
-                        <small>Queda del presupuesto diario</small>
-                        <strong style="color:${totalRemain >= 0 ? 'var(--tm-success)' : 'var(--tm-danger)'}">${TripManager.fmt(totalRemain)}</strong>
+                    <div class="tm-fund-card" style="cursor:pointer;" data-action="toggle-cat-sidebar" title="Desplegar / plegar resumen de lo restante por categorías">
+                        <small style="display:flex;justify-content:space-between;align-items:center;">
+                            <span>Queda del presupuesto</span>
+                            <span>${isSidebarCollapsed ? '▶' : '▼'}</span>
+                        </small>
+                        <strong id="kpi-daily-rem" style="color:${totalRemain >= 0 ? 'var(--tm-success)' : 'var(--tm-danger)'}">${TripManager.fmt(totalRemain)}</strong>
                     </div>
                     <div class="tm-fund-card" style="border-color:var(--tm-primary)">
                         <small>Día sel. (${selDay ? TripManager.dayShort(selDay.date) : '—'})</small>
-                        <strong style="color:${selDayRemain >= 0 ? 'var(--tm-success)' : 'var(--tm-danger)'}">
+                        <strong id="kpi-sel-day-rem" style="color:${selDayRemain >= 0 ? 'var(--tm-success)' : 'var(--tm-danger)'}">
                             Queda ${TripManager.fmt(selDayRemain)}
                         </strong>
                     </div>
                 </div>
 
-                <div class="tm-daily-layout">
+                <div class="tm-daily-layout ${isSidebarCollapsed ? 'sidebar-collapsed' : ''}">
                     <div>
                         <div class="tm-carousel" data-carousel="day">
                             <button type="button" class="tm-car-arrow left" data-action="car-prev" data-kind="day" aria-label="Anterior">‹</button>
                             <div class="tm-car-track" id="tm-track-day">${this._daysCarouselInner(trip)}</div>
                             <button type="button" class="tm-car-arrow right" data-action="car-next" data-kind="day" aria-label="Siguiente">›</button>
                         </div>
-                        <p class="tm-hint">💡 Arrastra desde <strong>⋮⋮</strong> para reordenar conceptos o moverlos a otro día. Pulsa ⬜/🔖/✅ para cambiar estado o pincha un número para abrir el dial rápido.</p>
+                        <p class="tm-hint">💡 Todo está ordenado cronológicamente por hora. Donde haya presupuesto puedes editar <strong>Presup.</strong> y <strong>Real</strong> a la derecha (o pulsar <strong>＋ €</strong> para añadirlo).</p>
                     </div>
 
-                    <aside class="tm-daily-cat-sidebar">
-                        <h4 style="margin:0 0 8px;font-size:13.5px;font-weight:800;">📊 Resumen categorías</h4>
-                        <div class="tm-seg" style="width:100%;margin-bottom:10px;">
-                            <button type="button" class="tm-seg-btn ${this.state.dailyScope === 'day' ? 'active' : ''}"
-                                    data-action="set-daily-scope" data-scope="day" style="flex:1">
-                                Día (${selDay ? TripManager.dayShort(selDay.date) : ''})
-                            </button>
-                            <button type="button" class="tm-seg-btn ${this.state.dailyScope === 'all' ? 'active' : ''}"
-                                    data-action="set-daily-scope" data-scope="all" style="flex:1">
-                                Todo el viaje
-                            </button>
+                    <aside class="tm-daily-cat-sidebar" id="tm-daily-cat-sidebar">
+                        <div class="tm-sidebar-toggle-head" data-action="toggle-cat-sidebar" title="Pincha para plegar o desplegar el resumen de categorías">
+                            <h4 style="margin:0;font-size:13.5px;font-weight:800;display:flex;align-items:center;gap:6px;">
+                                <span>${isSidebarCollapsed ? '▶' : '▼'}</span>
+                                <span>📊 Resumen categorías (Queda)</span>
+                            </h4>
                         </div>
-                        ${catSidebarRows}
+                        ${isSidebarCollapsed ? `
+                            <div style="font-size:11.5px;color:var(--tm-text-muted);margin-top:6px;">
+                                Pincha la flechita ▶ para desplegar lo que queda por categoría.
+                            </div>
+                        ` : `
+                            <div class="tm-seg" style="width:100%;margin:10px 0;">
+                                <button type="button" class="tm-seg-btn ${this.state.dailyScope === 'day' ? 'active' : ''}"
+                                        data-action="set-daily-scope" data-scope="day" style="flex:1">
+                                    Día (${selDay ? TripManager.dayShort(selDay.date) : ''})
+                                </button>
+                                <button type="button" class="tm-seg-btn ${this.state.dailyScope === 'all' ? 'active' : ''}"
+                                        data-action="set-daily-scope" data-scope="all" style="flex:1">
+                                    Todo el viaje
+                                </button>
+                            </div>
+                            ${catSidebarRows}
+                        `}
                     </aside>
                 </div>
             </section>`;
@@ -3056,51 +3149,135 @@
                 const r = day.items.reduce((s, i) => s + (i.real || 0), 0);
                 const remain = b - r;
 
-                const indexedItems = day.items.map((it, ii) => ({ it, ii }))
-                    .filter(({ it }) => !catFilter || (it.category || 'Otros') === catFilter);
+                const dayActs = (trip.activities || []).filter(a => a.day === day.date);
+                const budgetIdxByActId = new Map();
+                day.items.forEach((it, idx) => {
+                    if (it.activityId) budgetIdxByActId.set(it.activityId, idx);
+                });
 
-                const rows = indexedItems.map(({ it, ii }) => {
-                    const over = (it.real || 0) > (it.budgeted || 0) && (it.real || 0) > 0;
-                    const isPaid = it.status === 'pagado';
-                    const catStyle = this._catStyle(it.category || 'Otros');
+                const unifiedEntries = [];
+                dayActs.forEach(act => {
+                    const bIdx = budgetIdxByActId.has(act.id) ? budgetIdxByActId.get(act.id) : null;
+                    const budgetItem = bIdx !== null ? day.items[bIdx] : null;
+                    unifiedEntries.push({
+                        kind: 'activity',
+                        time: act.time || (budgetItem && budgetItem.time) || '—',
+                        sortKey: this._timeSortKey(act.time || (budgetItem && budgetItem.time) || '—'),
+                        category: act.category || (budgetItem && budgetItem.category) || 'Actividades',
+                        title: act.title || act.category || 'Actividad',
+                        location: act.location || '',
+                        mapUrl: act.mapUrl || '',
+                        notes: act.notes || (budgetItem && budgetItem.notes) || '',
+                        activityId: act.id,
+                        budgetIdx: bIdx,
+                        budgetItem
+                    });
+                });
 
-                    const descHtml = it.description
-                        ? `<span style="font-size:10.5px;color:var(--tm-text-muted);line-height:1.15;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:2px;">
-                            ${TripManager.esc(it.description)}
-                           </span>`
-                        : '';
+                day.items.forEach((it, idx) => {
+                    const linkedToExistingAct = it.activityId && dayActs.some(a => a.id === it.activityId);
+                    if (!linkedToExistingAct) {
+                        unifiedEntries.push({
+                            kind: 'budget',
+                            time: it.time || '—',
+                            sortKey: this._timeSortKey(it.time || '—'),
+                            category: it.category || 'Otros',
+                            title: it.description || it.category || 'Gasto diario',
+                            location: '',
+                            mapUrl: '',
+                            notes: it.notes || '',
+                            activityId: null,
+                            budgetIdx: idx,
+                            budgetItem: it
+                        });
+                    }
+                });
+
+                unifiedEntries.sort((x, y) => {
+                    if (x.sortKey !== y.sortKey) return x.sortKey - y.sortKey;
+                    return String(x.title).localeCompare(String(y.title));
+                });
+
+                const visibleEntries = unifiedEntries.filter(ent => !catFilter || ent.category === catFilter);
+
+                const rows = visibleEntries.map(ent => {
+                    const catStyle = this._catStyle(ent.category);
+                    const bi = ent.budgetItem;
+                    const hasBudget = !!bi;
+                    const over = hasBudget && (bi.real || 0) > (bi.budgeted || 0) && (bi.real || 0) > 0;
+                    const isPaid = hasBudget && bi.status === 'pagado';
+                    const timeStr = String(ent.time || '').trim();
+
+                    // Enlace individual a Google Maps SOLO si el punto del itinerario tiene enlace o ubicación
+                    const customUrl = String(ent.mapUrl || '').trim();
+                    const hasCustomUrl = /^https?:\/\//i.test(customUrl);
+                    const hasLoc = Boolean(ent.location && ent.location.trim());
+                    let mapBtnHTML = '';
+                    if (hasCustomUrl || hasLoc) {
+                        const qBase = ent.location.trim() || ent.title.trim();
+                        const dest = (trip.destination || '').trim();
+                        const fullQ = dest && !qBase.toLowerCase().includes(dest.toLowerCase()) ? `${qBase}, ${dest}` : qBase;
+                        const mapHref = hasCustomUrl
+                            ? customUrl
+                            : `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(fullQ)}`;
+                        const mapTitle = hasCustomUrl ? 'Abrir enlace de Google Maps del itinerario' : 'Ver ubicación en Google Maps';
+                        mapBtnHTML = `
+                            <a href="${TripManager.esc(mapHref)}" target="_blank" rel="noopener noreferrer"
+                               class="tm-act-map-btn ${hasCustomUrl ? 'has-url' : ''}"
+                               onclick="event.stopPropagation()"
+                               title="${mapTitle}" aria-label="${mapTitle}">
+                                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                    <path d="M12 21s-6-5.33-6-10a6 6 0 1 1 12 0c0 4.67-6 10-6 10z"/>
+                                    <circle cx="12" cy="11" r="2.2"/>
+                                </svg>
+                            </a>`;
+                    }
+
+                    const editAttr = ent.activityId
+                        ? `data-action="edit-activity" data-trip="${trip.id}" data-activity="${ent.activityId}"`
+                        : `data-action="edit-daily-item-modal" data-day="${di}" data-item="${ent.budgetIdx}"`;
+
+                    const rightSideHTML = hasBudget ? `
+                        <input class="tm-input tm-input-xs" type="number" min="0" step="0.01" inputmode="decimal"
+                               value="${bi.budgeted}" data-action="day-budgeted" data-day="${di}" data-item="${ent.budgetIdx}" title="Presupuestado (pincha para dial)">
+                        <input class="tm-input tm-input-xs ${over ? 'neg' : ''}" type="number" min="0" step="0.01" inputmode="decimal"
+                               value="${bi.real}" data-action="day-real" data-day="${di}" data-item="${ent.budgetIdx}" title="Gasto real (pincha para dial)">
+                    ` : `
+                        <button type="button" class="tm-add-budget-pill" data-action="attach-budget-to-act" data-day="${di}" data-activity="${ent.activityId}"
+                                title="Añadir presupuesto y gasto real a esta actividad">
+                            ＋ €
+                        </button>
+                    `;
 
                     return `
-                    <div class="tm-dline ${over ? 'over' : ''} ${isPaid ? 'is-paid-line' : ''}"
-                         draggable="true" data-drag-item="1" data-day="${di}" data-item="${ii}">
-                        <span class="tm-drag-handle" title="Arrastra para mover verticalmente o a otro día">⋮⋮</span>
-
-                        <div class="tm-dline-info" data-action="edit-daily-item-modal" data-day="${di}" data-item="${ii}"
-                             title="Pincha para editar, cambiar estado o eliminar este concepto">
-                            <span class="tm-dline-cat" style="--dot:${catStyle.color}">
-                                ${TripManager.esc(it.category || 'Otros')}
-                                ${it.status === 'pagado' ? '<span title="Pagado" style="font-size:10px;">✅</span>' : (it.status === 'reservado' ? '<span title="Reservado" style="font-size:10px;">🔖</span>' : '')}
-                                ${it.activityId ? '<span class="tm-link-tag" title="Conectado con Planificación Diaria">🎯</span>' : ''}
-                                ${it.dueDate && it.status !== 'pagado' ? `<span class="tm-due-tag" title="Fecha límite: ${TripManager.shortDate(it.dueDate)}">⏰ ${TripManager.dayShort(it.dueDate)}</span>` : ''}
-                            </span>
-                            ${descHtml}
+                    <div class="tm-unified-row ${hasBudget ? '' : 'no-budget'} ${over ? 'over' : ''} ${isPaid ? 'is-paid-line' : ''}"
+                         style="--act-color:${catStyle.color}">
+                        <div class="tm-unified-main" ${editAttr}>
+                            <div class="tm-unified-top">
+                                ${timeStr && timeStr !== '—' ? `<span class="tm-act-time">🕒 ${TripManager.esc(timeStr)}</span>` : ''}
+                                <span class="tm-act-cat-pill">${catStyle.icon} ${TripManager.esc(ent.category)}</span>
+                                ${hasBudget ? (bi.status === 'pagado' ? '<span title="Pagado" style="font-size:11px;">✅</span>' : (bi.status === 'reservado' ? '<span title="Reservado" style="font-size:11px;">🔖</span>' : '')) : ''}
+                                ${hasBudget && bi.dueDate && bi.status !== 'pagado' ? `<span class="tm-due-tag" title="Fecha límite: ${TripManager.shortDate(bi.dueDate)}">⏰ ${TripManager.dayShort(bi.dueDate)}</span>` : ''}
+                            </div>
+                            <div class="tm-unified-title-row">
+                                <span class="tm-unified-title">${TripManager.esc(ent.title)}</span>
+                                ${mapBtnHTML}
+                            </div>
+                            ${ent.location ? `<div style="font-size:10.5px;color:var(--tm-primary);font-weight:600;">📍 ${TripManager.esc(ent.location)}</div>` : ''}
+                            ${ent.notes ? `<div class="tm-act-note">📝 ${TripManager.esc(ent.notes)}</div>` : ''}
                         </div>
-
-                        <input class="tm-input tm-input-xs" type="number" min="0" step="0.01" inputmode="decimal"
-                               value="${it.budgeted}" data-action="day-budgeted" data-day="${di}" data-item="${ii}" title="Presupuestado (pincha para dial)">
-                        <input class="tm-input tm-input-xs ${over ? 'neg' : ''}" type="number" min="0" step="0.01" inputmode="decimal"
-                               value="${it.real}" data-action="day-real" data-day="${di}" data-item="${ii}" title="Gasto real (pincha para dial)">
+                        ${rightSideHTML}
                     </div>`;
                 }).join('');
 
                 return `
                 <div class="tm-day-card tm-day-card-h ${isToday ? 'is-today' : ''} ${isSelected ? 'is-selected' : ''}"
-                     data-day-iso="${day.date}" data-drop-day="${di}">
+                     data-day-iso="${day.date}">
                     <div class="tm-day-head" data-action="select-cal-day" data-date="${day.date}">
                         <div class="tm-day-title">
                             ${TripManager.cap(TripManager.longDate(day.date))}
                             ${isToday ? '<span class="tm-today-badge">HOY</span>' : ''}
-                            <small>Día ${di + 1}/${days.length}</small>
+                            <small>Día ${di + 1}/${days.length} · ${visibleEntries.length} elemento(s)</small>
                         </div>
                     </div>
 
@@ -3110,131 +3287,26 @@
                         <div class="tm-day-pill ${remain >= 0 ? 'pos' : 'neg'}"><small>Queda</small><strong>${TripManager.fmt(remain)}</strong></div>
                     </div>
 
-                    <div class="tm-dline tm-dline-head"><span></span><span>Concepto</span><span style="text-align:right">Presup.</span><span style="text-align:right">Real</span></div>
-                    <div style="flex:1">
-                        ${rows || `<div class="tm-empty" style="padding:12px 6px;font-size:12px;">${catFilter ? 'Sin gastos de esta categoría.' : 'Sin gastos este día (o arrastra uno aquí).'}</div>`}
+                    <div class="tm-unified-head">
+                        <span>Itinerario / Concepto</span>
+                        <span style="text-align:right">Presup.</span>
+                        <span style="text-align:right">Real</span>
                     </div>
-                    <button type="button" class="tm-btn tm-btn-ghost tm-btn-sm" data-action="add-expense" data-day="${di}" style="margin-top:10px;width:100%;justify-content:center;">
-                        ＋ Añadir gasto diario
-                    </button>
+
+                    <div class="tm-unified-list">
+                        ${rows || `<div class="tm-empty" style="padding:14px 8px;font-size:12px;">${catFilter ? 'Sin elementos en esta categoría.' : 'Sin actividades ni gastos este día.'}</div>`}
+                    </div>
+
+                    <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px;">
+                        <button type="button" class="tm-btn tm-btn-ghost tm-btn-sm" data-action="add-activity" data-day="${day.date}" style="justify-content:center;">
+                            ＋ Plan / Actividad
+                        </button>
+                        <button type="button" class="tm-btn tm-btn-ghost tm-btn-sm" data-action="add-expense" data-day="${di}" style="justify-content:center;">
+                            ＋ Gasto diario
+                        </button>
+                    </div>
                 </div>`;
             }).join('');
-        }
-
-        /* =========================================================
-           DRAG & DROP EN PRESUPUESTO DIARIO (Entre días y vertical)
-           ========================================================= */
-        _onDragStart(e) {
-            const row = e.target.closest('.tm-dline[data-drag-item]');
-            if (!row) return;
-            // Evitar iniciar drag si el usuario está seleccionando texto en el input numérico
-            if (e.target.matches('input, button')) {
-                e.preventDefault();
-                return;
-            }
-            this._closeNumberDial();
-            this._dragState = {
-                fromDayIdx: +row.dataset.day,
-                fromItemIdx: +row.dataset.item
-            };
-            row.classList.add('is-dragging');
-            if (e.dataTransfer) {
-                e.dataTransfer.effectAllowed = 'move';
-                e.dataTransfer.setData('text/plain', `${this._dragState.fromDayIdx}:${this._dragState.fromItemIdx}`);
-            }
-        }
-
-        _onDragOver(e) {
-            if (!this._dragState) return;
-            const targetRow = e.target.closest('.tm-dline[data-drag-item]');
-            const targetCard = e.target.closest('.tm-day-card[data-drop-day]');
-            if (!targetRow && !targetCard) return;
-
-            e.preventDefault();
-            if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
-
-            this.mount.querySelectorAll('.drop-before, .drop-after, .drop-target-day').forEach(el => {
-                el.classList.remove('drop-before', 'drop-after', 'drop-target-day');
-            });
-
-            if (targetRow) {
-                const rect = targetRow.getBoundingClientRect();
-                const isBefore = (e.clientY - rect.top) < (rect.height / 2);
-                targetRow.classList.add(isBefore ? 'drop-before' : 'drop-after');
-                targetRow.dataset.dropPos = isBefore ? 'before' : 'after';
-            } else if (targetCard) {
-                targetCard.classList.add('drop-target-day');
-            }
-        }
-
-        _onDragLeave(e) {
-            const targetRow = e.target.closest('.tm-dline[data-drag-item]');
-            if (targetRow) targetRow.classList.remove('drop-before', 'drop-after');
-            const targetCard = e.target.closest('.tm-day-card[data-drop-day]');
-            if (targetCard && !targetCard.contains(e.relatedTarget)) {
-                targetCard.classList.remove('drop-target-day');
-            }
-        }
-
-        _onDrop(e) {
-            if (!this._dragState) return;
-            const trip = this.selectedTrip;
-            if (!trip) return;
-
-            const targetRow = e.target.closest('.tm-dline[data-drag-item]');
-            const targetCard = e.target.closest('.tm-day-card[data-drop-day]');
-            if (!targetRow && !targetCard) return;
-
-            e.preventDefault();
-
-            const { fromDayIdx, fromItemIdx } = this._dragState;
-            const sourceDay = trip.days[fromDayIdx];
-            if (!sourceDay || !sourceDay.items[fromItemIdx]) return;
-
-            const toDayIdx = targetRow ? +targetRow.dataset.day : +targetCard.dataset.dropDay;
-            const destDay = trip.days[toDayIdx];
-            if (!destDay) return;
-
-            // Extraer ítem del día origen
-            const [movedItem] = sourceDay.items.splice(fromItemIdx, 1);
-
-            if (targetRow) {
-                let toItemIdx = +targetRow.dataset.item;
-                const pos = targetRow.dataset.dropPos || 'after';
-                // Ajustar índice si se mueve dentro del mismo día y estaba antes
-                if (fromDayIdx === toDayIdx && fromItemIdx < toItemIdx) {
-                    toItemIdx -= 1;
-                }
-                const insertAt = pos === 'before' ? Math.max(0, toItemIdx) : Math.min(destDay.items.length, toItemIdx + 1);
-                destDay.items.splice(insertAt, 0, movedItem);
-            } else {
-                destDay.items.push(movedItem);
-            }
-
-            // Marcar orden manual para que no se sobreescriba al renderizar
-            sourceDay.manualOrder = true;
-            destDay.manualOrder = true;
-
-            // Si cambió de día y está vinculado con Planificación Diaria, actualizar la fecha de la actividad
-            if (fromDayIdx !== toDayIdx && movedItem.activityId) {
-                const linkedAct = (trip.activities || []).find(a => a.id === movedItem.activityId);
-                if (linkedAct) linkedAct.day = destDay.date;
-            }
-
-            this._dragState = null;
-            this._syncTripToBridge(trip);
-            this._persist();
-            this._render_detail(true);
-            if (fromDayIdx !== toDayIdx) {
-                this._toast(`Movido al ${TripManager.dayShort(destDay.date)}`);
-            }
-        }
-
-        _onDragEnd() {
-            this._dragState = null;
-            this.mount.querySelectorAll('.is-dragging, .drop-before, .drop-after, .drop-target-day').forEach(el => {
-                el.classList.remove('is-dragging', 'drop-before', 'drop-after', 'drop-target-day');
-            });
         }
 
         /* =========================================================
@@ -3277,12 +3349,36 @@
                         pills[2].querySelector('strong').textContent = TripManager.fmt(rem);
                         pills[2].className = 'tm-day-pill ' + (rem >= 0 ? 'pos' : 'neg');
                     }
-                    const line = inputEl.closest('.tm-dline');
+                    const line = inputEl.closest('.tm-unified-row');
                     if (line) {
                         const isOver = (item.real || 0) > (item.budgeted || 0) && (item.real || 0) > 0;
                         line.classList.toggle('over', isOver);
                         const realInput = line.querySelector('[data-action="day-real"]');
                         if (realInput) realInput.classList.toggle('neg', isOver);
+                    }
+                }
+
+                const kpiBud = this.mount.querySelector('#kpi-daily-bud');
+                const kpiReal = this.mount.querySelector('#kpi-daily-real');
+                const kpiRem = this.mount.querySelector('#kpi-daily-rem');
+                const kpiSelRem = this.mount.querySelector('#kpi-sel-day-rem');
+                if (kpiBud && kpiReal && kpiRem) {
+                    const totB = this.dailyBudgetedOf(trip);
+                    const totR = this.dailyRealOf(trip);
+                    const totDiff = totB - totR;
+                    kpiBud.textContent = TripManager.fmt(totB);
+                    kpiReal.textContent = TripManager.fmt(totR);
+                    kpiRem.textContent = TripManager.fmt(totDiff);
+                    kpiRem.style.color = totDiff >= 0 ? 'var(--tm-success)' : 'var(--tm-danger)';
+                }
+                if (kpiSelRem) {
+                    const selDay = (trip.days || []).find(d => d.date === this.state.selectedDayIso) || trip.days[0];
+                    if (selDay) {
+                        const sb = selDay.items.reduce((s, i) => s + (i.budgeted || 0), 0);
+                        const sr = selDay.items.reduce((s, i) => s + (i.real || 0), 0);
+                        const sdiff = sb - sr;
+                        kpiSelRem.textContent = 'Queda ' + TripManager.fmt(sdiff);
+                        kpiSelRem.style.color = sdiff >= 0 ? 'var(--tm-success)' : 'var(--tm-danger)';
                     }
                 }
             }
@@ -3333,7 +3429,7 @@
             document.body.appendChild(dial);
             const dialW = 264;
             const dialH = dial.offsetHeight || 175;
-            let left = Math.min(Math.max(8, rect.left - 100), window.innerWidth - dialW - 12);
+            const left = Math.min(Math.max(8, rect.left - 100), window.innerWidth - dialW - 12);
             let top = rect.bottom + 6;
             if (top + dialH > window.innerHeight - 10) {
                 top = Math.max(8, rect.top - dialH - 6);
@@ -3392,7 +3488,7 @@
         }
 
         /* =========================================================
-           PESTAÑA DETALLE 4 · DOCUMENTOS
+           PESTAÑA DETALLE · DOCUMENTOS
            ========================================================= */
         _renderDocumentsTab(trip) {
             const docs = trip.documents || [];
@@ -3453,7 +3549,7 @@
         }
 
         /* =========================================================
-           PESTAÑA DETALLE 5 · AHORRO Y FINANCIACIÓN (Pagadores en BD del viaje)
+           PESTAÑA DETALLE · AHORRO Y FINANCIACIÓN
            ========================================================= */
         _renderTripSavingsTab(trip) {
             this._ensureDays(trip);
@@ -3625,13 +3721,13 @@
             if (overlay) { overlay.classList.remove('active'); overlay.setAttribute('aria-hidden', 'true'); }
         }
 
-        /* --- Modal Unificado de Concepto en Presupuesto Diario (con opciones de Planificación Diaria desplegables) --- */
+        /* --- Modal Unificado de Gasto Diario --- */
         _openDailyItemModal(trip, dayIdx, itemIdx = null) {
             const day = trip.days[dayIdx];
             if (!day) return;
             const isEdit = itemIdx !== null && day.items[itemIdx];
             const item = isEdit ? day.items[itemIdx] : {
-                category: 'Alojamiento',
+                category: 'Comida',
                 description: '',
                 budgeted: 0,
                 real: 0,
@@ -3664,7 +3760,7 @@
             ];
 
             this.openModal(
-                isEdit ? '⚙️ Ajustes del concepto en presupuesto' : '➕ Añadir gasto al presupuesto diario',
+                isEdit ? '⚙️ Editar gasto diario' : '➕ Añadir gasto diario',
                 `${TripManager.cap(TripManager.longDate(day.date))}`,
                 `<form id="tm-daily-item-form" autocomplete="off">
                     <div class="tm-form-grid">
@@ -3679,7 +3775,7 @@
                             </select>
                         </div>
                         <div class="tm-field full"><label>Descripción / Concepto</label>
-                            <input class="tm-input" id="di-desc" value="${TripManager.esc(item.description)}" placeholder="Ej. Vuelo ida y vuelta, Hotel, Cena... (si se deja vacío usa la categoría)">
+                            <input class="tm-input" id="di-desc" value="${TripManager.esc(item.description)}" placeholder="Ej. Cena trattoria, Metro, Entradas... (si se deja vacío usa la categoría)">
                         </div>
                         <div class="tm-field"><label>Presupuesto (€)</label>
                             <input class="tm-input" id="di-budgeted" type="number" min="0" step="0.01" value="${item.budgeted || 0}">
@@ -3690,31 +3786,31 @@
                         <div class="tm-field"><label>Fecha límite / margen</label>
                             <input class="tm-input" id="di-due" type="date" value="${item.dueDate || ''}">
                         </div>
-                        <div class="tm-field"><label>Notificación en Resumen y Calendario</label>
+                        <div class="tm-field"><label>Notificación previa</label>
                             <select class="tm-input" id="di-notify">
                                 ${notifyOpts.map(o => `<option value="${o.val}" ${Number(item.notifyDaysBefore) === o.val ? 'selected' : ''}>${o.label}</option>`).join('')}
                             </select>
                         </div>
                         <div class="tm-field full"><label>Notas</label>
-                            <input class="tm-input" id="di-notes" value="${TripManager.esc(item.notes || '')}" placeholder="Localizador, condiciones de cancelación...">
+                            <input class="tm-input" id="di-notes" value="${TripManager.esc(item.notes || '')}" placeholder="Localizador, detalles...">
                         </div>
 
                         <div class="tm-field full" style="background:rgba(37,99,235,.06);border:1px solid rgba(37,99,235,.22);padding:11px 12px;border-radius:10px;">
                             <label style="display:flex;align-items:center;gap:8px;cursor:pointer;text-transform:none;font-size:13px;color:var(--tm-primary);margin-bottom:0;">
                                 <input type="checkbox" id="di-include-plan" ${item.activityId ? 'checked' : ''}>
-                                🎯 Incluir también en Planificación Diaria (configurar horario inicio/fin y detalles)
+                                🕒 Asignar horario y detalles de itinerario
                             </label>
 
                             <div id="di-plan-fields" style="display:${item.activityId ? 'flex' : 'none'};flex-direction:column;gap:10px;margin-top:11px;padding-top:10px;border-top:1px dashed rgba(37,99,235,.25);">
                                 ${this._renderTimePickerWidget('di-tp', parsedRange.start, parsedRange.end)}
-                                <div class="tm-field"><label>Notas en Planificación Diaria</label>
-                                    <textarea class="tm-input" id="di-plan-notes" rows="2" placeholder="Detalles visibles en la tarjeta de planificación...">${TripManager.esc(planNotesVal)}</textarea>
+                                <div class="tm-field"><label>Notas del itinerario</label>
+                                    <textarea class="tm-input" id="di-plan-notes" rows="2" placeholder="Detalles visibles en la tarjeta...">${TripManager.esc(planNotesVal)}</textarea>
                                 </div>
                             </div>
                         </div>
                     </div>
                     <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:15px;">
-                        ${isEdit ? '<button type="button" class="tm-btn tm-btn-ghost" id="di-del-btn" style="margin-right:auto;color:var(--tm-danger)">🗑️ Eliminar concepto</button>' : ''}
+                        ${isEdit ? '<button type="button" class="tm-btn tm-btn-ghost" id="di-del-btn" style="margin-right:auto;color:var(--tm-danger)">🗑️ Eliminar</button>' : ''}
                         <button type="button" class="tm-btn tm-btn-ghost" data-action="close-modal">Cancelar</button>
                         <button type="submit" class="tm-btn tm-btn-primary">💾 Guardar cambios</button>
                     </div>
@@ -3793,7 +3889,7 @@
                             activityId = TripManager.uid('act');
                             trip.activities.push({
                                 id: activityId, day: day.date, category, title: description,
-                                time: chosenTime, location: '', cost: budgeted, payer: this._getProfiles()[0] || 'Nena',
+                                time: chosenTime, location: '', mapUrl: '', cost: budgeted, payer: this._getProfiles()[0] || 'Nena',
                                 notes: chosenPlanNotes, paid: status === 'pagado'
                             });
                         }
@@ -3801,7 +3897,7 @@
                         activityId = TripManager.uid('act');
                         trip.activities.push({
                             id: activityId, day: day.date, category, title: description,
-                            time: chosenTime, location: '', cost: budgeted, payer: this._getProfiles()[0] || 'Nena',
+                            time: chosenTime, location: '', mapUrl: '', cost: budgeted, payer: this._getProfiles()[0] || 'Nena',
                             notes: chosenPlanNotes, paid: status === 'pagado'
                         });
                     }
@@ -3832,11 +3928,11 @@
                 this._persist();
                 this.closeModal();
                 this._render_detail(true);
-                this._toast(isEdit ? 'Concepto actualizado' : 'Gasto añadido al presupuesto');
+                this._toast(isEdit ? 'Concepto actualizado' : 'Gasto diario añadido');
             });
         }
 
-        /* --- Modal de Actividad en Planificación Diaria (con hora inicio y fin opcionales + ajustes financieros) --- */
+        /* --- Modal de Actividad / Plan en Planificación y Presupuesto Diario --- */
         _openActivityFormModal(trip, dayIso, activityId) {
             this._ensureDays(trip);
             const existing = activityId ? (trip.activities || []).find(a => a.id === activityId) : null;
@@ -3874,7 +3970,7 @@
             const parsedRange = this._parseTimeRange(existing ? existing.time : '');
 
             this.openModal(
-                isEdit ? '✏️ Editar actividad y ajustes' : '➕ Nueva actividad en planificación',
+                isEdit ? '✏️ Editar actividad y presupuesto' : '➕ Nueva actividad en planificación',
                 TripManager.cap(TripManager.longDate(dayIso)),
                 `<form id="tm-act-form" autocomplete="off">
                     <div class="tm-form-grid">
@@ -3884,10 +3980,26 @@
                             <input class="tm-input" id="ac-title"
                                    value="${existing ? TripManager.esc(existing.title) : ''}"
                                    placeholder="Ej. Vuelo, Coliseo, Cena... (si se deja vacío usa la categoría)"></div>
-                        <div class="tm-field full"><label>📍 Lugar / Dirección (para recorrido Google Maps)</label>
+                        <div class="tm-field full"><label>📍 Lugar / Dirección (opcional, muestra botón Google Maps)</label>
                             <input class="tm-input" id="ac-location"
                                    value="${existing ? TripManager.esc(existing.location || '') : ''}"
                                    placeholder="Ej. Coliseo, Piazza Navona, Aeropuerto Fiumicino..."></div>
+
+                        <div class="tm-field full" style="background:rgba(148,163,184,.07);border:1px solid var(--tm-border);padding:10px 11px;border-radius:10px;">
+                            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:5px;">
+                                <label for="ac-map-url" style="margin-bottom:0;">🗺️ Enlace Google Maps del itinerario (opcional)</label>
+                                <a href="${existing && existing.mapUrl ? TripManager.esc(existing.mapUrl) : 'https://www.google.com/maps'}" target="_blank" rel="noopener noreferrer"
+                                   id="ac-test-map-btn" class="tm-btn tm-btn-ghost tm-btn-xs">🔗 Abrir enlace</a>
+                            </div>
+                            <input class="tm-input" id="ac-map-url" type="url"
+                                   value="${existing ? TripManager.esc(existing.mapUrl || '') : ''}"
+                                   placeholder="https://www.google.com/maps/dir/Punto+1/Punto+2/... o enlace compartido">
+                            <div style="display:flex;gap:6px;margin-top:7px;align-items:center;">
+                                <input class="tm-input" id="ac-route-stops" style="font-size:12px;padding:6px 9px;"
+                                       placeholder="Crear ruta multi-punto: Coliseo -> Foro Romano -> Palatino">
+                                <button type="button" class="tm-btn tm-btn-ghost tm-btn-xs" id="ac-build-route-btn" style="white-space:nowrap;">⚡ Generar ruta</button>
+                            </div>
+                        </div>
 
                         <div class="tm-field full">
                             ${this._renderTimePickerWidget('ac-tp', parsedRange.start, parsedRange.end)}
@@ -3899,7 +4011,7 @@
                         <div class="tm-field full" style="background:rgba(37,99,235,.06);border:1px solid rgba(37,99,235,.22);padding:11px 12px;border-radius:10px;">
                             <label style="display:flex;align-items:center;gap:8px;cursor:pointer;text-transform:none;font-size:13px;color:var(--tm-primary);margin-bottom:0;">
                                 <input type="checkbox" id="ac-link-budget" ${hasBudgetLink ? 'checked' : ''}>
-                                💰 Vincular con Presupuesto Diario (configurar coste, real, estado y avisos aquí mismo)
+                                💰 Añadir presupuesto y gasto real a esta actividad
                             </label>
 
                             <div id="ac-budget-fields" style="display:${hasBudgetLink ? 'grid' : 'none'};grid-template-columns:1fr 1fr;gap:10px;margin-top:11px;padding-top:10px;border-top:1px dashed rgba(37,99,235,.25);">
@@ -3942,7 +4054,34 @@
             const statusSel = form.querySelector('#ac-status');
             const costInp = form.querySelector('#ac-cost');
             const realInp = form.querySelector('#ac-real');
+            const mapUrlInp = form.querySelector('#ac-map-url');
+            const testMapBtn = form.querySelector('#ac-test-map-btn');
+            const routeStopsInp = form.querySelector('#ac-route-stops');
+            const buildRouteBtn = form.querySelector('#ac-build-route-btn');
             const timePicker = this._bindTimePickerWidget(form, 'ac-tp');
+
+            mapUrlInp.addEventListener('input', () => {
+                const v = mapUrlInp.value.trim();
+                testMapBtn.href = /^https?:\/\//i.test(v) ? v : 'https://www.google.com/maps';
+            });
+
+            buildRouteBtn.addEventListener('click', () => {
+                const rawStops = routeStopsInp.value.trim();
+                if (!rawStops) {
+                    this._toast('Escribe al menos 2 paradas separadas por -> o ;', 'error');
+                    return;
+                }
+                const dest = (trip.destination || '').trim();
+                const stops = rawStops.split(/\s*(?:->|→|;|\|)\s*/).map(s => s.trim()).filter(Boolean);
+                if (!stops.length) return;
+                const enriched = stops.map(st => (dest && !st.toLowerCase().includes(dest.toLowerCase()) ? `${st}, ${dest}` : st));
+                const builtUrl = enriched.length >= 2
+                    ? `https://www.google.com/maps/dir/${enriched.map(s => encodeURIComponent(s)).join('/')}`
+                    : `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(enriched[0])}`;
+                mapUrlInp.value = builtUrl;
+                testMapBtn.href = builtUrl;
+                this._toast(`Ruta de ${enriched.length} punto(s) generada`);
+            });
 
             linkChk.addEventListener('change', () => {
                 budgetBox.style.display = linkChk.checked ? 'grid' : 'none';
@@ -3965,7 +4104,7 @@
                     this._persist();
                     this.closeModal();
                     this._render_detail(true);
-                    this._toast('Actividad eliminada de planificación y presupuesto');
+                    this._toast('Actividad eliminada');
                 });
             }
 
@@ -3986,6 +4125,7 @@
                     title,
                     time: this._formatTimeRange(timePicker.getStart(), timePicker.getEnd()),
                     location: form.querySelector('#ac-location').value.trim(),
+                    mapUrl: mapUrlInp.value.trim(),
                     cost,
                     payer: existing ? existing.payer : (this._getProfiles()[0] || 'Nena'),
                     notes: form.querySelector('#ac-notes').value.trim(),
@@ -4014,7 +4154,7 @@
                 this._persist();
                 this.closeModal();
                 this._render_detail(true);
-                this._toast(isEdit ? 'Actividad y ajustes actualizados' : 'Actividad añadida');
+                this._toast(isEdit ? 'Actividad actualizada' : 'Actividad añadida');
             });
         }
 
@@ -4038,7 +4178,7 @@
                             <input class="tm-input" id="ps-budgeted" type="number" min="0" step="10" value="${existing ? (existing.budgeted || 0) : 0}">
                         </div>
                         <div class="tm-field full"><label>Nombre del pagador o cuenta *</label>
-                            <input class="tm-input" id="ps-name" required value="${existing ? TripManager.esc(existing.name) : ''}" placeholder="Ej. ${TripManager.esc(profiles[0] || 'Nena')}, ${TripManager.esc(profiles[1] || 'Bombón')}, Ahorro Viajes, Groceries...">
+                            <input class="tm-input" id="ps-name" required value="${existing ? TripManager.esc(existing.name) : ''}" placeholder="Ej. ${TripManager.esc(profiles[0] || 'Nena')}, ${TripManager.esc(profiles[1] || 'Bombón')}, Ahorro Viajes...">
                             <div class="tm-time-chips">
                                 ${profiles.map(p => `<button type="button" class="tm-btn tm-btn-ghost tm-btn-xs" data-ps-suggest="${TripManager.esc(p)}">${TripManager.esc(p)}</button>`).join('')}
                                 <button type="button" class="tm-btn tm-btn-ghost tm-btn-xs" data-ps-suggest="Fondo Ahorro Viajes">Fondo Ahorro Viajes</button>
@@ -4339,7 +4479,7 @@
         }
 
         /* =========================================================
-           IMPORTADOR CON IA GRATUITA (Excel, Word, CSV, TXT o Texto)
+           IMPORTADOR CON IA GENERATIVA REAL (Excel, Word, CSV, TXT)
            ========================================================= */
         _loadExternalScript(url, checkFn) {
             if (checkFn()) return Promise.resolve();
@@ -4359,7 +4499,31 @@
             });
         }
 
-        async _extractRawFromFile(file) {
+        _extractCellHyperlink(cell) {
+            if (!cell) return '';
+            if (cell.l && (cell.l.Target || cell.l.location)) {
+                return String(cell.l.Target || cell.l.location).trim();
+            }
+            if (cell.f) {
+                const m = String(cell.f).match(/HYPERLINK\s*\(\s*"([^"]+)"/i);
+                if (m && m[1]) return m[1].trim();
+            }
+            const rawVal = String(cell.w || cell.v || '');
+            const urlMatch = rawVal.match(/https?:\/\/[^\s<>"{}|\\^`[\]]+/i);
+            return urlMatch ? urlMatch[0].trim() : '';
+        }
+
+        async _inspectExcelSheets(file) {
+            await this._loadExternalScript(
+                'https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js',
+                () => typeof window.XLSX !== 'undefined'
+            );
+            const buf = await file.arrayBuffer();
+            const wb = window.XLSX.read(buf, { type: 'array', bookSheets: true });
+            return Array.isArray(wb.SheetNames) ? wb.SheetNames : [];
+        }
+
+        async _extractRawFromFile(file, selectedSheets = null) {
             const name = (file.name || '').toLowerCase();
             if (name.endsWith('.xlsx') || name.endsWith('.xls') || name.endsWith('.ods') || name.endsWith('.csv')) {
                 await this._loadExternalScript(
@@ -4367,20 +4531,43 @@
                     () => typeof window.XLSX !== 'undefined'
                 );
                 const buf = await file.arrayBuffer();
-                const wb = window.XLSX.read(buf, { type: 'array', cellDates: true });
-                const sheetsData = [];
-                wb.SheetNames.forEach(sheetName => {
+                const wb = window.XLSX.read(buf, { type: 'array', cellDates: true, cellFormula: true, cellHTML: true });
+                const sheetTexts = [];
+                const targetSheets = Array.isArray(selectedSheets) && selectedSheets.length
+                    ? wb.SheetNames.filter(sn => selectedSheets.includes(sn))
+                    : wb.SheetNames;
+
+                targetSheets.forEach(sheetName => {
                     const ws = wb.Sheets[sheetName];
-                    const rows = window.XLSX.utils.sheet_to_json(ws, { header: 1, defval: '', raw: false });
-                    if (rows && rows.length) sheetsData.push({ sheetName, rows });
+                    if (!ws || !ws['!ref']) return;
+                    const range = window.XLSX.utils.decode_range(ws['!ref']);
+                    const rowLines = [];
+
+                    for (let r = range.s.r; r <= range.e.r; r++) {
+                        const cellTokens = [];
+                        for (let c = range.s.c; c <= range.e.c; c++) {
+                            const addr = window.XLSX.utils.encode_cell({ r, c });
+                            const cell = ws[addr];
+                            if (!cell) continue;
+                            const display = cell.w !== undefined
+                                ? String(cell.w).trim()
+                                : (cell.v !== undefined ? String(cell.v).trim() : '');
+                            const link = this._extractCellHyperlink(cell);
+                            if (!display && !link) continue;
+                            const cleanDisplay = (display || 'Enlace').replace(/\s+/g, ' ');
+                            cellTokens.push(link ? `${cleanDisplay}[ENLACE:${link}]` : cleanDisplay);
+                        }
+                        if (cellTokens.length) {
+                            rowLines.push(`F${r + 1}: ${cellTokens.join(' | ')}`);
+                        }
+                    }
+
+                    if (rowLines.length) {
+                        sheetTexts.push(`=== HOJA:${sheetName} ===\n${rowLines.join('\n')}`);
+                    }
                 });
-                const textSummary = sheetsData.map(s =>
-                    `=== HOJA: ${s.sheetName} ===\n` +
-                    s.rows.filter(r => r.some(c => String(c || '').trim() !== ''))
-                          .map(r => r.map(c => String(c || '').trim()).join(' | '))
-                          .join('\n')
-                ).join('\n\n');
-                return { kind: 'excel', sheetsData, text: textSummary };
+
+                return { kind: 'excel', text: sheetTexts.join('\n\n') };
             }
 
             if (name.endsWith('.docx')) {
@@ -4389,377 +4576,408 @@
                     () => typeof window.mammoth !== 'undefined'
                 );
                 const buf = await file.arrayBuffer();
-                const res = await window.mammoth.extractRawText({ arrayBuffer: buf });
-                return { kind: 'word', sheetsData: null, text: res.value || '' };
+                const res = await window.mammoth.convertToHtml({ arrayBuffer: buf });
+                const doc = new DOMParser().parseFromString(res.value || '', 'text/html');
+                doc.querySelectorAll('a[href]').forEach(a => {
+                    const href = a.getAttribute('href') || '';
+                    if (/^https?:\/\//i.test(href)) {
+                        a.textContent = `${a.textContent.trim()} [ENLACE: ${href}]`;
+                    }
+                });
+                const lines = [];
+                doc.body.querySelectorAll('h1,h2,h3,h4,p,li,tr').forEach(el => {
+                    if (el.tagName === 'TR') {
+                        const cells = [...el.querySelectorAll('th,td')].map(td => td.textContent.replace(/\s+/g, ' ').trim()).filter(Boolean);
+                        if (cells.length) lines.push(cells.join(' | '));
+                    } else if (!el.closest('tr')) {
+                        const txt = el.textContent.replace(/\s+/g, ' ').trim();
+                        if (txt) lines.push(txt);
+                    }
+                });
+                return { kind: 'word', text: lines.join('\n') };
             }
 
             const txt = await file.text();
-            return { kind: 'text', sheetsData: null, text: txt || '' };
+            return { kind: 'text', text: txt || '' };
         }
 
-        _inferCategoryFromText(text) {
-            const s = String(text || '').toLowerCase();
-            if (/\b(vuelo|avion|avión|aeropuerto|embarque|iberia|ryanair|vueling|easyjet|air|flight)\b/.test(s)) return 'Avión';
-            if (/\b(hotel|airbnb|hostal|apartamento|alojamiento|check-in|checkout|check in|noche|resort|booking)\b/.test(s)) return 'Alojamiento';
-            if (/\b(comida|cena|desayuno|almuerzo|restaurante|tapas|cafe|café|helado|brunch|trattoria|pizzeria|bar)\b/.test(s)) return 'Comida';
-            if (/\b(metro|tren|bus|autobús|autobus|taxi|uber|cabify|ferry|traslado|transfer|coche|parking|gasolina)\b/.test(s)) return 'Transporte';
-            if (/\b(seguro|póliza|poliza|iati|asistencia)\b/.test(s)) return 'Seguro';
-            if (/\b(compra|compras|souvenir|regalo|tienda|centro comercial)\b/.test(s)) return 'Compras';
-            if (/\b(museo|entrada|tour|visita|excursión|excursion|coliseo|catedral|palacio|mirador|free tour|espectáculo|show)\b/.test(s)) return 'Actividades';
-            return 'Actividades';
+        _loadAiSettings() {
+            try {
+                return JSON.parse(localStorage.getItem('tm_ai_config_v1') || '{}') || {};
+            } catch (e) {
+                return {};
+            }
         }
 
-        _resolveDayIsoFromToken(token, trip, fallbackIso) {
-            const days = trip.days || [];
-            if (!days.length) return trip.startDate;
-            const raw = String(token || '').trim();
-            if (!raw) return fallbackIso || days[0].date;
-
-            const dayNumMatch = raw.match(/\b(?:d[ií]a|day)\s*#?\s*(\d{1,2})\b/i);
-            if (dayNumMatch) {
-                const idx = Math.max(0, Math.min(days.length - 1, parseInt(dayNumMatch[1], 10) - 1));
-                return days[idx].date;
-            }
-
-            const isoMatch = raw.match(/\b(20\d{2})[-/](\d{1,2})[-/](\d{1,2})\b/);
-            if (isoMatch) {
-                const cand = `${isoMatch[1]}-${isoMatch[2].padStart(2, '0')}-${isoMatch[3].padStart(2, '0')}`;
-                if (days.some(d => d.date === cand)) return cand;
-                if (cand < trip.startDate) return days[0].date;
-                if (cand > trip.endDate) return days[days.length - 1].date;
-            }
-
-            const dmyMatch = raw.match(/\b(\d{1,2})[-/](\d{1,2})(?:[-/](20\d{2}|\d{2}))?\b/);
-            if (dmyMatch) {
-                const dd = dmyMatch[1].padStart(2, '0');
-                const mm = dmyMatch[2].padStart(2, '0');
-                const yr = dmyMatch[3]
-                    ? (dmyMatch[3].length === 2 ? '20' + dmyMatch[3] : dmyMatch[3])
-                    : trip.startDate.slice(0, 4);
-                const cand = `${yr}-${mm}-${dd}`;
-                if (days.some(d => d.date === cand)) return cand;
-            }
-
-            if (/^\d{1,2}$/.test(raw)) {
-                const idx = Math.max(0, Math.min(days.length - 1, parseInt(raw, 10) - 1));
-                return days[idx].date;
-            }
-
-            return fallbackIso || days[0].date;
+        _saveAiSettings(cfg) {
+            try {
+                localStorage.setItem('tm_ai_config_v1', JSON.stringify(cfg || {}));
+            } catch (e) {}
         }
 
-        _parseMoneyToken(raw) {
-            if (typeof raw === 'number') return Math.max(raw, 0);
-            const str = String(raw || '').trim();
-            if (!str) return 0;
-            const m = str.match(/(\d+(?:[.,]\d{1,2})?)/);
-            if (!m) return 0;
-            return Math.max(parseFloat(m[1].replace(',', '.')) || 0, 0);
-        }
-
-        _localSmartTravelParser(extracted, trip) {
-            const days = trip.days || [];
-            const defaultDay = days[0] ? days[0].date : trip.startDate;
-            const results = [];
-
-            if (extracted.kind === 'excel' && Array.isArray(extracted.sheetsData)) {
-                extracted.sheetsData.forEach(({ sheetName, rows }) => {
-                    let currentDay = this._resolveDayIsoFromToken(sheetName, trip, defaultDay);
-                    let colMap = null;
-
-                    rows.forEach((row) => {
-                        const cells = row.map(c => String(c || '').trim());
-                        if (cells.every(c => !c)) return;
-
-                        const joinedLower = cells.join(' ').toLowerCase();
-                        if (!colMap && /(actividad|concepto|descripci|titulo|título|plan|evento|item)/.test(joinedLower) &&
-                            /(d[ií]a|fecha|hora|coste|precio|presupuesto|categor|importe|budget)/.test(joinedLower)) {
-                            colMap = {};
-                            cells.forEach((h, idx) => {
-                                const hl = h.toLowerCase();
-                                if (/(d[ií]a|day|fecha|date)/.test(hl) && colMap.day === undefined) colMap.day = idx;
-                                else if (/(hora|time|horario)/.test(hl) && colMap.time === undefined) colMap.time = idx;
-                                else if (/(categor|tipo|category)/.test(hl) && colMap.cat === undefined) colMap.cat = idx;
-                                else if (/(actividad|concepto|descripci|titulo|título|plan|evento|nombre)/.test(hl) && colMap.title === undefined) colMap.title = idx;
-                                else if (/(lugar|ubicaci|direcci|location|mapa|sitio)/.test(hl) && colMap.loc === undefined) colMap.loc = idx;
-                                else if (/(real|gastado|pagado|actual)/.test(hl) && colMap.real === undefined) colMap.real = idx;
-                                else if (/(presup|estimad|coste|precio|importe|budget|total|€)/.test(hl) && colMap.budget === undefined) colMap.budget = idx;
-                                else if (/(nota|observ|detalle|comentario|notes)/.test(hl) && colMap.notes === undefined) colMap.notes = idx;
-                                else if (/(estado|status|reserv)/.test(hl) && colMap.status === undefined) colMap.status = idx;
-                            });
-                            return;
-                        }
-
-                        if (cells.filter(Boolean).length === 1 && /\b(?:d[ií]a|day)\s*\d+/i.test(cells[0])) {
-                            currentDay = this._resolveDayIsoFromToken(cells[0], trip, currentDay);
-                            return;
-                        }
-
-                        if (colMap && colMap.title !== undefined) {
-                            const title = cells[colMap.title] || '';
-                            if (!title || /^(total|subtotal|suma)$/i.test(title)) return;
-                            if (colMap.day !== undefined && cells[colMap.day]) {
-                                currentDay = this._resolveDayIsoFromToken(cells[colMap.day], trip, currentDay);
-                            }
-                            const rawTime = colMap.time !== undefined ? cells[colMap.time] : '';
-                            const timeMatches = rawTime.match(/\b([01]?\d|2[0-3]):([0-5]\d)\b/g);
-                            const time = timeMatches
-                                ? (timeMatches[1] ? `${timeMatches[0].padStart(5, '0')}–${timeMatches[1].padStart(5, '0')}` : timeMatches[0].padStart(5, '0'))
-                                : '—';
-                            const rawCat = colMap.cat !== undefined ? cells[colMap.cat] : '';
-                            const category = rawCat ? TripManager.cap(rawCat) : this._inferCategoryFromText(title);
-                            const budgeted = colMap.budget !== undefined ? this._parseMoneyToken(cells[colMap.budget]) : 0;
-                            const real = colMap.real !== undefined ? this._parseMoneyToken(cells[colMap.real]) : 0;
-                            const location = colMap.loc !== undefined ? cells[colMap.loc] : '';
-                            const notes = colMap.notes !== undefined ? cells[colMap.notes] : '';
-                            const stRaw = colMap.status !== undefined ? cells[colMap.status].toLowerCase() : '';
-                            const status = /pagad/.test(stRaw) || (real > 0 && real >= budgeted && budgeted > 0)
-                                ? 'pagado'
-                                : (/reserv/.test(stRaw) ? 'reservado' : 'no_reservado');
-
-                            results.push({
-                                selected: true,
-                                dayIso: currentDay,
-                                time,
-                                category,
-                                title,
-                                location,
-                                budgeted,
-                                real,
-                                status,
-                                notes,
-                                includePlan: true,
-                                includeBudget: true
-                            });
-                        } else {
-                            const lineItems = this._parseFreeformLines([cells.filter(Boolean).join(' · ')], trip, currentDay);
-                            if (lineItems.length) {
-                                currentDay = lineItems[lineItems.length - 1].dayIso;
-                                results.push(...lineItems);
-                            }
-                        }
-                    });
-                });
-                if (results.length) return results;
+        _extractJsonPayloadFromAiText(rawText) {
+            const cleaned = String(rawText || '')
+                .replace(new RegExp('\x60{3}(?:json)?\\s*', 'gi'), '')
+                .trim();
+            const objMatch = cleaned.match(/\{[\s\S]*\}/);
+            if (objMatch) {
+                const parsed = JSON.parse(objMatch[0]);
+                if (Array.isArray(parsed.items)) return parsed.items;
+                if (Array.isArray(parsed)) return parsed;
             }
-
-            const lines = String(extracted.text || '').split(/\r?\n/).map(l => l.trim()).filter(Boolean);
-            return this._parseFreeformLines(lines, trip, defaultDay);
+            const arrMatch = cleaned.match(/\[[\s\S]*\]/);
+            if (arrMatch) {
+                const parsedArr = JSON.parse(arrMatch[0]);
+                if (Array.isArray(parsedArr)) return parsedArr;
+            }
+            throw new Error('La IA no devolvió un JSON estructurado válido.');
         }
 
-        _parseFreeformLines(lines, trip, initialDayIso) {
-            const out = [];
-            let currentDay = initialDayIso;
-
-            lines.forEach(line => {
-                const dayHeader = line.match(/^(?:[#*\-•\s]*)(?:d[ií]a|day)\s*#?\s*(\d{1,2})\b[:\-\s]*(.*)$/i);
-                if (dayHeader) {
-                    currentDay = this._resolveDayIsoFromToken(`Día ${dayHeader[1]}`, trip, currentDay);
-                    const rest = (dayHeader[2] || '').trim();
-                    if (!rest || rest.length < 4) return;
-                    line = rest;
-                } else {
-                    const datePrefix = line.match(/^(\d{1,2}[-/]\d{1,2}(?:[-/]\d{2,4})?|20\d{2}-\d{2}-\d{2})\s*[:\-|]\s*(.+)$/);
-                    if (datePrefix) {
-                        currentDay = this._resolveDayIsoFromToken(datePrefix[1], trip, currentDay);
-                        line = datePrefix[2].trim();
-                    }
-                }
-
-                if (/^(total|subtotal|resumen|presupuesto total)\b/i.test(line)) return;
-
-                let work = line.replace(/^[-•*▪▸\d.)]+\s*/, '').trim();
-                if (!work) return;
-
-                let time = '—';
-                const timeRangeMatch = work.match(/\b([01]?\d|2[0-3]):([0-5]\d)\s*(?:-|–|a|hasta)\s*([01]?\d|2[0-3]):([0-5]\d)\s*h?\b/i);
-                if (timeRangeMatch) {
-                    const s = `${timeRangeMatch[1].padStart(2, '0')}:${timeRangeMatch[2]}`;
-                    const e = `${timeRangeMatch[3].padStart(2, '0')}:${timeRangeMatch[4]}`;
-                    time = `${s}–${e}`;
-                    work = work.replace(timeRangeMatch[0], ' ').trim();
-                } else {
-                    const singleTime = work.match(/\b([01]?\d|2[0-3]):([0-5]\d)\s*h?\b/i);
-                    if (singleTime) {
-                        time = `${singleTime[1].padStart(2, '0')}:${singleTime[2]}`;
-                        work = work.replace(singleTime[0], ' ').trim();
-                    }
-                }
-
-                let budgeted = 0;
-                let real = 0;
-                const realMatch = work.match(/\breal\s*:?\s*(\d+(?:[.,]\d{1,2})?)\s*(?:€|eur)?/i);
-                if (realMatch) {
-                    real = parseFloat(realMatch[1].replace(',', '.')) || 0;
-                    work = work.replace(realMatch[0], ' ').trim();
-                }
-                const moneyMatch = work.match(/(?:presupuesto\s*:?\s*)?(\d+(?:[.,]\d{1,2})?)\s*(?:€|eur)\b/i)
-                    || work.match(/\b(?:presupuesto|coste|precio)\s*:?\s*(\d+(?:[.,]\d{1,2})?)\b/i);
-                if (moneyMatch) {
-                    budgeted = parseFloat(moneyMatch[1].replace(',', '.')) || 0;
-                    work = work.replace(moneyMatch[0], ' ').trim();
-                }
-
-                let status = 'no_reservado';
-                if (/\bpagad[oa]\b/i.test(work)) {
-                    status = 'pagado';
-                    if (real === 0 && budgeted > 0) real = budgeted;
-                } else if (/\breservad[oa]\b/i.test(work)) {
-                    status = 'reservado';
-                }
-
-                let location = '';
-                const locPin = work.match(/(?:📍|@)\s*([^|·\-()]+)/);
-                if (locPin) {
-                    location = locPin[1].trim();
-                    work = work.replace(locPin[0], ' ').trim();
-                }
-
-                let notes = '';
-                const parts = work.split(/\s*\|\s*/);
-                let title = parts[0].replace(/^[:\-–·\s]+|[:\-–·\s]+$/g, '').trim();
-                if (parts.length > 1) notes = parts.slice(1).join(' · ').trim();
-
-                if (!title) return;
-                const category = this._inferCategoryFromText(title + ' ' + notes);
-
-                out.push({
-                    selected: true,
-                    dayIso: currentDay,
-                    time,
-                    category,
-                    title,
-                    location,
-                    budgeted,
-                    real,
-                    status,
-                    notes,
-                    includePlan: true,
-                    includeBudget: true
-                });
+        _compressUrlsForAi(text) {
+            const urlMap = {};
+            let counter = 0;
+            const compressed = String(text || '').replace(/https?:\/\/[^\s\]\)>"'|}]+/gi, (match) => {
+                counter += 1;
+                const token = `L${counter}`;
+                urlMap[token] = match;
+                return `[${token}]`;
             });
-
-            return out;
+            return { compressed, urlMap };
         }
 
-        async _analyzeTravelContentWithAI(extracted, trip, useCloudAI = true) {
-            const daysList = (trip.days || []).map((d, i) => `Día ${i + 1}: ${d.date}`).join(', ');
-            const validCats = [...new Set((trip.categories || []).map(c => c.name).concat(Object.keys(CATEGORY_META)))];
+        _restoreUrlsFromAi(rawUrl, urlMap) {
+            const val = String(rawUrl || '').trim();
+            if (!val) return '';
+            const tokenMatch = val.match(/^\[?(L\d+)\]?$/i);
+            if (tokenMatch) {
+                const key = tokenMatch[1].toUpperCase();
+                return urlMap[key] || '';
+            }
+            return val.replace(/\[(L\d+)\]/gi, (_, k) => urlMap[k.toUpperCase()] || '');
+        }
 
-            if (useCloudAI && typeof navigator !== 'undefined' && navigator.onLine) {
+        _splitTextIntoSafeChunks(text, maxChars = 2200) {
+            const clean = String(text || '').trim();
+            if (!clean) return [];
+            if (clean.length <= maxChars) return [clean];
+
+            const lines = clean.split('\n');
+            const chunks = [];
+            let currentLines = [];
+            let currentLen = 0;
+            let activeSheetHeader = '';
+            let activeFirstRow = '';
+
+            for (const line of lines) {
+                if (line.startsWith('=== HOJA:')) {
+                    activeSheetHeader = line;
+                    activeFirstRow = '';
+                } else if (activeSheetHeader && !activeFirstRow && /^F1:/i.test(line)) {
+                    activeFirstRow = line;
+                }
+
+                const lineLen = line.length + 1;
+                if (currentLen + lineLen > maxChars && currentLines.length > 0) {
+                    chunks.push(currentLines.join('\n'));
+                    currentLines = [];
+                    currentLen = 0;
+                    if (activeSheetHeader && !line.startsWith('=== HOJA:')) {
+                        currentLines.push(activeSheetHeader);
+                        currentLen += activeSheetHeader.length + 1;
+                        if (activeFirstRow && !/^F1:/i.test(line)) {
+                            currentLines.push(activeFirstRow);
+                            currentLen += activeFirstRow.length + 1;
+                        }
+                    }
+                }
+                currentLines.push(line);
+                currentLen += lineLen;
+            }
+
+            if (currentLines.length > 0) {
+                chunks.push(currentLines.join('\n'));
+            }
+            return chunks;
+        }
+
+        async _callSingleAiPrompt(systemPrompt, userPrompt, provider, apiKey) {
+            if (provider === 'gemini' && apiKey) {
+                const geminiModels = ['gemini-2.5-flash', 'gemini-2.0-flash'];
+                let lastErr = null;
+                for (const model of geminiModels) {
+                    const resp = await fetch(
+                        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`,
+                        {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({
+                                contents: [{ parts: [{ text: `${systemPrompt}\n\n${userPrompt}` }] }],
+                                generationConfig: { temperature: 0.1, responseMimeType: 'application/json' }
+                            })
+                        }
+                    );
+                    if (resp.ok) {
+                        const data = await resp.json();
+                        const txt = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+                        if (txt.trim()) return { text: txt, label: `Google Gemini (${model})` };
+                    } else {
+                        const errTxt = await resp.text();
+                        lastErr = new Error(`Error Gemini (${resp.status}): ${errTxt.slice(0, 140)}`);
+                        if (resp.status !== 404) break;
+                    }
+                }
+                throw lastErr || new Error('No se pudo conectar con Google Gemini.');
+            }
+
+            if (provider === 'groq' && apiKey) {
+                const groqModels = [
+                    'meta-llama/llama-4-scout-17b-16e-instruct',
+                    'llama-3.3-70b-versatile',
+                    'llama-3.1-8b-instant',
+                    'openai/gpt-oss-20b'
+                ];
+                let lastErr = null;
+                for (const model of groqModels) {
+                    const resp = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+                        method: 'POST',
+                        headers: {
+                            'Content-Type': 'application/json',
+                            'Authorization': `Bearer ${apiKey}`
+                        },
+                        body: JSON.stringify({
+                            model,
+                            temperature: 0.1,
+                            max_tokens: 2800,
+                            response_format: { type: 'json_object' },
+                            messages: [
+                                { role: 'system', content: systemPrompt },
+                                { role: 'user', content: userPrompt }
+                            ]
+                        })
+                    });
+                    if (resp.ok) {
+                        const data = await resp.json();
+                        const txt = data?.choices?.[0]?.message?.content || '';
+                        if (txt.trim()) return { text: txt, label: `Groq (${model})` };
+                    } else {
+                        const errTxt = await resp.text();
+                        lastErr = new Error(`Error Groq (${resp.status}): ${errTxt.slice(0, 140)}`);
+                        if (resp.status === 401 || resp.status === 403) throw lastErr;
+                        if (resp.status === 429) {
+                            await new Promise(r => setTimeout(r, 1200));
+                        }
+                    }
+                }
+                try {
+                    const fallback = await this._callSingleAiPrompt(systemPrompt, userPrompt, 'free', '');
+                    return { text: fallback.text, label: `${fallback.label} (respaldo Groq)` };
+                } catch (_) {
+                    throw lastErr || new Error('No se pudo conectar con Groq.');
+                }
+            }
+
+            const pollModels = ['openai', 'mistral', 'qwen-coder'];
+            let lastErr = null;
+            for (const modelName of pollModels) {
                 try {
                     const controller = new AbortController();
-                    const timer = setTimeout(() => controller.abort(), 14000);
-                    const prompt = `Eres un asistente experto en planificación y presupuesto de viajes. Analiza el siguiente documento/Excel del viaje "${trip.name}" (${trip.destination}).
-Días disponibles del viaje: ${daysList}.
-Categorías válidas: ${validCats.join(', ')}.
-
-Extrae TODAS las actividades y gastos diarios en formato JSON estricto con esta estructura:
-{"items":[{"dayIso":"YYYY-MM-DD","time":"HH:MM-HH:MM o —","category":"Categoría","title":"Título claro","location":"Lugar o dirección para Google Maps","budgeted":0,"real":0,"status":"no_reservado|reservado|pagado","notes":"Notas"}]}
-
-Reglas:
-- Asigna siempre un dayIso válido dentro de los días del viaje (si dice Día 1 usa ${trip.startDate}, etc.).
-- Si hay precio/coste ponlo en budgeted (número). Si indica pagado pon status="pagado" y real=budgeted.
-- Responde ÚNICAMENTE con el objeto JSON válido.
-
-CONTENIDO DEL ARCHIVO:
-${String(extracted.text || '').slice(0, 9500)}`;
-
-                    const resp = await fetch('https://text.pollinations.ai/', {
+                    const timer = setTimeout(() => controller.abort(), 28000);
+                    const resp = await fetch('https://text.pollinations.ai/openai', {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
                         signal: controller.signal,
                         body: JSON.stringify({
+                            model: modelName,
+                            temperature: 0.1,
                             messages: [
-                                { role: 'system', content: 'Devuelve únicamente JSON válido sin bloques markdown.' },
-                                { role: 'user', content: prompt }
-                            ],
-                            model: 'openai',
-                            jsonMode: true
+                                { role: 'system', content: systemPrompt },
+                                { role: 'user', content: userPrompt }
+                            ]
                         })
                     });
                     clearTimeout(timer);
-
-                    if (resp.ok) {
-                        const rawText = await resp.text();
-                        const jsonMatch = rawText.match(/\{[\s\S]*\}/);
-                        if (jsonMatch) {
-                            const parsed = JSON.parse(jsonMatch[0]);
-                            const arr = Array.isArray(parsed.items) ? parsed.items : (Array.isArray(parsed) ? parsed : []);
-                            if (arr.length > 0) {
-                                const validDates = new Set((trip.days || []).map(d => d.date));
-                                return {
-                                    source: 'cloud-ai',
-                                    items: arr.map(it => {
-                                        const resolvedDate = validDates.has(it.dayIso)
-                                            ? it.dayIso
-                                            : this._resolveDayIsoFromToken(it.dayIso || it.day, trip, trip.startDate);
-                                        const bud = Math.max(Number(it.budgeted) || 0, 0);
-                                        const rl = Math.max(Number(it.real) || 0, 0);
-                                        const st = ['no_reservado', 'reservado', 'pagado'].includes(it.status)
-                                            ? it.status
-                                            : (rl > 0 && rl >= bud && bud > 0 ? 'pagado' : 'no_reservado');
-                                        return {
-                                            selected: true,
-                                            dayIso: resolvedDate,
-                                            time: String(it.time || '—').trim() || '—',
-                                            category: it.category || this._inferCategoryFromText(it.title),
-                                            title: String(it.title || 'Actividad').trim(),
-                                            location: String(it.location || '').trim(),
-                                            budgeted: bud,
-                                            real: rl,
-                                            status: st,
-                                            notes: String(it.notes || '').trim(),
-                                            includePlan: true,
-                                            includeBudget: true
-                                        };
-                                    })
-                                };
-                            }
-                        }
+                    if (!resp.ok) {
+                        lastErr = new Error(`Servidor IA gratuito (${modelName}) devolvió HTTP ${resp.status}`);
+                        if (resp.status === 413) throw lastErr;
+                        continue;
+                    }
+                    const data = await resp.json();
+                    const content = data?.choices?.[0]?.message?.content || '';
+                    if (content && content.trim()) {
+                        return { text: content, label: `IA Gratuita (${modelName})` };
                     }
                 } catch (err) {
-                    // Respaldo automático al motor IA local
+                    lastErr = err;
+                    if (String(err.message || '').includes('413')) throw err;
+                }
+            }
+            throw lastErr || new Error('No se pudo obtener respuesta del servidor de IA gratuito.');
+        }
+
+        async _analyzeTravelContentWithAI(extracted, trip, aiSettings = {}) {
+            if (typeof navigator !== 'undefined' && !navigator.onLine) {
+                throw new Error('Sin conexión a internet. Se requiere conexión para usar la IA generativa.');
+            }
+
+            const days = trip.days || [];
+            const validDates = new Set(days.map(d => d.date));
+            const daysList = days.map((d, i) => `D${i + 1}=${d.date}(${TripManager.dayShort(d.date)})`).join(', ');
+            const validCats = [...new Set((trip.categories || []).map(c => c.name).concat(Object.keys(CATEGORY_META)))];
+
+            let provider = (aiSettings.provider || 'free').trim();
+            const apiKey = (aiSettings.apiKey || '').trim();
+            if (apiKey.startsWith('AIza')) provider = 'gemini';
+            else if (apiKey.startsWith('gsk_')) provider = 'groq';
+
+            const { compressed, urlMap } = this._compressUrlsForAi(extracted.text || '');
+            const maxChunkSize = provider === 'free' ? 2100 : (provider === 'groq' ? 4200 : 12000);
+            const chunks = this._splitTextIntoSafeChunks(compressed, maxChunkSize);
+
+            const systemPrompt = 'Extraes itinerarios y presupuestos de viajes. Responde SOLO con JSON válido sin markdown.';
+            const buildPromptForChunk = (chunkText) => `Viaje: "${trip.name}" (${trip.destination}).
+Días válidos: ${daysList}.
+Categorías: ${validCats.join(', ')}.
+Reglas:
+1. En Excel por columnas, asigna cada columna al día de su cabecera F1 en orden cronológico.
+2. Si hay tablas "Concepto | Presupuesto | Real", asigna budgeted y real al día correspondiente sin duplicar planes.
+3. Si aparece [ENLACE:[L1]] o [L1], pon exactamente "[L1]" en mapUrl.
+4. Devuelve JSON: {"items":[{"dayIso":"YYYY-MM-DD","time":"—","category":"Actividades","title":"","location":"","mapUrl":"","budgeted":0,"real":0,"status":"no_reservado","notes":""}]}
+
+TEXTO:
+${chunkText}`;
+
+            let providerLabel = '';
+            const allRawItems = [];
+
+            for (let ci = 0; ci < chunks.length; ci++) {
+                const chunk = chunks[ci];
+                if (ci > 0 && provider === 'groq') {
+                    await new Promise(r => setTimeout(r, 950));
+                }
+                try {
+                    const res = await this._callSingleAiPrompt(systemPrompt, buildPromptForChunk(chunk), provider, apiKey);
+                    providerLabel = res.label;
+                    const parsed = this._extractJsonPayloadFromAiText(res.text);
+                    allRawItems.push(...parsed);
+                } catch (err) {
+                    if (String(err.message || '').includes('413') && chunk.length > 900) {
+                        const subChunks = this._splitTextIntoSafeChunks(chunk, Math.floor(chunk.length / 2));
+                        for (const sub of subChunks) {
+                            const subRes = await this._callSingleAiPrompt(systemPrompt, buildPromptForChunk(sub), provider, apiKey);
+                            providerLabel = subRes.label;
+                            allRawItems.push(...this._extractJsonPayloadFromAiText(subRes.text));
+                        }
+                    } else {
+                        throw err;
+                    }
                 }
             }
 
-            const localItems = this._localSmartTravelParser(extracted, trip);
-            return { source: 'local-ai', items: localItems };
+            if (!allRawItems.length) {
+                throw new Error('La IA analizó el documento pero no encontró actividades o gastos válidos.');
+            }
+
+            const dedupMap = new Map();
+            allRawItems.forEach(it => {
+                let dayIso = String(it.dayIso || '').trim();
+                if (!validDates.has(dayIso)) {
+                    const dayNum = String(dayIso).match(/(\d{1,2})/);
+                    if (dayNum && days[parseInt(dayNum[1], 10) - 1]) {
+                        dayIso = days[parseInt(dayNum[1], 10) - 1].date;
+                    } else {
+                        dayIso = days[0] ? days[0].date : trip.startDate;
+                    }
+                }
+                const title = String(it.title || 'Actividad').trim();
+                const bud = Math.max(Number(it.budgeted) || 0, 0);
+                const rl = Math.max(Number(it.real) || 0, 0);
+                const restoredUrl = this._restoreUrlsFromAi(it.mapUrl, urlMap);
+                const st = ['no_reservado', 'reservado', 'pagado'].includes(it.status)
+                    ? it.status
+                    : (rl > 0 && rl >= bud && bud > 0 ? 'pagado' : 'no_reservado');
+
+                const dedupKey = `${dayIso}|${title.toLowerCase()}`;
+                if (dedupMap.has(dedupKey)) {
+                    const prev = dedupMap.get(dedupKey);
+                    if (!prev.mapUrl && restoredUrl) prev.mapUrl = restoredUrl;
+                    if (!prev.location && it.location) prev.location = String(it.location).trim();
+                    if (prev.time === '—' && it.time && it.time !== '—') prev.time = String(it.time).trim();
+                    if (bud > prev.budgeted) prev.budgeted = bud;
+                    if (rl > prev.real) prev.real = rl;
+                    if (prev.real > 0 && prev.real >= prev.budgeted && prev.budgeted > 0) prev.status = 'pagado';
+                    return;
+                }
+
+                dedupMap.set(dedupKey, {
+                    selected: true,
+                    dayIso,
+                    time: String(it.time || '—').trim() || '—',
+                    category: validCats.includes(it.category) ? it.category : (it.category || 'Actividades'),
+                    title,
+                    location: String(it.location || '').trim(),
+                    mapUrl: restoredUrl,
+                    budgeted: bud,
+                    real: rl,
+                    status: st,
+                    notes: String(it.notes || '').trim(),
+                    includePlan: true,
+                    includeBudget: bud > 0 || rl > 0
+                });
+            });
+
+            return { source: providerLabel, items: [...dedupMap.values()] };
         }
 
         _openAiImportModal(trip) {
             this._ensureDays(trip);
             let extractedItems = [];
+            const savedAiCfg = this._loadAiSettings();
 
             this.openModal(
-                '🤖 Importar itinerario y presupuesto con IA',
-                `Sube un Excel (.xlsx, .csv), Word (.docx), texto o pega tu plan para «${TripManager.esc(trip.name)}»`,
+                '🤖 Importar itinerario, enlaces Maps y presupuesto con IA',
+                `Sube tu Excel (.xlsx, .csv), Word (.docx) o pega el texto para «${TripManager.esc(trip.name)}»`,
                 `
                 <div style="display:flex;flex-direction:column;gap:12px;">
                     <label class="tm-ai-dropzone" id="ai-dropzone" for="ai-file-input">
                         <div style="font-size:28px;margin-bottom:4px;">📂✨</div>
                         <strong style="display:block;font-size:13.5px;color:var(--tm-primary);">
-                            Haz clic para seleccionar un archivo (Excel, Word, CSV, TXT) o arrástralo aquí
+                            Haz clic para seleccionar tu Excel o Word (o arrástralo aquí)
                         </strong>
                         <span id="ai-file-label" style="font-size:12px;color:var(--tm-text-secondary);">
-                            Formatos soportados: .xlsx, .xls, .csv, .docx, .txt, .md
+                            Extrae columnas por día, presupuestos y enlaces de Google Maps incrustados en las celdas (.xlsx, .xls, .csv, .docx, .txt)
                         </span>
                         <input type="file" id="ai-file-input" accept=".xlsx,.xls,.csv,.ods,.docx,.txt,.md,.json" style="display:none;">
                     </label>
 
+                    <div id="ai-sheets-box" style="display:none;background:rgba(37,99,235,.06);border:1px solid rgba(37,99,235,.22);border-radius:10px;padding:10px 12px;"></div>
+
                     <div class="tm-field">
                         <label for="ai-paste-text">O pega directamente el texto / tabla de tu itinerario (opcional)</label>
                         <textarea class="tm-input" id="ai-paste-text" rows="3"
-                                  placeholder="Ejemplo:&#10;Día 1: 09:30 Vuelo a Roma @ Aeropuerto 120€&#10;Día 1: 14:00 Comida en Trastevere 35€&#10;Día 2: 10:00 Visita Coliseo @ Coliseo Roma 24€"></textarea>
+                                  placeholder="Pega aquí tu plan, horarios, importes o enlaces de Google Maps..."></textarea>
                     </div>
 
-                    <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
-                        <label style="display:flex;align-items:center;gap:7px;font-size:12px;color:var(--tm-text-secondary);cursor:pointer;">
-                            <input type="checkbox" id="ai-use-cloud" checked>
-                            ✨ Usar IA generativa gratuita en la nube (con respaldo IA local instantáneo)
-                        </label>
+                    <details class="tm-ai-config-box" ${savedAiCfg.apiKey ? 'open' : ''}>
+                        <summary>⚙️ Motor de IA generativa (${savedAiCfg.provider === 'gemini' && savedAiCfg.apiKey ? 'Google Gemini conectado' : savedAiCfg.provider === 'groq' && savedAiCfg.apiKey ? 'Groq conectado' : 'IA Gratuita integrada · Opcional clave API'})</summary>
+                        <div class="tm-form-grid" style="margin-top:9px;">
+                            <div class="tm-field">
+                                <label for="ai-provider">Proveedor IA</label>
+                                <select class="tm-input" id="ai-provider">
+                                    <option value="free" ${(!savedAiCfg.provider || savedAiCfg.provider === 'free') ? 'selected' : ''}>✨ IA Gratuita sin clave (Pollinations)</option>
+                                    <option value="gemini" ${savedAiCfg.provider === 'gemini' ? 'selected' : ''}>🔷 Google Gemini 2.5 Flash (Clave gratuita AI Studio)</option>
+                                    <option value="groq" ${savedAiCfg.provider === 'groq' ? 'selected' : ''}>⚡ Groq Llama / GPT-OSS (Clave gratuita Groq)</option>
+                                </select>
+                            </div>
+                            <div class="tm-field">
+                                <label for="ai-apikey">Clave API (solo si eliges Gemini o Groq)</label>
+                                <input class="tm-input" id="ai-apikey" type="password" value="${TripManager.esc(savedAiCfg.apiKey || '')}" placeholder="AIza... o gsk_...">
+                            </div>
+                        </div>
+                    </details>
+
+                    <div style="display:flex;justify-content:flex-end;align-items:center;gap:10px;flex-wrap:wrap;">
                         <button type="button" class="tm-btn tm-btn-ai" id="ai-analyze-btn">
-                            🤖 Analizar con IA
+                            🤖 Analizar documento con IA
                         </button>
                     </div>
 
@@ -4782,12 +5000,13 @@ ${String(extracted.text || '').slice(0, 9500)}`;
                                         <th>Día</th>
                                         <th>Horario</th>
                                         <th>Categoría</th>
-                                        <th>Actividad / Concepto</th>
-                                        <th>Lugar (Maps)</th>
-                                        <th style="width:78px;">Presup. €</th>
-                                        <th style="width:74px;">Real €</th>
-                                        <th title="Planificación Diaria">🎯</th>
-                                        <th title="Presupuesto Diario">💰</th>
+                                        <th>Plan / Concepto</th>
+                                        <th>Lugar</th>
+                                        <th>🗺️ Enlace Google Maps</th>
+                                        <th style="width:74px;">Presup. €</th>
+                                        <th style="width:70px;">Real €</th>
+                                        <th title="Incluir en Itinerario">🎯</th>
+                                        <th title="Incluir Presupuesto">💰</th>
                                     </tr>
                                 </thead>
                                 <tbody id="ai-preview-tbody"></tbody>
@@ -4810,7 +5029,10 @@ ${String(extracted.text || '').slice(0, 9500)}`;
             const dropzone = inner.querySelector('#ai-dropzone');
             const fileInput = inner.querySelector('#ai-file-input');
             const fileLabel = inner.querySelector('#ai-file-label');
+            const sheetsBox = inner.querySelector('#ai-sheets-box');
             const pasteArea = inner.querySelector('#ai-paste-text');
+            const providerSel = inner.querySelector('#ai-provider');
+            const apiKeyInp = inner.querySelector('#ai-apikey');
             const analyzeBtn = inner.querySelector('#ai-analyze-btn');
             const statusMsg = inner.querySelector('#ai-status-msg');
             const previewContainer = inner.querySelector('#ai-preview-container');
@@ -4819,10 +5041,43 @@ ${String(extracted.text || '').slice(0, 9500)}`;
             const applyBtn = inner.querySelector('#ai-apply-btn');
 
             let selectedFile = null;
+            const normTxt = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
 
-            const setFile = (f) => {
+            const setFile = async (f) => {
                 selectedFile = f;
-                if (f) fileLabel.innerHTML = `📎 Archivo listo: <strong>${TripManager.esc(f.name)}</strong> (${Math.max(1, Math.round(f.size / 1024))} KB)`;
+                sheetsBox.style.display = 'none';
+                sheetsBox.innerHTML = '';
+                if (!f) return;
+
+                fileLabel.innerHTML = `📎 Archivo listo: <strong>${TripManager.esc(f.name)}</strong> (${Math.max(1, Math.round(f.size / 1024))} KB)`;
+                const lower = f.name.toLowerCase();
+                if (lower.endsWith('.xlsx') || lower.endsWith('.xls') || lower.endsWith('.ods')) {
+                    try {
+                        const sheets = await this._inspectExcelSheets(f);
+                        if (sheets.length > 1) {
+                            const tripTokens = [normTxt(trip.name), normTxt(trip.destination)].filter(Boolean);
+                            const matched = sheets.filter(sn => {
+                                const nsn = normTxt(sn);
+                                return tripTokens.some(tk => tk.includes(nsn) || nsn.includes(tk));
+                            });
+                            const autoSelected = new Set(matched.length ? matched : [sheets[0]]);
+
+                            sheetsBox.innerHTML = `
+                                <div style="font-size:12px;font-weight:700;color:var(--tm-primary);margin-bottom:6px;">
+                                    📑 Excel con ${sheets.length} hojas detectadas · Selecciona las hojas a analizar con IA:
+                                </div>
+                                <div style="display:flex;flex-wrap:wrap;gap:8px;">
+                                    ${sheets.map(sn => `
+                                        <label style="display:inline-flex;align-items:center;gap:5px;font-size:12px;background:var(--tm-bg-card);border:1px solid var(--tm-border);padding:4px 9px;border-radius:999px;cursor:pointer;">
+                                            <input type="checkbox" class="ai-sheet-chk" value="${TripManager.esc(sn)}" ${autoSelected.has(sn) ? 'checked' : ''}>
+                                            <span>${TripManager.esc(sn)}</span>
+                                        </label>
+                                    `).join('')}
+                                </div>`;
+                            sheetsBox.style.display = 'block';
+                        }
+                    } catch (_) {}
+                }
             };
 
             fileInput.addEventListener('change', () => {
@@ -4847,15 +5102,21 @@ ${String(extracted.text || '').slice(0, 9500)}`;
             ).join('');
 
             const renderPreviewRows = () => {
-                previewCount.textContent = `✨ ${extractedItems.length} elemento(s) detectados (puedes editar cualquier campo antes de aplicar):`;
+                previewCount.textContent = `✨ ${extractedItems.length} elemento(s) extraídos por la IA (puedes revisar o editar cualquier campo):`;
                 tbody.innerHTML = extractedItems.map((it, idx) => `
                     <tr data-ai-row="${idx}">
                         <td><input type="checkbox" data-ai-field="selected" ${it.selected ? 'checked' : ''}></td>
-                        <td><select class="tm-input tm-input-xs" style="text-align:left;min-width:110px;" data-ai-field="dayIso">${daysOptsHTML(it.dayIso)}</select></td>
-                        <td><input class="tm-input tm-input-xs" style="text-align:left;width:88px;" data-ai-field="time" value="${TripManager.esc(it.time)}"></td>
-                        <td><select class="tm-input tm-input-xs" style="text-align:left;min-width:105px;" data-ai-field="category">${catOptsHTML(it.category)}</select></td>
-                        <td><input class="tm-input tm-input-xs" style="text-align:left;min-width:155px;" data-ai-field="title" value="${TripManager.esc(it.title)}"></td>
-                        <td><input class="tm-input tm-input-xs" style="text-align:left;min-width:125px;" data-ai-field="location" value="${TripManager.esc(it.location)}" placeholder="Opcional"></td>
+                        <td><select class="tm-input tm-input-xs" style="text-align:left;min-width:105px;" data-ai-field="dayIso">${daysOptsHTML(it.dayIso)}</select></td>
+                        <td><input class="tm-input tm-input-xs" style="text-align:left;width:82px;" data-ai-field="time" value="${TripManager.esc(it.time)}"></td>
+                        <td><select class="tm-input tm-input-xs" style="text-align:left;min-width:100px;" data-ai-field="category">${catOptsHTML(it.category)}</select></td>
+                        <td><input class="tm-input tm-input-xs" style="text-align:left;min-width:140px;" data-ai-field="title" value="${TripManager.esc(it.title)}"></td>
+                        <td><input class="tm-input tm-input-xs" style="text-align:left;min-width:105px;" data-ai-field="location" value="${TripManager.esc(it.location)}" placeholder="Lugar"></td>
+                        <td>
+                            <div style="display:flex;align-items:center;gap:4px;min-width:145px;">
+                                <input class="tm-input tm-input-xs" style="text-align:left;" data-ai-field="mapUrl" value="${TripManager.esc(it.mapUrl)}" placeholder="https://maps...">
+                                ${it.mapUrl ? `<a href="${TripManager.esc(it.mapUrl)}" target="_blank" rel="noopener noreferrer" title="Probar enlace Google Maps" style="text-decoration:none;font-size:13px;">🔗</a>` : ''}
+                            </div>
+                        </td>
                         <td><input class="tm-input tm-input-xs" type="number" min="0" step="0.01" data-ai-field="budgeted" value="${it.budgeted}"></td>
                         <td><input class="tm-input tm-input-xs" type="number" min="0" step="0.01" data-ai-field="real" value="${it.real}"></td>
                         <td style="text-align:center;"><input type="checkbox" data-ai-field="includePlan" ${it.includePlan ? 'checked' : ''}></td>
@@ -4864,7 +5125,7 @@ ${String(extracted.text || '').slice(0, 9500)}`;
                 `).join('');
             };
 
-            tbody.addEventListener('change', (e) => {
+            const syncRowFromEvent = (e) => {
                 const tr = e.target.closest('tr[data-ai-row]');
                 if (!tr) return;
                 const idx = +tr.dataset.aiRow;
@@ -4873,7 +5134,9 @@ ${String(extracted.text || '').slice(0, 9500)}`;
                 if (e.target.type === 'checkbox') extractedItems[idx][field] = e.target.checked;
                 else if (e.target.type === 'number') extractedItems[idx][field] = Math.max(parseFloat(e.target.value) || 0, 0);
                 else extractedItems[idx][field] = e.target.value;
-            });
+            };
+            tbody.addEventListener('change', syncRowFromEvent);
+            tbody.addEventListener('input', syncRowFromEvent);
 
             analyzeBtn.addEventListener('click', async () => {
                 const pasted = pasteArea.value.trim();
@@ -4882,106 +5145,134 @@ ${String(extracted.text || '').slice(0, 9500)}`;
                     return;
                 }
 
+                const aiCfg = {
+                    provider: providerSel.value,
+                    apiKey: apiKeyInp.value.trim()
+                };
+                this._saveAiSettings(aiCfg);
+
                 analyzeBtn.disabled = true;
                 analyzeBtn.textContent = '⏳ Analizando con IA...';
-                statusMsg.innerHTML = '🧠 Leyendo documento y estructurando días, horarios, ubicaciones y presupuestos...';
+                statusMsg.innerHTML = '🧠 Extrayendo celdas, hipervínculos de Google Maps y tablas con IA generativa...';
 
                 try {
-                    let extracted = { kind: 'text', sheetsData: null, text: pasted };
+                    let extracted = { kind: 'text', text: pasted };
                     if (selectedFile) {
-                        extracted = await this._extractRawFromFile(selectedFile);
+                        const checkedSheets = [...inner.querySelectorAll('.ai-sheet-chk:checked')].map(c => c.value);
+                        extracted = await this._extractRawFromFile(selectedFile, checkedSheets.length ? checkedSheets : null);
                         if (pasted) extracted.text = (extracted.text ? extracted.text + '\n\n' : '') + pasted;
                     }
 
-                    const useCloud = inner.querySelector('#ai-use-cloud').checked;
-                    const res = await this._analyzeTravelContentWithAI(extracted, trip, useCloud);
+                    const res = await this._analyzeTravelContentWithAI(extracted, trip, aiCfg);
                     extractedItems = res.items || [];
 
-                    if (!extractedItems.length) {
-                        statusMsg.innerHTML = '<span style="color:var(--tm-danger);font-weight:700;">⚠️ No se detectaron actividades claras. Prueba a incluir "Día 1", horarios o importes.</span>';
-                        previewContainer.style.display = 'none';
-                    } else {
-                        const badge = res.source === 'cloud-ai' ? '✨ IA Generativa + Validación' : '⚡ Motor IA Local';
-                        statusMsg.innerHTML = `<span style="color:var(--tm-success);font-weight:700;">✅ Análisis completado (${badge})</span>`;
-                        renderPreviewRows();
-                        previewContainer.style.display = 'block';
-                    }
+                    const linksFound = extractedItems.filter(x => /^https?:\/\//i.test(x.mapUrl)).length;
+                    statusMsg.innerHTML = `<span style="color:var(--tm-success);font-weight:700;">✅ Análisis completado con ${TripManager.esc(res.source)} · ${linksFound} enlace(s) de Google Maps detectados</span>`;
+                    renderPreviewRows();
+                    previewContainer.style.display = 'block';
                 } catch (err) {
-                    statusMsg.innerHTML = `<span style="color:var(--tm-danger);font-weight:700;">❌ Error al leer el archivo: ${TripManager.esc(err.message || 'Formato no soportado')}</span>`;
+                    statusMsg.innerHTML = `<span style="color:var(--tm-danger);font-weight:700;">❌ ${TripManager.esc(err.message || 'Error al analizar con la IA')}</span>`;
+                    previewContainer.style.display = 'none';
                 } finally {
                     analyzeBtn.disabled = false;
-                    analyzeBtn.textContent = '🤖 Analizar con IA';
+                    analyzeBtn.textContent = '🤖 Analizar documento con IA';
                 }
             });
 
             applyBtn.addEventListener('click', () => {
-                const chosen = extractedItems.filter(it => it.selected && (it.includePlan || it.includeBudget));
-                if (!chosen.length) {
-                    this._toast('Selecciona al menos un elemento para importar', 'error');
-                    return;
-                }
-
-                const mode = inner.querySelector('#ai-import-mode').value;
-                if (mode === 'replace') {
-                    trip.activities = [];
-                    (trip.days || []).forEach(d => { d.items = []; d.manualOrder = false; });
-                }
-
-                let addedPlanCount = 0;
-                let addedBudgetCount = 0;
-
-                chosen.forEach(it => {
-                    const dayObj = (trip.days || []).find(d => d.date === it.dayIso) || trip.days[0];
-                    if (!dayObj) return;
-
-                    let actId = null;
-                    if (it.includePlan) {
-                        actId = TripManager.uid('act');
-                        trip.activities.push({
-                            id: actId,
-                            day: dayObj.date,
-                            category: it.category || 'Actividades',
-                            title: it.title || it.category,
-                            time: it.time || '—',
-                            location: it.location || '',
-                            cost: it.includeBudget ? (Number(it.budgeted) || 0) : 0,
-                            payer: this._getProfiles()[0] || 'Nena',
-                            notes: it.notes || '',
-                            paid: it.status === 'pagado'
+                try {
+                    tbody.querySelectorAll('tr[data-ai-row]').forEach(tr => {
+                        const idx = +tr.dataset.aiRow;
+                        const item = extractedItems[idx];
+                        if (!item) return;
+                        tr.querySelectorAll('[data-ai-field]').forEach(el => {
+                            const field = el.dataset.aiField;
+                            if (el.type === 'checkbox') item[field] = el.checked;
+                            else if (el.type === 'number') item[field] = Math.max(parseFloat(el.value) || 0, 0);
+                            else item[field] = el.value;
                         });
-                        addedPlanCount++;
+                    });
+
+                    const chosen = extractedItems.filter(it => it.selected && (it.includePlan || it.includeBudget));
+                    if (!chosen.length) {
+                        this._toast('Selecciona al menos un elemento para importar', 'error');
+                        return;
                     }
 
-                    if (it.includeBudget) {
-                        const bud = Math.max(Number(it.budgeted) || 0, 0);
-                        const rl = Math.max(Number(it.real) || 0, 0);
-                        const st = it.status || (rl > 0 && rl >= bud && bud > 0 ? 'pagado' : 'no_reservado');
-                        dayObj.items.push({
-                            id: TripManager.uid('di'),
-                            activityId: actId,
-                            category: it.category || 'Actividades',
-                            description: it.title || it.category,
-                            time: it.includePlan ? (it.time || '—') : '—',
-                            budgeted: bud,
-                            real: rl,
-                            status: st,
-                            dueDate: '',
-                            notifyDaysBefore: 0,
-                            notes: it.notes || ''
-                        });
-                        addedBudgetCount++;
-                    }
-                });
+                    const liveTrip = this.trips.find(t => t.id === trip.id) || trip;
+                    this._ensureDays(liveTrip);
+                    if (!Array.isArray(liveTrip.activities)) liveTrip.activities = [];
 
-                (trip.days || []).forEach(d => this._sortDayItemsLikePlanning(trip, d));
-                this._syncTripToBridge(trip);
-                this._persist();
-                this.closeModal();
-                this._render_detail();
-                this._toast(`🤖 IA completada: ${addedPlanCount} actividades y ${addedBudgetCount} partidas de presupuesto`);
+                    const mode = inner.querySelector('#ai-import-mode').value;
+                    if (mode === 'replace') {
+                        liveTrip.activities = [];
+                        (liveTrip.days || []).forEach(d => { d.items = []; d.manualOrder = false; });
+                    }
+
+                    let addedPlanCount = 0;
+                    let addedBudgetCount = 0;
+
+                    chosen.forEach(it => {
+                        const dayObj = (liveTrip.days || []).find(d => d.date === it.dayIso) || liveTrip.days[0];
+                        if (!dayObj) return;
+                        if (!Array.isArray(dayObj.items)) dayObj.items = [];
+
+                        let actId = null;
+                        if (it.includePlan) {
+                            actId = TripManager.uid('act');
+                            liveTrip.activities.push({
+                                id: actId,
+                                day: dayObj.date,
+                                category: it.category || 'Actividades',
+                                title: it.title || it.category,
+                                time: it.time || '—',
+                                location: it.location || '',
+                                mapUrl: (it.mapUrl || '').trim(),
+                                cost: it.includeBudget ? (Number(it.budgeted) || 0) : 0,
+                                payer: this._getProfiles()[0] || 'Nena',
+                                notes: it.notes || '',
+                                paid: it.status === 'pagado'
+                            });
+                            addedPlanCount++;
+                        }
+
+                        if (it.includeBudget) {
+                            const bud = Math.max(Number(it.budgeted) || 0, 0);
+                            const rl = Math.max(Number(it.real) || 0, 0);
+                            const st = it.status || (rl > 0 && rl >= bud && bud > 0 ? 'pagado' : 'no_reservado');
+                            dayObj.items.push({
+                                id: TripManager.uid('di'),
+                                activityId: actId,
+                                category: it.category || 'Actividades',
+                                description: it.title || it.category,
+                                time: it.includePlan ? (it.time || '—') : '—',
+                                budgeted: bud,
+                                real: rl,
+                                status: st,
+                                dueDate: '',
+                                notifyDaysBefore: 0,
+                                notes: it.notes || ''
+                            });
+                            addedBudgetCount++;
+                        }
+                    });
+
+                    (liveTrip.days || []).forEach(d => this._sortDayItemsLikePlanning(liveTrip, d));
+                    this._persist();
+                    this._syncTripToBridge(liveTrip);
+                    this.closeModal();
+
+                    this.state.detailTab = 'diario';
+                    this._render_detail();
+                    this._toast(`🤖 IA completada: ${addedPlanCount} planes y ${addedBudgetCount} partidas de presupuesto`);
+                } catch (err) {
+                    console.error('[TripManager] Error al introducir datos de IA:', err);
+                    this._toast('No se pudieron guardar los datos importados: ' + (err.message || 'error inesperado'), 'error');
+                }
             });
         }
 
+        /* --- Modales de Categorías y Reservas Fijas --- */
         findItem(tripId, itemId) {
             const trip = this.trips.find(t => t.id === tripId);
             if (!trip) return null;
@@ -5182,6 +5473,7 @@ ${String(extracted.text || '').slice(0, 9500)}`;
             if (this.onChange) this.onChange(found.trip);
         }
 
+        /* --- Modales CRUD de Viaje y Ahorro --- */
         openEditTripModal() {
             const trip = this.selectedTrip;
             if (!trip) return;
@@ -5386,6 +5678,8 @@ ${String(extracted.text || '').slice(0, 9500)}`;
                             note: f.elements['nc-note'].value.trim() || 'Aportación'
                         });
                     } else {
+                        if (!this.data.savings) this.data.savings = { goalTotal: 3000, contributions: [] };
+                        if (!Array.isArray(this.data.savings.contributions)) this.data.savings.contributions = [];
                         this.data.savings.contributions.push({
                             amount,
                             date: f.elements['nc-date'].value,
@@ -5409,7 +5703,7 @@ ${String(extracted.text || '').slice(0, 9500)}`;
             const track = this.mount.querySelector('#tm-track-' + kind);
             if (!track) return;
             const card = track.querySelector('.tm-day-card');
-            const step = card ? card.offsetWidth + 14 : 385;
+            const step = card ? card.offsetWidth + 14 : 449;
             track.scrollTo({
                 left: Math.max(0, Math.min(track.scrollLeft + dir * step, track.scrollWidth - track.clientWidth)),
                 behavior: 'smooth'
@@ -5460,8 +5754,45 @@ ${String(extracted.text || '').slice(0, 9500)}`;
                     if (dateIso) {
                         this.state.selectedDayIso = dateIso;
                         this._render_detail();
-                        const kind = this.state.detailTab === 'diario' ? 'day' : (this.state.detailTab === 'actividades' ? 'act' : null);
-                        if (kind) this._scrollToSelectedDay(kind, true);
+                        if (this.state.detailTab === 'diario' || this.state.detailTab === 'actividades') {
+                            this._scrollToSelectedDay('day', true);
+                        }
+                    }
+                    break;
+                }
+                case 'toggle-cat-sidebar': {
+                    this.state.catSidebarCollapsed = !this.state.catSidebarCollapsed;
+                    this._render_detail(true);
+                    break;
+                }
+                case 'toggle-cat-sidebar-item': {
+                    const cname = el.dataset.catName;
+                    if (cname) {
+                        this.state.openDailyCatItems[cname] = !this.state.openDailyCatItems[cname];
+                        this._render_detail(true);
+                    }
+                    break;
+                }
+                case 'attach-budget-to-act': {
+                    const trip = this.selectedTrip;
+                    if (!trip) break;
+                    const dayIdx = +el.dataset.day;
+                    const actId = el.dataset.activity;
+                    const act = (trip.activities || []).find(a => a.id === actId);
+                    if (!act || !trip.days[dayIdx]) break;
+                    this._syncActivityToDailyBudget(trip, act, {
+                        linkToBudget: true,
+                        real: 0,
+                        status: 'no_reservado',
+                        dueDate: '',
+                        notifyDaysBefore: 0
+                    });
+                    this._syncTripToBridge(trip);
+                    this._persist();
+                    this._render_detail(true);
+                    const newItemIdx = trip.days[dayIdx].items.findIndex(it => it.activityId === actId);
+                    if (newItemIdx >= 0) {
+                        this._openDailyItemModal(trip, dayIdx, newItemIdx);
                     }
                     break;
                 }
@@ -5479,26 +5810,6 @@ ${String(extracted.text || '').slice(0, 9500)}`;
                 case 'clear-daily-cat-filter': {
                     this.state.dailyCatFilter = '';
                     this._render_detail(true);
-                    break;
-                }
-                case 'cycle-daily-status': {
-                    const trip = this.selectedTrip;
-                    if (!trip) break;
-                    const day = trip.days[+el.dataset.day];
-                    const item = day && day.items[+el.dataset.item];
-                    if (!item) break;
-                    const order = ['no_reservado', 'reservado', 'pagado'];
-                    const currentStatus = order.includes(item.status) ? item.status : 'no_reservado';
-                    const nextIdx = (order.indexOf(currentStatus) + 1) % order.length;
-                    item.status = order[nextIdx];
-                    if (item.status === 'pagado' && (item.real || 0) === 0 && (item.budgeted || 0) > 0) {
-                        item.real = item.budgeted;
-                    }
-                    this._syncTripToBridge(trip);
-                    this._persist();
-                    this._render_detail(true);
-                    const stMeta = ITEM_STATUS_META[item.status];
-                    this._toast(`«${item.description || item.category}»: ${stMeta.label}`);
                     break;
                 }
                 case 'edit-daily-item-modal': {
@@ -5553,7 +5864,7 @@ ${String(extracted.text || '').slice(0, 9500)}`;
                     const tab = el.dataset.tab || 'config';
                     if (['config', 'actividades', 'diario', 'documentos', 'ahorro'].includes(tab)) {
                         this._closeNumberDial();
-                        this.state.detailTab = tab;
+                        this.state.detailTab = (tab === 'actividades') ? 'diario' : tab;
                         this._render_detail();
                     }
                     break;
@@ -5657,21 +5968,6 @@ ${String(extracted.text || '').slice(0, 9500)}`;
                     if (!trip || !trip.days[dayIdx]) break;
                     this._getOrCreateDefaultCategories(trip);
                     this._openDailyItemModal(trip, dayIdx, null);
-                    break;
-                }
-                case 'del-expense': {
-                    const trip = this.selectedTrip;
-                    if (trip) {
-                        const day = trip.days[+el.dataset.day];
-                        const removed = day && day.items.splice(+el.dataset.item, 1)[0];
-                        if (removed && removed.activityId) {
-                            const linkedAct = (trip.activities || []).find(a => a.id === removed.activityId);
-                            if (linkedAct) linkedAct.cost = 0;
-                        }
-                        this._syncTripToBridge(trip);
-                        this._persist();
-                        this._render_detail(true);
-                    }
                     break;
                 }
                 case 'new-trip':
